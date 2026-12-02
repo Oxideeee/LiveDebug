@@ -1,225 +1,183 @@
-# live-debug — J-Link 实时变量调试器（独立 App）
+<div align="center">
 
-一个仿 Ozone 的桌面调试软件：**不改固件**，通过 J-Link 直接读目标内存，
-同时提供实时波形和 3D 姿态显示。适合调试机械臂关节角、IMU 四元数、PID
-参数等变量。
+<img src="assets/icon.png" alt="LiveDebug Logo" width="88" />
 
-本项目独立于任何具体工程，装上就能对任意 ELF/固件用。
+# LiveDebug
 
-## 功能
+**免改固件的 J-Link 实时变量调试、示波器波形与 GPU 加速 3D 姿态可视化桌面工具**
 
-- **ELF 符号解析**：用 `pyelftools` 读取 `.elf/.axf` 的 `.symtab`，得到全局
-  变量的地址和大小，自动推断类型（`f32/f64/u8/u16/u32/u64/i64/...`）。
-- **DWARF 类型展开**：解析 ELF 的调试信息，**结构体和数组在符号表/监视表里
-  都可展开**（▶ 点击展开），逐成员显示：`demo_pid.Kp`、`gyro.roll`、
-  `q[0]..q[3]`……嵌套结构体/结构体数组也支持；结构体行显示十六进制原文。
-- **Ozone 式监视表**：双击符号加入监视，实时刷新值；**双击“值”一列直接
-  在单元格里改**（不弹窗，`Enter` 写入、`Esc` 取消，可直接选中复制数值）；
-  **双击“颜色”列**给每个波换颜色。
-- **连接方式可选**：`● 连接 ▾` 菜单里选 **Download & Reset Program**
-  （连接后复位目标、从头运行）或 **Attach to Running Program**（只连接，
-  不复位，适合抓正在跑的状态）。
-- **手动添加**：像 Ozone 一样直接输入符号名，或输入十六进制地址 `0x20000000`
-  + 类型 + 数量。
-- **实时波形**：所有监视变量按时间滚动绘制（向量变量画模长）；
-  - **显示频率(Hz)**：控制波形重绘节奏（1–1000 Hz，默认 200）；旁边显示
-    `FPS: 实测帧率 / 采样: 实测采集率 Hz`。波形用原生 Tk Canvas 重绘（不是
-    matplotlib 整图重绘），实测帧率受显卡/远程桌面影响，本机软件渲染下约
-    100+ FPS；
-  - **轮询(ms)**：数据采集间隔（顶部工具栏），默认 `4`（≈250 Hz 名义采样），
-    最小 `1`（=1000 Hz 名义采样）；轮询线程按节拍对齐计时，读慢时顺延、
-    落后太多自动对齐，不漂移不追发。J-Link 实机读取耗时视变量数量而定，
-    多变量时以“采样: xxx Hz”实测值为准；
-  - **Fit width**：勾选显示全部历史（时间轴会被压缩/拉伸）；**默认不勾**，
-    像示波器一样固定时间窗滚动，波形时间比例真实不变形；
-  - **时间窗(s)**：固定窗口的时长（默认 2.0）。**默认全历史精确保存、0 粗化**：
-    所有样本按原始精度永久保留（时间窗开多大、拖多远都能回看，悬停/历史
-    窗口/CSV 读的是全部原始样本），内存随采集时长线性增长（1000 Hz 下
-    每变量约 0.8 GB/小时）。如需内存有界可在 **⚙设置 → 个性化** 勾选
-    **归档压缩**：最近 N 个样本（N = 精确历史(秒)×250）按原始精度保留，
-    更早的压成归档桶（每 4 个样本一桶 ≈16 ms，保留每桶 min/max/末值；
-    桶数超过 8000 时两两合并、分辨率减半）。两者都只对之后新增的监视
-    变量生效；
-  - **样式**：`阶跃连线`（采样保持，点之间垂直阶跃）或 `描点 (Drewpoint)`
-    （只画点不连线）。阶跃模式按**每像素列 min/max 峰值包络**聚合绘制，
-    1px 细线——高频信号显示为干净的包络带，不会糊成一块；旧数据移出时间窗
-    后自动退出 y 量程，波形不会抽搐。时间窗内样本多时先做**桶聚合
-    （每桶 min/max/末值）**再按像素列聚合，桶边界随窗口平滑移动，窗口
-    给大也不会每帧换采样点导致抖动；每帧只扫描可见窗内的样本，窗口大小
-    不影响采样率；
-  - **Y 缩放**（三选一）：
-    - `当前窗口`：自动缩放，上下限取当前时间窗内样本（默认，示波器式）；
-    - `历史窗口`：自动缩放，上下限取**整段会话历史**（从开始采集到现在的
-      精确极值，只增不减）——放大窗口后曲线不会"长高"；
-    - `自定义`：手动输入下限~上限（旁边两个输入框在该模式下才可编辑），
-      输入非法时自动退回当前窗口缩放。
-  - **波形拖动**：按住鼠标左键左右拖动时间轴回看历史（向右拖 = 看更早；
-    Fit width 打开时禁用），拖回最右回到实时跟随；
-  - **悬停取数**：鼠标放在波形上显示虚线十字，右上角实时显示
-    `t=…s` 和每条曲线在该时刻的数值；
-- **历史数据窗口**：监视变量区下方 **历史数据…** 打开表格（变量下拉 +
-  时间(s)/数值两列，每 400ms 自动追加；向量变量显示完整分量）。带 ▶ 的
-  结构体根不在此列出，先展开成员再添加成员到监视。**采样频率与波形一致**
-  （统一时间网格 = 显示频率(Hz)，最高 1000 Hz，实际采集率更低时按实际率；
-  sample-and-hold 取最近原始样本）；表格只显示最近 8000 点，完整数据用
-  “保存 CSV”。
-- **保存 CSV**：按 **Ozone DataSampling** 格式导出（首行
-  `Index,Time,变量1,变量2,…`，向量变量每元素一列 `name[0..n-1]`，时间列
-  6 位小数、等间隔），**采样频率与波形显示频率一致（最高 1000 Hz）**，
-  可直接喂给 FFT/LQR 脚本（格式与 `/home/oxide/桌面/py` 里的
-  `Ozone_DataSampling_*.csv` 一致）。
-- **3D 姿态（多物体）**：最多 **10 个物体**，每个物体独立绑定变量、轨迹：**每个物体独立轨迹**（各自的「轨迹(s)」时长、「轨色」按钮，右键恢复跟随物体色）；「体色」按钮改模型颜色（右键恢复自动）
-- 模型（**正方体 / 球 / 无 / 文件**）：文件支持 **3MF / STL**，读取 **basematerials 材质色** 与 **Bambu/Orca 的 filament_colour + extruder 分色**；顶点聚类抽稀到「面数≤」设定值（默认 8000，最高 30000），并按包围盒归一化到边长；绘制带背面剔除与 Lambert 明暗、显示方式（**实心 / 边框**）、边长和颜色；用「物体」下拉 + ＋/－ 增删，选中哪个就编辑哪个。在 3D 栏填变量名（可手填/下拉选/在符号或监视表**右键 → 监视/位姿 → 位置/姿态**级联选择，每个分量单独赋值），姿态四种表示任选：**四元数(单变量 wxyz)**、**四元数(WXYZ 四分量)**、**欧拉角(单变量 R,Y,P·deg)**、**欧拉角(ROLL·YAW·PITCH 三分量·deg)**；位置由 X/Y/Z 三个变量给出（空=0）；世界坐标 **X/Y/Z 显示范围可填**（下限、上限分两个输入框，如 `-1.4` / `1.4`，坐标轴线略长于显示范围）、**立方体边长可调**（0.1–100，默认 0.5）、鼠标**滚轮缩放世界坐标系**、**左键拖动旋转视角**；渲染为原生 Canvas 正交投影（**≥30 FPS**，仅 3D 页选中时绘制）；世界坐标轴带**刻度线与数值标签**（每轴 5 段）；实时画**带坐标轴的立方体**（X 红 / Y 绿 / Z 蓝）；位置点连线为 **XYZ 移动轨迹**（深色主题默认**白色**、浅色主题默认**深蓝色**，`轨迹颜色` 按钮可自定；**轨迹时间**默认 1 s、0.1–60 s 可调，只保留最近一段）。
-- **⚙ 设置（个性化）**：浅色/深色主题（**默认深色，VS Code Dark+ 风格**：顶部标题栏 + 底部蓝色状态栏（状态/FPS/采样）、蓝/灰两档按钮、侧栏与主区分层底色、VS Code 图表 10 色调色板、分级彩色日志）、界面字体与字号、日志字号、界面/
-  波形区/网格/文字颜色、**归档压缩**（默认关闭 = 全历史精确保存 0 粗化；
-  开启 = 内存有界、老数据分辨率阶梯下降）、**精确历史(秒)**（仅归档压缩
-  开启时生效，10–600，默认 80；两者都只对之后新增的监视变量生效）；
-  字体列表只保留支持中文的字体（CubeIDE 编辑器同款 `Monospace`＝本机
-  GTK 的 Ubuntu Mono，已置顶），并有实时预览；
-  所有设置**退出自动保存**到 `~/.config/live_debug/config.json`，
-  下次启动自动恢复；也可 `live-debug --theme dark` 启动。
-- **Mock 模式**：无 J-Link 也能跑，内置旋转四元数、关节角、计数器、结构体
-  `demo_pid` 等假数据，方便开发界面。
+[![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![PySide6](https://img.shields.io/badge/UI-PySide6%20M3%20Glass-41CD52?logo=qt&logoColor=white)](pyproject.toml)
+[![OpenGL](https://img.shields.io/badge/3D-OpenGL%203.3%20MSAA-5586A4)](live_debug/qt_pose.py)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-## 安装
+</div>
+
+---
+
+**LiveDebug**（包名 `live-debug`）是一款仿 Ozone 工作流的独立桌面调试工具：无需在嵌入式固件里写串口打印或额外插桩代码，直接解析编译产物 `.elf` / `.axf` 的符号与 DWARF 调试信息，通过 SEGGER J-Link（SWD）实时读写芯片 RAM，将控制参数、传感器波形与三维姿态/模型同屏呈现。无真机硬件时，内置 `MockBackend` 可直接离线体验全部波形与 3D 功能。
+
+---
+
+## 界面预览
+
+### 1. 实时波形示波器 & 悬浮毛玻璃变量胶囊
+> 支持多级结构体展开、子单元独立开启波形观测、悬停十字取数与**中键固定时间标尺**（顶部显示时间戳，交点旁显示对应曲线颜色的防重叠数值），悬浮变量胶囊可自由拖拽换位。
+
+![Waveform and HUD Showcase](media/showcase_wave.png)
+
+### 2. GPU 加速 3D 姿态 & 导入模型可视化
+> 支持正方体、球体与 `.3mf` / `.stl` 三维模型（OpenGL 3.3 Core + 4× MSAA 离屏 FBO 渲染），最多 10 个独立物体与运动轨迹、视角/朝向跟随，以及暂停瞬间多角度冻结查看。
+
+![3D Pose Showcase](media/showcase_pose.png)
+
+### 3. Material Design 3 渐变毛玻璃 & 12 套精选主题
+> 内置 12 套深/浅色调主题（含深邃暮蓝、赛博霓虹、水鸭青润、暖纸阅读等），侧栏抽屉、悬浮胶囊、弹出下拉框与设置面板均为动态二次模糊毛玻璃。
+
+![Settings and Theme Showcase](media/showcase_settings.png)
+
+---
+
+## 核心特性
+
+### 1. 无侵入 ELF / DWARF 变量调试与悬浮胶囊
+- **符号与多级类型展开**：通过 `pyelftools` 读取 `.elf` / `.axf` 的 `.symtab` 与 DWARF 调试信息，`Ctrl+K` 模糊检索符号并支持无限级展开结构体、联合体与数组（如 `demo_pid.out[0]`）；支持直接输入 `0x20000000` 十六进制地址 + 类型 + 数量手动观测。
+- **子单元独立观测与绑定**：展开结构体后，点击成员右侧观测按钮即可将该子单元单独绘制到波形窗口；右键任意成员可直接绑定至 3D 物体位置或姿态通道。
+- **在线改写 RAM**：在变量胶囊中双击数值列即可原地输入新值（向量以空格或逗号分隔），`Enter` 写回目标内存、`Esc` 取消。
+- **拖拽换位与整理**：按住变量胶囊顶部抓手可在画布内任意拖动换位（自动记住位置，双击标题栏恢复左上角）；多个根变量支持按住行上下拖动调整顺序。
+
+### 2. 高帧率实时波形示波器
+- **渲染样式与防混叠**：支持 `阶跃 / 折线 / 散点` 三种绘制模式；大窗口样本量下采用像素列 min/max 峰值包络与平滑降采样，避免高频波形糊成一团。
+- **采集与刷新解耦**：采样周期支持 `1–5000 ms`（默认 `4 ms` ≈ `250 Hz`），波形刷新上限支持 `1–1000 Hz`（默认 `200 Hz`）；支持左键拖回历史、`自动` 显示全历史、滚轮缩放时间窗以及 `当前Y / 全局Y / 锁定Y` 三种量程策略。
+- **中键时间标记点**：鼠标**中键**点击波形任意位置即可落下一条固定时间竖线（跟随数据滚动锁定在同一时刻 `t`），顶部居中显示时间标签，竖线与各可见曲线交点旁显示对应波形色的数值标签；再次中键点击标记线附近或右键菜单可删除/清空标记。
+- **历史表与 Ozone 格式导出**：查看最近采样表并导出等间隔 `Index,Time,...` CSV 文件（时间精度与变量小数位数可在设置中调整，兼容 FFT/LQR 等离线分析脚本）。
+- **可选长时归档压缩**：默认全样本精确保存；长时采集可在设置中开启「归档压缩」，近期样本保持原始精度、更早样本自动合并为 min/max/末值桶以控制内存上限。
+
+### 3. GPU 加速 3D 姿态与模型联动
+- **3D 几何与模型导入**：支持 `正方体`、`球`、`无` 与本地 `文件`（`.3mf` / `.stl`），自动解析 3MF `basematerials` 材质色及 Bambu/Orca 切片器挤出头分色，并支持顶点抽稀（500–30000 面）与归一化缩放。
+- **OpenGL 离屏加速**：模型通过 OpenGL 3.3 Core + 4× MSAA 离屏 FBO 光栅化并配合画面帧缓冲复用，实心与边框模式下均可保持高帧率（当运行环境不支持 OpenGL 时自动平滑回退至优化 CPU 路径）。
+- **6 种姿态源 & 多物体**：最多同时配置 **10 个 3D 物体**，每个物体独立设置位置 X/Y/Z、尺寸、着色、轨迹时长（`0.1–60 s`）与轨迹颜色；支持 `四元数 (wxyz)`、`四元数 (W·X·Y·Z)`、`欧拉角 (RYP)`、`欧拉角 (R·Y·P)`、`旋转矩阵 (3×3)`、`齐次矩阵 (4×4)`。
+- **视角跟随与暂停检查**：可选将相机视角中心跟随任意物体并勾选 `跟随朝向`（世界主坐标轴保持静止参考）；点击 `暂停` 或按 `Space` 即可冻结 3D 姿态读数与轨迹，仍可自由旋转/平移/缩放视角观察冻结瞬间。
+
+### 4. 外观与工程配置
+- **连接模式可选**：支持 `Download & Reset`（连接并复位运行）与 `Attach`（不打断当前运行直接挂载读取）。
+- **12 套精选主题**：深邃暮蓝、赛博霓虹、深灰青脉、代码极客、电光暗紫、暗林护眼、柔雾晴空、靛蓝仪表、水鸭青润、海空澄蓝、暖纸阅读、薰衣淡紫，配置退出自动保存至 `~/.config/live_debug/config.json`。
+
+---
+
+## 快速开始
+
+### 环境依赖
+- Python `>= 3.9`
+- 核心依赖：`PySide6>=6.5`、`numpy>=1.24`、`scipy>=1.10`、`pyelftools>=0.30`
+- 真机连接依赖：`pylink-square>=1.2.0` 及 SEGGER 官方 [J-Link Software Pack](https://www.segger.com/downloads/jlink/) 驱动
+- *(仓库内 [live_debug/vendor/](live_debug/vendor) 已内置纯 Python 版 `pyelftools` 与 `pylink` 作为回退依赖，保留各自原始开源许可)*
+
+### 安装与运行
 
 ```bash
-# 依赖（核心，含 Mock）
+# 1. 克隆仓库
+git clone https://github.com/Oxideeee/LiveDebug.git
+cd LiveDebug
+
+# 2. 安装核心依赖（已包含离线 Mock 模式）
 pip install -e .
 
-# 需要真机 J-Link 再加这个
+# 如需连接真机 J-Link：
 pip install -e ".[jlink]"
 ```
 
-`pylink-square` 还需要 SEGGER J-Link 驱动：Windows 装
-[J-Link Software Pack](https://www.segger.com/downloads/jlink/)，Linux 装
-JLink_Linux，并让驱动 DLL 可被找到。
-
-## 运行
+安装后可直接启动：
 
 ```bash
-# 装好后，任意目录都能用命令启动
-live-debug                                  # 等同 live-debug-gui
+# 直接运行（可点顶栏目标配置选 ELF 或勾选“离线模拟 Mock”）
+live-debug
 
-# 真机
-live-debug --elf build/your_firmware.elf --device STM32F407IG
+# 指定固件 ELF、目标芯片型号或启动主题
+live-debug --elf build/your_firmware.elf --device STM32F407IG --theme dark
 ```
 
-不安装、直接跑：
+不安装直接从仓库根目录运行：
 
 ```bash
-python main.py                              # 仓库根目录
-python -m live_debug                        # 仓库根目录
-/usr/bin/python3 main.py                    # 推荐：系统 Python 的 Tk 支持
-                                            # fontconfig，字体完整（Ubuntu Mono/
-                                            # Noto CJK 等，含 CubeIDE 同款）
+python main.py
+# 或
+python -m live_debug
 ```
 
-`live_debug/vendor/` 内置了纯 Python 的 `pyelftools` 与 `pylink`
-（各自附带许可证），所以即使某个解释器没装这两个包也能直接跑，
-真机 J-Link 照常可用。
-
-GUI 操作：
-
-1. 选 ELF（或勾选 Mock），填器件名，点 **连接**（结构体/数组类型连接后自动
-   从 DWARF 解析）。
-2. 左侧符号表双击 → 加入监视；或下方“手动”输入符号名 / 十六进制地址。
-   带 ▶ 的符号（结构体/数组）再点 ▶ 展开成成员。
-3. 顶部工具栏（Ozone 风格）点 **▶ 开始** 轮询；**⏸ 暂停** 冻结读数、
-   **▶ 恢复** 继续、**■ 停止** 结束会话；右侧看波形 / 3D 姿态。
-4. 波形栏调 **显示频率(Hz) / Fit width / 时间窗 / 样式 / Y 缩放**；监视表**双击“颜色”
-   列**换每波颜色；**3D 姿态** 页选表示方式（四元数单变量/WXYZ 四分量/欧拉角单变量/ROLL·YAW·PITCH 三分量）、填位置 XYZ 变量与显示范围，或
-   在符号/监视表**右键 → 位姿**级联赋值；滚轮缩放坐标系；X/Y/Z 上下限分窗填写，轨迹时间/轨迹颜色可调。
-5. 修改变量：监视表里 **双击“值”列**，输入新值（向量用空格分隔）。
-6. **⚙ 设置…** 里切主题、字体字号、配色（有字体预览），点“应用”即时生效；
-   设置会在**退出时自动保存**，下次启动自动恢复。
-7. 连接过程和错误信息显示在底部 **日志** 窗（连接失败时按提示检查
-   SWD 接线 / 上电 / 器件名）。
-8. **历史数据…** 打开表格读历史采样、**保存 CSV** 导出（Ozone 格式）；
-   波形区**按住左键拖动**回看历史，**鼠标悬停**看十字线 + `t=…` 各曲线数值。
-
-## 打包成桌面 App（双击即用）
+### 加入 Linux 桌面应用菜单 & 打包独立可执行文件
 
 ```bash
-pip install -e ".[app]"
-pyinstaller packaging/live_debug.spec
-# 产物在 dist/live-debug/live-debug(.exe)
-```
-
-Windows 下记得让 J-Link 驱动 DLL（`JLinkARM.dll`）在 PATH 或 exe 同目录。
-
-## 加入 Linux 应用菜单（启动器里能看到）
-
-```bash
+# 写入 ~/.local/share/applications/live-debug.desktop 与图标
 python install_desktop.py      # 或 make desktop
+
+# 从桌面应用菜单卸载
+make uninstall-desktop
+
+# 使用 PyInstaller 打包独立桌面应用（输出在 dist/live-debug）
+pip install -e ".[app]"
+pyinstaller packaging/live_debug.spec   # 或 make app
 ```
 
-会在 `~/.local/share/applications/live-debug.desktop` 写入启动项，并把图标装到
-hicolor 图标主题；之后在应用启动器/应用网格里搜索 **“Live Debug”** 即可打开。
+> Windows 下打包或运行真机模式时，请确保 `JLinkARM.dll` 位于系统 `PATH` 或可执行文件同级目录。
 
-- 卸载：`make uninstall-desktop`（或手动删掉那两个文件）。
-- `install_desktop.py` 会自动挑一个 **Tk 支持 fontconfig 的 Python**（优先
-  `/usr/bin/python3`），这样应用菜单里启动的版本才有完整现代字体
-  （CubeIDE 同款 Ubuntu Mono、Noto CJK 等）。anaconda 自带的 Tk 只支持
-  X11 核心位图字体，此时字体下拉框会自动收窄为 4 个中文位图字体
-  （gothic/song ti/fangsong ti/mincho）以防乱码。
-- 启动命令形如 `"/usr/bin/python3" "/home/oxide/live_debug_app/main.py"`，
-  不依赖终端 PATH。
+---
 
+## 操作速查
 
-## 3D 姿态输入
+| 区域 | 操作 | 作用 |
+| :--- | :--- | :--- |
+| **全局快捷键** | `Ctrl+K` / `Ctrl+L` / `Space` | 打开变量索引 / 展开收起日志抽屉 / 暂停或恢复采集 |
+| **变量胶囊** | 拖动顶部抓手 `⋮⋮` / 双击标题栏 | 移动胶囊位置 / 恢复默认左上位置 |
+| **变量胶囊** | 上下拖动根变量行 / 双击数值 | 调整变量顺序 / 就地写入新值到 RAM |
+| **波形画布** | 左键拖动 / 滚轮 | 左右拖回看历史 / 缩放时间窗口 |
+| **波形画布** | 悬停 / **鼠标中键** / 右键 | 实时十字取数 / **固定或取消时间标记线与交点数值** / 标记管理菜单 |
+| **3D 姿态画布** | 左键拖动 / 右键拖动 / 滚轮 | 旋转视角 / 平移视野 / 缩放世界坐标系 |
 
-- **四元数**：单变量 `f32[4]`（wxyz）或 W/X/Y/Z 四个标量；
-- **欧拉角**：单变量 `f32[3]`（roll/yaw/pitch，度）或三个标量；
-- **旋转矩阵**：单个 `f32[9]` 数组（行优先 3×3）；
-- **4×4 齐次矩阵 (HTM)**：单个 `f32[16]` 数组（行优先，R 取 0,1,2/4,5,6/8,9,10，
-  位置取 3,7,11）。
-- 变量名支持**多层结构体路径**，如 `DOF6.joint0.jointframe.HTM.m`；也可在
-  变量栏右键 →「位姿 → 姿态」直接选。
-- 3D 视图：**左键拖动旋转**、**右键拖动平移**、滚轮缩放。
+---
 
-## 其他
+## 原理与使用提示（不修改固件）
 
-- 记住上次目录按用途分开：ELF、3D 模型文件、CSV 导出互不覆盖；
-- 文件选择对话框为自绘主题化窗口（路径栏 / 向上 / 主目录、目录文件列表、文件名、类型过滤），深浅主题都跟随；不再使用 Tk 原生对话框。
+1. 通过 `pyelftools` 从 `.elf` / `.axf` 符号表与 DWARF 段解析全局变量 VMA 地址与内存布局；
+2. 轮询线程通过 `pylink.JLink.memory_read(addr, size)` 直接以 SWD 读取目标芯片 SRAM 并按解析类型解包/写回；
+3. **固件编译注意事项**：
+   - 需要观测的变量不能被编译器优化或仅放寄存器：建议定义为全局/静态变量，使用 `volatile` 或保留 `-Og` 等友好调试优化级别；
+   - 实际采集频率取决于 J-Link SWD 时钟与变量数量（通常 50–250+ Hz）；
+   - 32 位及以上或跨多字节结构体变量若在读取瞬间恰好被固件改写，理论上存在跨字撕裂可能；若需微秒级严格同步高频采样，建议在固件侧使用 SEGGER RTT 或 UART/USB 上报。
 
-## 原理（不修改固件）
+---
 
-1. `pyelftools` 从 ELF 的符号表取出变量 VMA（地址）。
-2. `pylink.JLink.memory_read(addr, size)` 直接读 RAM。
-3. 按推断类型 `struct.unpack("<f", ...)` 解码；写回用 `memory_write`。
+## 目录结构与测试
 
-局限：
-
-- 变量**不能被编译器优化掉**（局部变量可能被优化/寄存器化）。全局变量加
-  `volatile`，或用 `-Og` 编译。
-- 读取频率约 50–200 Hz（取决于 J-Link 速度和变量数量）。
-- 32 位及以上跨字变量可能读到“撕裂值”（读取瞬间恰好被改写）；频率不敏感的
-  量没问题。
-- 这是调试观测手段；**量产/实时控制**请用固件里开 UART/USB 或 SEGGER RTT 把
-  数据推出来。
-
-## 布局
-
-```
-live_debug_app/
+```text
+LiveDebug/
+├── main.py                  # 免安装直接启动入口（自动检测 PySide6 环境）
+├── install_desktop.py       # Linux .desktop 应用菜单与图标安装脚本
 ├── live_debug/
-│   ├── __init__.py
-│   ├── __main__.py     # python -m live_debug
-│   ├── app.py          # Tkinter GUI（监视表 + 波形 + 3D + 设置）
-│   ├── backend.py      # MockBackend / JLinkBackend + 打包解包
-│   └── elfsyms.py      # ELF 符号解析 + DWARF 类型展开
-├── tests/
-│   └── test_dwarf.py   # DWARF/结构体/数组/u64 测试（6 个）
-├── main.py             # 不安装时的入口
-├── install_desktop.py  # 安装到 Linux 应用菜单
-├── Makefile            # make desktop / make uninstall-desktop 等
-├── assets/
-│   ├── icon.png        # 256x256 图标
-│   └── icon.svg        # 可缩放图标
-├── packaging/
-│   └── live_debug.spec # PyInstaller 打包
-├── pyproject.toml
-├── requirements.txt
-└── README.md
+│   ├── core.py              # 主题预设、配置读写、DWARF 展开、历史缓冲、姿态矩阵 math
+│   ├── backend.py           # MockBackend 与 JLinkBackend 内存读写后端
+│   ├── elfsyms.py           # ELF 符号表与 DWARF 类型布局解析
+│   ├── mesh3mf.py           # .3mf / .stl 网格解析、材质色提取、抽稀与归一化
+│   ├── qt_app.py            # 主窗口、采集/排水线程调度、界面动效
+│   ├── qt_hud.py            # 悬浮毛玻璃变量胶囊、多级展开、拖拽换位
+│   ├── qt_wave.py           # 实时波形画布、中键时间标尺、工具栏
+│   ├── qt_pose.py           # GPU OpenGL FBO + QPainter 3D 姿态画布与配置抽屉
+│   ├── qt_dialogs.py        # 目标配置、变量索引、历史表、毛玻璃设置面板
+│   ├── qt_theme.py          # M3 QSS 样式表、毛玻璃模糊渲染与弹窗管理
+│   └── vendor/              # 内置 pyelftools 与 pylink 回退库及原始许可
+├── packaging/               # PyInstaller 打包配置 live_debug.spec
+├── assets/                  # 应用图标与矢量控件资源
+└── tests/                   # 单元测试与 PySide6 集成测试
 ```
+
+运行完整测试套件（无需连接硬件，集成测试会自动启用临时配置目录与 Mock 模式）：
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+---
+
+## 开源许可
+
+本项目采用 [MIT License](LICENSE) 开源。`live_debug/vendor/` 中内置的第三方回退库保留其各自原始许可证：[LICENSE.pyelftools](live_debug/vendor/LICENSE.pyelftools)（Public Domain / Unlicense）与 [LICENSE.pylink.md](live_debug/vendor/LICENSE.pylink.md)（Apache License 2.0）。
