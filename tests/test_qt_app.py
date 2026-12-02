@@ -415,6 +415,17 @@ class TestQtAppIntegration(unittest.TestCase):
         win.wave_view.subplot_combo.setCurrentIndex(3)
         self.assertEqual(win.wave_view.canvas.subplot_count, 4)
         self.assertEqual(win.cfg["wave_subplots"], 4)
+        win.wave_view.rem_subplot_btn.click()
+        self.assertEqual(win.wave_view.canvas.subplot_count, 3)
+        win.wave_view.add_subplot_btn.click()
+        self.assertEqual(win.wave_view.canvas.subplot_count, 4)
+
+        # Empty-sample canvas must immediately split into 2 grid panes when adding a subplot
+        win._clear_plots()
+        win.wave_view.set_subplot_count(1)
+        win.wave_view.add_subplot_btn.click()
+        win.wave_view.canvas.grab()
+        self.assertEqual(len(win.wave_view.canvas._panes), 2)
 
         win.close()
 

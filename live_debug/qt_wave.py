@@ -450,6 +450,7 @@ class WaveCanvasWidget(QWidget):
         self.ymax_custom = 1.0
         self.subplot_count = max(1, min(4, int(cfg.get("wave_subplots", 1))))
         self.force_normalize = bool(cfg.get("wave_normalize", False))
+        self.on_subplot_count_changed: Callable[[int], None] | None = None
 
         self._pan_off = 0.0
         self._hover_x: float | None = None
@@ -463,6 +464,51 @@ class WaveCanvasWidget(QWidget):
         self._fps_t0 = time.monotonic()
         self._fps_n = 0
         self._gl = _GLWaveRenderer()
+
+    def _pane_at_y(self, y: float) -> int:
+        for idx, st, sh, _lo, _hi in self._panes:
+            if st <= y <= st + sh:
+                return idx
+        return 0
+
+    def _set_subplot_count_internal(self, count: int) -> None:
+        c = max(1, min(4, int(count)))
+        if c == self.subplot_count:
+            return
+        self.subplot_count = c
+        self._get_cfg()["wave_subplots"] = c
+        if callable(self.on_subplot_count_changed):
+            self.on_subplot_count_changed(c)
+        self.update()
+
+    def add_subplot(self) -> None:
+        if self.subplot_count < 4:
+            self._set_subplot_count_internal(self.subplot_count + 1)
+
+    def remove_subplot(self, pane_idx: int | None = None) -> None:
+        if self.subplot_count <= 1:
+            return
+        old_k = self.subplot_count
+        new_k = old_k - 1
+        if pane_idx is not None and 0 <= pane_idx < old_k:
+            for it in self._get_watch():
+                sp = max(0, min(old_k - 1, int(it.subplot_idx)))
+                if sp == pane_idx:
+                    it.subplot_idx = max(0, min(new_k - 1, sp - 1 if sp > 0 else 0))
+                elif sp > pane_idx:
+                    it.subplot_idx = sp - 1
+            if self._on_watch_meta is not None:
+                self._on_watch_meta()
+        self._set_subplot_count_internal(new_k)
+
+    def assign_var_subplot(self, var_name: str, pane_idx: int) -> None:
+        it = next((w for w in self._get_watch() if w.var.name == var_name), None)
+        if it is None:
+            return
+        it.subplot_idx = max(0, min(3, int(pane_idx)))
+        if self._on_watch_meta is not None:
+            self._on_watch_meta()
+        self.update()
 
     def distribute_subplots(self) -> None:
         k_sub = max(1, min(4, int(self.subplot_count)))
@@ -536,6 +582,8 @@ class WaveCanvasWidget(QWidget):
         cfg = self._get_cfg()
         menu = make_themed_menu(self, cfg)
         x = float(event.position().x())
+        y = float(event.position().y())
+        pane_idx = self._pane_at_y(y)
         hit = self._find_near_marker(x)
         if hit >= 0:
             menu.addAction("删除此时间标记", lambda idx=hit: (self._markers.pop(idx), self.update()))
@@ -545,8 +593,23 @@ class WaveCanvasWidget(QWidget):
                 menu.addAction("标记此处时间点 (中键)", lambda t=tm: (self._markers.append(t), self._markers.sort(), self.update()))
         if self._markers:
             menu.addAction(f"清除全部标记 ({len(self._markers)})", lambda: (self._markers.clear(), self.update()))
+        menu.addSeparator()
+        add_act = menu.addAction(f"添加子图 ({self.subplot_count}/4)", self.add_subplot)
+        add_act.setEnabled(self.subplot_count < 4)
         if self.subplot_count > 1:
-            menu.addSeparator()
+            menu.addAction(f"移除当前子图 (图 {pane_idx + 1})", lambda idx=pane_idx: self.remove_subplot(idx))
+            watches = [w for w in self._get_watch() if not w.var.is_struct]
+            if watches:
+                from .qt_theme import add_themed_submenu
+                asgn = add_themed_submenu(menu, f"分配变量到 图 {pane_idx + 1}", cfg)
+                for w in watches:
+                    sp = max(0, min(self.subplot_count - 1, int(w.subplot_idx)))
+                    act = asgn.addAction(
+                        w.var.name,
+                        lambda vn=w.var.name, target=pane_idx: self.assign_var_subplot(vn, target),
+                    )
+                    act.setCheckable(True)
+                    act.setChecked(sp == pane_idx)
             menu.addAction(f"将通道均分到 {self.subplot_count} 个子图", self.distribute_subplots)
             menu.addAction("全部归并到子图 1", self.reset_subplots)
         menu.addSeparator()
@@ -635,9 +698,26 @@ class WaveCanvasWidget(QWidget):
         yh = max(10.0, float(h - top - bot))
 
         if not items:
-            self._draw_grid_only(p, left, top, w - right, h - bot, grid_col)
-            p.setPen(muted_col)
-            p.drawText(left, top, int(xw), int(yh), Qt.AlignCenter, "Ctrl+K 添加变量")
+            k_sub = max(1, min(4, int(self.subplot_count)))
+            gap = 12.0 if k_sub > 1 else 0.0
+            usable_h = max(16.0 * k_sub, yh - gap * (k_sub - 1))
+            sub_h = usable_h / k_sub
+            has_watch = any(not it.var.is_struct for it in self._get_watch())
+            hint = "点击「运行」开始采样（变量右键可分配子图）" if has_watch else "Ctrl+K 添加变量（工具栏子图 + 可分栏）"
+            self._panes = []
+            badge_font = QFont(cfg.get("font_family", "Noto Sans CJK SC"), 8)
+            for sp_idx in range(k_sub):
+                st = top + sp_idx * (sub_h + gap)
+                self._panes.append((sp_idx, st, sub_h, -1.0, 1.0))
+                self._draw_grid_only(p, left, int(st), w - right, int(st + sub_h), grid_col)
+                p.setFont(badge_font)
+                p.setPen(muted_col)
+                if k_sub > 1:
+                    p.drawText(QPointF(float(left + 8), st + 14.0), f"图 {sp_idx + 1}")
+                if sp_idx == 0:
+                    p.drawText(left, int(st), int(xw), int(sub_h), Qt.AlignCenter, hint)
+                elif k_sub > 1:
+                    p.drawText(left, int(st), int(xw), int(sub_h), Qt.AlignCenter, "右键此处或左侧变量分配到本子图")
             p.end()
             self._paint_gen += 1
             sp = QPainter(self)
@@ -1164,7 +1244,24 @@ class WaveView(QWidget):
         self.subplot_combo.setCurrentIndex(max(0, min(3, int(cfg.get("wave_subplots", 1)) - 1)))
         self.subplot_combo.setToolTip("时间轴联动多子图分栏（1–4 图）")
         self.subplot_combo.currentIndexChanged.connect(self._on_subplot_count)
+        bl.addWidget(QLabel("子图"))
         bl.addWidget(self.subplot_combo)
+
+        self.add_subplot_btn = QPushButton("+")
+        self.add_subplot_btn.setObjectName("ghost")
+        self.add_subplot_btn.setFixedSize(26, 26)
+        self.add_subplot_btn.setStyleSheet("padding: 0px; font-size: 11pt; font-weight: 700; border-radius: 8px;")
+        self.add_subplot_btn.setToolTip("添加子图（最多 4 个）")
+        self.add_subplot_btn.clicked.connect(self._add_subplot_clicked)
+        bl.addWidget(self.add_subplot_btn)
+
+        self.rem_subplot_btn = QPushButton("−")
+        self.rem_subplot_btn.setObjectName("ghost")
+        self.rem_subplot_btn.setFixedSize(26, 26)
+        self.rem_subplot_btn.setStyleSheet("padding: 0px; font-size: 11pt; font-weight: 700; border-radius: 8px;")
+        self.rem_subplot_btn.setToolTip("减少 1 个子图")
+        self.rem_subplot_btn.clicked.connect(self._rem_subplot_clicked)
+        bl.addWidget(self.rem_subplot_btn)
 
         self.norm_chk = QCheckBox("归一化")
         self.norm_chk.setChecked(bool(cfg.get("wave_normalize", False)))
@@ -1204,7 +1301,27 @@ class WaveView(QWidget):
         self.canvas = WaveCanvasWidget(get_watch, get_cfg, on_fps=on_fps, on_watch_meta=on_watch_meta)
         self.canvas.on_win_changed = self._sync_win_spin
         self.canvas.on_norm_changed = self._sync_norm_chk
+        self.canvas.on_subplot_count_changed = self._sync_subplot_controls
+        self._sync_subplot_controls(self.canvas.subplot_count)
         root.addWidget(self.canvas, 1)
+
+    def _sync_subplot_controls(self, count: int) -> None:
+        c = max(1, min(4, int(count)))
+        self.subplot_combo.blockSignals(True)
+        self.subplot_combo.setCurrentIndex(c - 1)
+        self.subplot_combo.blockSignals(False)
+        self.add_subplot_btn.setEnabled(c < 4)
+        self.rem_subplot_btn.setEnabled(c > 1)
+
+    def _add_subplot_clicked(self) -> None:
+        cur = self.canvas.subplot_count
+        if cur < 4:
+            self.set_subplot_count(cur + 1)
+
+    def _rem_subplot_clicked(self) -> None:
+        cur = self.canvas.subplot_count
+        if cur > 1:
+            self.canvas.remove_subplot(cur - 1)
 
     def set_subplot_count(self, count: int) -> None:
         c = max(1, min(4, int(count)))
@@ -1213,17 +1330,16 @@ class WaveView(QWidget):
         else:
             self.canvas.subplot_count = c
             self._get_cfg()["wave_subplots"] = c
+            self._sync_subplot_controls(c)
             self.canvas.update()
 
     def apply_defaults_from_cfg(self) -> None:
         cfg = self._get_cfg()
         self.style_combo.setCurrentText(str(cfg.get("wave_style", "阶跃")))
         self.hz_spin.setValue(int(cfg.get("default_wave_hz", 200)))
-        self.subplot_combo.blockSignals(True)
         sc = max(1, min(4, int(cfg.get("wave_subplots", 1))))
-        self.subplot_combo.setCurrentIndex(sc - 1)
-        self.subplot_combo.blockSignals(False)
         self.canvas.subplot_count = sc
+        self._sync_subplot_controls(sc)
         self.norm_chk.blockSignals(True)
         nc = bool(cfg.get("wave_normalize", False))
         self.norm_chk.setChecked(nc)
@@ -1240,6 +1356,7 @@ class WaveView(QWidget):
         count = max(1, min(4, int(idx) + 1))
         self.canvas.subplot_count = count
         self._get_cfg()["wave_subplots"] = count
+        self._sync_subplot_controls(count)
         # When splitting for the first time while all channels are still in subplot 0, spread evenly
         items = [it for it in self._get_watch() if not it.var.is_struct]
         if count > 1 and len(items) >= 2 and all(int(it.subplot_idx) == 0 for it in items):
