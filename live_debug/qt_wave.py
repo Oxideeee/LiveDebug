@@ -33,18 +33,27 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from .core import WatchItem, _fmt_probe_val, _fmt_y, decimate_watch_item, sample_at
-from .qt_theme import is_frosted_grab, make_themed_menu, paint_canvas_backdrop
+from .qt_theme import (
+    RightDrawerController,
+    choose_color_qt,
+    hex_to_rgba,
+    is_frosted_grab,
+    make_themed_menu,
+    paint_canvas_backdrop,
+)
 
 
 class _GLWaveRenderer:
@@ -450,7 +459,11 @@ class WaveCanvasWidget(QWidget):
         self.ymax_custom = 1.0
         self.subplot_count = max(1, min(4, int(cfg.get("wave_subplots", 1))))
         self.force_normalize = bool(cfg.get("wave_normalize", False))
+        self.selected_vars: list[str] | None = None
+        self.channel_subplot: dict[str, int] = {}
+        self.channel_norm: dict[str, bool] = {}
         self.on_subplot_count_changed: Callable[[int], None] | None = None
+        self.on_channel_meta_changed: Callable[[], None] | None = None
 
         self._pan_off = 0.0
         self._hover_x: float | None = None
@@ -465,11 +478,57 @@ class WaveCanvasWidget(QWidget):
         self._fps_n = 0
         self._gl = _GLWaveRenderer()
 
+    def _filtered_items(self, visible_only: bool = True, with_data: bool = True) -> list[WatchItem]:
+        all_items = [it for it in self._get_watch() if not it.var.is_struct]
+        if self.selected_vars is not None:
+            by_name = {it.var.name: it for it in all_items}
+            ordered: list[WatchItem] = []
+            seen: set[str] = set()
+            for vn in self.selected_vars:
+                if vn in seen or vn not in by_name:
+                    continue
+                seen.add(vn)
+                ordered.append(by_name[vn])
+            all_items = ordered
+        out: list[WatchItem] = []
+        for it in all_items:
+            if visible_only and not it.visible:
+                continue
+            if with_data and not (it.sample_count > 0 or it._arch):
+                continue
+            out.append(it)
+        return out
+
+    def _var_subplot(self, it: WatchItem) -> int:
+        k_sub = max(1, min(4, int(self.subplot_count)))
+        if k_sub == 1:
+            return 0
+        if it.var.name in self.channel_subplot:
+            sp = int(self.channel_subplot[it.var.name])
+        elif self.selected_vars is not None:
+            sp = 0
+        else:
+            sp = int(it.subplot_idx)
+        return max(0, min(k_sub - 1, sp))
+
+    def _var_norm(self, it: WatchItem) -> bool:
+        if self.force_normalize:
+            return True
+        if it.var.name in self.channel_norm:
+            return bool(self.channel_norm[it.var.name])
+        return False if self.selected_vars is not None else bool(it.normalized)
+
     def _pane_at_y(self, y: float) -> int:
         for idx, st, sh, _lo, _hi in self._panes:
             if st <= y <= st + sh:
                 return idx
         return 0
+
+    def _emit_meta_changed(self) -> None:
+        if self.on_channel_meta_changed is not None:
+            self.on_channel_meta_changed()
+        if self._on_watch_meta is not None:
+            self._on_watch_meta()
 
     def _set_subplot_count_internal(self, count: int) -> None:
         c = max(1, min(4, int(count)))
@@ -491,39 +550,58 @@ class WaveCanvasWidget(QWidget):
         old_k = self.subplot_count
         new_k = old_k - 1
         if pane_idx is not None and 0 <= pane_idx < old_k:
-            for it in self._get_watch():
-                sp = max(0, min(old_k - 1, int(it.subplot_idx)))
+            for it in self._filtered_items(visible_only=False, with_data=False):
+                sp = self._var_subplot(it) if old_k > 1 else 0
                 if sp == pane_idx:
-                    it.subplot_idx = max(0, min(new_k - 1, sp - 1 if sp > 0 else 0))
+                    nxt = max(0, min(new_k - 1, sp - 1 if sp > 0 else 0))
                 elif sp > pane_idx:
-                    it.subplot_idx = sp - 1
-            if self._on_watch_meta is not None:
-                self._on_watch_meta()
+                    nxt = sp - 1
+                else:
+                    nxt = sp
+                self.channel_subplot[it.var.name] = nxt
+                if self.selected_vars is None:
+                    it.subplot_idx = nxt
+            self._emit_meta_changed()
         self._set_subplot_count_internal(new_k)
 
     def assign_var_subplot(self, var_name: str, pane_idx: int) -> None:
         it = next((w for w in self._get_watch() if w.var.name == var_name), None)
         if it is None:
             return
-        it.subplot_idx = max(0, min(3, int(pane_idx)))
-        if self._on_watch_meta is not None:
-            self._on_watch_meta()
+        sp = max(0, min(3, int(pane_idx)))
+        self.channel_subplot[var_name] = sp
+        if self.selected_vars is None:
+            it.subplot_idx = sp
+        self._emit_meta_changed()
+        self.update()
+
+    def set_var_normalized(self, var_name: str, normalized: bool) -> None:
+        val = bool(normalized)
+        self.channel_norm[var_name] = val
+        if self.selected_vars is None:
+            it = next((w for w in self._get_watch() if w.var.name == var_name), None)
+            if it is not None:
+                it.normalized = val
+        self._emit_meta_changed()
         self.update()
 
     def distribute_subplots(self) -> None:
         k_sub = max(1, min(4, int(self.subplot_count)))
-        items = [it for it in self._get_watch() if not it.var.is_struct]
+        items = self._filtered_items(visible_only=False, with_data=False)
         for idx, it in enumerate(items):
-            it.subplot_idx = idx % k_sub
-        if self._on_watch_meta is not None:
-            self._on_watch_meta()
+            sp = idx % k_sub
+            self.channel_subplot[it.var.name] = sp
+            if self.selected_vars is None:
+                it.subplot_idx = sp
+        self._emit_meta_changed()
         self.update()
 
     def reset_subplots(self) -> None:
-        for it in self._get_watch():
-            it.subplot_idx = 0
-        if self._on_watch_meta is not None:
-            self._on_watch_meta()
+        for it in self._filtered_items(visible_only=False, with_data=False):
+            self.channel_subplot[it.var.name] = 0
+            if self.selected_vars is None:
+                it.subplot_idx = 0
+        self._emit_meta_changed()
         self.update()
 
     def cleanup(self) -> None:
@@ -598,12 +676,12 @@ class WaveCanvasWidget(QWidget):
         add_act.setEnabled(self.subplot_count < 4)
         if self.subplot_count > 1:
             menu.addAction(f"移除当前子图 (图 {pane_idx + 1})", lambda idx=pane_idx: self.remove_subplot(idx))
-            watches = [w for w in self._get_watch() if not w.var.is_struct]
+            watches = self._filtered_items(visible_only=False, with_data=False)
             if watches:
                 from .qt_theme import add_themed_submenu
                 asgn = add_themed_submenu(menu, f"分配变量到 图 {pane_idx + 1}", cfg)
                 for w in watches:
-                    sp = max(0, min(self.subplot_count - 1, int(w.subplot_idx)))
+                    sp = self._var_subplot(w)
                     act = asgn.addAction(
                         w.var.name,
                         lambda vn=w.var.name, target=pane_idx: self.assign_var_subplot(vn, target),
@@ -685,8 +763,7 @@ class WaveCanvasWidget(QWidget):
             sp.drawPixmap(0, 0, self._frame_pix)
             return
 
-        items = [it for it in self._get_watch()
-                 if it.visible and not it.var.is_struct and (it.sample_count > 0 or it._arch)]
+        items = self._filtered_items(visible_only=True, with_data=True)
 
         fg_col = QColor(cfg.get("plot_fg", "#E2E2E9"))
         muted_col = QColor(cfg.get("muted", "#C4C6D0"))
@@ -702,8 +779,11 @@ class WaveCanvasWidget(QWidget):
             gap = 12.0 if k_sub > 1 else 0.0
             usable_h = max(16.0 * k_sub, yh - gap * (k_sub - 1))
             sub_h = usable_h / k_sub
-            has_watch = any(not it.var.is_struct for it in self._get_watch())
-            hint = "点击「运行」开始采样（变量右键可分配子图）" if has_watch else "Ctrl+K 添加变量（工具栏子图 + 可分栏）"
+            if self.selected_vars is not None and not self.selected_vars:
+                hint = "点击右上角 ⚙ 波形 添加本窗口观测变量"
+            else:
+                has_watch = bool(self._filtered_items(visible_only=True, with_data=False))
+                hint = "点击「运行」开始采样（右键或 ⚙ 波形分配子图）" if has_watch else "Ctrl+K 或 ⚙ 波形 添加观测变量"
             self._panes = []
             badge_font = QFont(cfg.get("font_family", "Noto Sans CJK SC"), 8)
             for sp_idx in range(k_sub):
@@ -752,8 +832,7 @@ class WaveCanvasWidget(QWidget):
 
         buckets: list[list[WatchItem]] = [[] for _ in range(k_sub)]
         for it in items:
-            sp = 0 if k_sub == 1 else max(0, min(k_sub - 1, int(it.subplot_idx)))
-            buckets[sp].append(it)
+            buckets[self._var_subplot(it)].append(it)
 
         cap = max(400, int(xw))
         sub_specs: list[dict] = []
@@ -770,7 +849,7 @@ class WaveCanvasWidget(QWidget):
                 t_arr, mn_arr, mx_arr, ls_arr, wlo, whi = decimate_watch_item(
                     it, lo, hi, cap, self.render_style
                 )
-                use_norm = self.force_normalize or it.normalized
+                use_norm = self._var_norm(it)
                 if use_norm:
                     mn_arr, mx_arr, ls_arr, raw_b = _normalize_decimated(
                         it, mn_arr, mx_arr, ls_arr, wlo, whi, self.yscale_mode,
@@ -1191,119 +1270,383 @@ class WaveCanvasWidget(QWidget):
 
 
 class WaveView(QWidget):
-    """Full-screen waveform stage with compact M3 chip toolbar."""
+    """Edge-to-edge waveform viewport with collapsible right frosted drawer."""
 
-    def __init__(self, get_watch: Callable[[], list[WatchItem]], get_cfg: Callable[[], dict],
-                 on_fps: Callable[[int], None] | None = None,
-                 on_clear: Callable[[], None] | None = None,
-                 on_watch_meta: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        get_watch: Callable[[], list[WatchItem]],
+        get_cfg: Callable[[], dict],
+        on_fps: Callable[[int], None] | None = None,
+        on_clear: Callable[[], None] | None = None,
+        on_watch_meta: Callable[[], None] | None = None,
+        on_pick_add: Callable[[Callable[[str], None]], None] | None = None,
+        on_ensure_watch: Callable[[str], None] | None = None,
+        on_set_color: Callable[[str, str], None] | None = None,
+        state: dict | None = None,
+        per_window_vars: bool = False,
+    ) -> None:
         super().__init__()
         self._get_cfg = get_cfg
         self._get_watch = get_watch
+        self._on_clear = on_clear
         self._on_watch_meta = on_watch_meta
+        self._on_pick_add = on_pick_add
+        self._on_ensure_watch = on_ensure_watch
+        self._on_set_color = on_set_color
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        bar = QFrame()
-        bar.setFixedHeight(44)
-        bl = QHBoxLayout(bar)
-        bl.setContentsMargins(16, 6, 16, 4)
-        bl.setSpacing(8)
-        bl.addStretch(1)
+        self.canvas = WaveCanvasWidget(get_watch, get_cfg, on_fps=on_fps, on_watch_meta=on_watch_meta)
+        if isinstance(state, dict) or per_window_vars:
+            vlist = state.get("vars") if isinstance(state, dict) else None
+            self.canvas.selected_vars = [str(v) for v in vlist if v] if isinstance(vlist, list) else []
+        root.addWidget(self.canvas, 1)
 
-        cfg = get_cfg()
+        self._drawer_ctl = RightDrawerController(
+            self, self.canvas, get_cfg, closed_label="⚙ 波形", target_width=344,
+        )
+        self.drawer = self._drawer_ctl.drawer
+        self.toggle_btn = self._drawer_ctl.toggle_btn
+        self._build_drawer()
+
+        self.canvas.on_win_changed = self._sync_win_spin
+        self.canvas.on_norm_changed = self._sync_norm_chk
+        self.canvas.on_subplot_count_changed = self._sync_subplot_controls
+        self.canvas.on_channel_meta_changed = self.refresh_var_list
+        self._sync_subplot_controls(self.canvas.subplot_count)
+        if isinstance(state, dict):
+            self.load_state(state)
+        self.apply_theme()
+
+    def _toggle_drawer(self) -> None:
+        self._drawer_ctl.toggle()
+
+    def watched_names(self) -> list[str]:
+        if self.canvas.selected_vars is not None:
+            return list(self.canvas.selected_vars)
+        return []
+
+    def dump_state(self) -> dict:
+        return {
+            "vars": list(self.canvas.selected_vars) if self.canvas.selected_vars is not None else [],
+            "channel_subplot": dict(self.canvas.channel_subplot),
+            "channel_norm": dict(self.canvas.channel_norm),
+            "win_secs": float(self.canvas.win_secs),
+            "fit_width": bool(self.canvas.fit_width),
+            "render_style": str(self.canvas.render_style),
+            "yscale_mode": str(self.canvas.yscale_mode),
+            "ymin_custom": float(self.canvas.ymin_custom),
+            "ymax_custom": float(self.canvas.ymax_custom),
+            "subplot_count": int(self.canvas.subplot_count),
+            "force_normalize": bool(self.canvas.force_normalize),
+            "display_hz": int(round(self.canvas.display_hz)),
+        }
+
+    def load_state(self, st: dict) -> None:
+        vlist = st.get("vars")
+        if isinstance(vlist, list):
+            self.canvas.selected_vars = [str(v) for v in vlist if v]
+        cs = st.get("channel_subplot")
+        if isinstance(cs, dict):
+            self.canvas.channel_subplot = {str(k): max(0, min(3, int(v))) for k, v in cs.items()}
+        cn = st.get("channel_norm")
+        if isinstance(cn, dict):
+            self.canvas.channel_norm = {str(k): bool(v) for k, v in cn.items()}
+        if "win_secs" in st:
+            self.canvas.win_secs = max(0.2, min(600.0, float(st["win_secs"])))
+            self._sync_win_spin(self.canvas.win_secs)
+        if "fit_width" in st:
+            self.fit_chk.setChecked(bool(st["fit_width"]))
+        if "render_style" in st:
+            self.style_combo.setCurrentText(str(st["render_style"]))
+        if "yscale_mode" in st:
+            self.yscale_combo.setCurrentText(str(st["yscale_mode"]))
+        if "ymin_custom" in st:
+            self.canvas.ymin_custom = float(st["ymin_custom"])
+            self.ymin_edit.setText(str(self.canvas.ymin_custom))
+        if "ymax_custom" in st:
+            self.canvas.ymax_custom = float(st["ymax_custom"])
+            self.ymax_edit.setText(str(self.canvas.ymax_custom))
+        if "subplot_count" in st:
+            sc = max(1, min(4, int(st["subplot_count"])))
+            self.canvas.subplot_count = sc
+            self._sync_subplot_controls(sc)
+        if "force_normalize" in st:
+            fn = bool(st["force_normalize"])
+            self.canvas.force_normalize = fn
+            self._sync_norm_chk(fn)
+        if "display_hz" in st:
+            self.hz_spin.setValue(max(1, min(1000, int(st["display_hz"]))))
+        self.refresh_var_list()
+        self.canvas.update()
+
+    def add_var(self, name: str) -> None:
+        if not name:
+            return
+        if self.canvas.selected_vars is None:
+            self.canvas.selected_vars = []
+        added = name not in self.canvas.selected_vars
+        if added:
+            self.canvas.selected_vars.append(name)
+            self.canvas.channel_subplot.setdefault(name, 0)
+        if self._on_ensure_watch is not None:
+            self._on_ensure_watch(name)
+        self.refresh_var_list()
+        if added and self._on_watch_meta is not None:
+            self._on_watch_meta()
+        self.canvas.update()
+
+    def remove_var(self, name: str) -> None:
+        if self.canvas.selected_vars is not None and name in self.canvas.selected_vars:
+            self.canvas.selected_vars.remove(name)
+            self.canvas.channel_subplot.pop(name, None)
+            self.canvas.channel_norm.pop(name, None)
+            self.refresh_var_list()
+            if self._on_watch_meta is not None:
+                self._on_watch_meta()
+            self.canvas.update()
+
+    def _build_drawer(self) -> None:
+        cfg = self._get_cfg()
+        outer = QVBoxLayout(self.drawer)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        title = QLabel("波形窗口设置")
+        title.setStyleSheet("font-weight: 700; font-size: 10.5pt;")
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        close_b = QPushButton("收起 ▸")
+        close_b.setObjectName("ghost")
+        close_b.clicked.connect(self._drawer_ctl.toggle)
+        hdr.addWidget(close_b)
+        outer.addLayout(hdr)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 4, 0)
+        bl.setSpacing(10)
+
+        vh = QHBoxLayout()
+        vh.addWidget(QLabel("窗口变量"))
+        vh.addStretch(1)
+        add_btn = QPushButton("+ 添加变量")
+        add_btn.setObjectName("primary")
+        add_btn.clicked.connect(self._request_add_var)
+        vh.addWidget(add_btn)
+        bl.addLayout(vh)
+
+        self.var_list_host = QWidget()
+        self.var_list_lay = QVBoxLayout(self.var_list_host)
+        self.var_list_lay.setContentsMargins(0, 0, 0, 0)
+        self.var_list_lay.setSpacing(4)
+        self.var_list_lay.addStretch(1)
+        bl.addWidget(self.var_list_host)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        win_row = QHBoxLayout()
+        win_row.setSpacing(6)
         self.win_spin = QDoubleSpinBox()
         self.win_spin.setRange(0.2, 600.0)
         self.win_spin.setSingleStep(0.5)
         self.win_spin.setValue(2.0)
         self.win_spin.setSuffix(" s")
-        self.win_spin.setFixedWidth(112)
         self.win_spin.valueChanged.connect(self._on_win_spin)
-        bl.addWidget(QLabel("窗口"))
-        bl.addWidget(self.win_spin)
-
+        win_row.addWidget(self.win_spin, 1)
         self.fit_chk = QCheckBox("自动")
         self.fit_chk.toggled.connect(self._on_fit)
-        bl.addWidget(self.fit_chk)
+        win_row.addWidget(self.fit_chk)
+        form.addRow("时间窗", win_row)
 
         self.style_combo = QComboBox()
         self.style_combo.addItems(["阶跃", "折线", "散点"])
         self.style_combo.setCurrentText(str(cfg.get("wave_style", "阶跃")))
         self.style_combo.currentTextChanged.connect(self._on_style)
-        bl.addWidget(self.style_combo)
+        form.addRow("样式", self.style_combo)
 
         self.yscale_combo = QComboBox()
         self.yscale_combo.addItems(["当前Y", "全局Y", "锁定Y"])
         self.yscale_combo.currentTextChanged.connect(self._on_yscale)
-        bl.addWidget(self.yscale_combo)
+        form.addRow("纵轴", self.yscale_combo)
 
+        y_row = QHBoxLayout()
+        y_row.setSpacing(6)
+        self.ymin_edit = QLineEdit()
+        self.ymin_edit.setPlaceholderText("min")
+        self.ymax_edit = QLineEdit()
+        self.ymax_edit.setPlaceholderText("max")
+        self.ymin_edit.returnPressed.connect(self._on_custom_y)
+        self.ymax_edit.returnPressed.connect(self._on_custom_y)
+        self.ymin_edit.setVisible(False)
+        self.ymax_edit.setVisible(False)
+        y_row.addWidget(self.ymin_edit)
+        y_row.addWidget(self.ymax_edit)
+        form.addRow("", y_row)
+
+        sp_row = QHBoxLayout()
+        sp_row.setSpacing(6)
         self.subplot_combo = QComboBox()
         self.subplot_combo.addItems(["1 图", "2 图", "3 图", "4 图"])
         self.subplot_combo.setCurrentIndex(max(0, min(3, int(cfg.get("wave_subplots", 1)) - 1)))
         self.subplot_combo.setToolTip("时间轴联动多子图分栏（1–4 图）")
         self.subplot_combo.currentIndexChanged.connect(self._on_subplot_count)
-        bl.addWidget(QLabel("子图"))
-        bl.addWidget(self.subplot_combo)
-
+        sp_row.addWidget(self.subplot_combo, 1)
         self.add_subplot_btn = QPushButton("+")
         self.add_subplot_btn.setObjectName("ghost")
         self.add_subplot_btn.setFixedSize(26, 26)
         self.add_subplot_btn.setStyleSheet("padding: 0px; font-size: 11pt; font-weight: 700; border-radius: 8px;")
         self.add_subplot_btn.setToolTip("添加子图（最多 4 个）")
         self.add_subplot_btn.clicked.connect(self._add_subplot_clicked)
-        bl.addWidget(self.add_subplot_btn)
-
+        sp_row.addWidget(self.add_subplot_btn)
         self.rem_subplot_btn = QPushButton("−")
         self.rem_subplot_btn.setObjectName("ghost")
         self.rem_subplot_btn.setFixedSize(26, 26)
         self.rem_subplot_btn.setStyleSheet("padding: 0px; font-size: 11pt; font-weight: 700; border-radius: 8px;")
         self.rem_subplot_btn.setToolTip("减少 1 个子图")
         self.rem_subplot_btn.clicked.connect(self._rem_subplot_clicked)
-        bl.addWidget(self.rem_subplot_btn)
+        sp_row.addWidget(self.rem_subplot_btn)
+        form.addRow("子图", sp_row)
 
-        self.norm_chk = QCheckBox("归一化")
+        self.norm_chk = QCheckBox("全通道 0–1 归一化")
         self.norm_chk.setChecked(bool(cfg.get("wave_normalize", False)))
-        self.norm_chk.setToolTip("将各通道独立缩放到 0–1 同屏对比波动")
+        self.norm_chk.setToolTip("将本窗口通道独立缩放到 0–1 同屏对比波动")
         self.norm_chk.toggled.connect(self._on_norm_toggled)
-        bl.addWidget(self.norm_chk)
-
-        self.ymin_edit = QLineEdit()
-        self.ymin_edit.setPlaceholderText("min")
-        self.ymin_edit.setFixedWidth(60)
-        self.ymax_edit = QLineEdit()
-        self.ymax_edit.setPlaceholderText("max")
-        self.ymax_edit.setFixedWidth(60)
-        self.ymin_edit.returnPressed.connect(self._on_custom_y)
-        self.ymax_edit.returnPressed.connect(self._on_custom_y)
-        self.ymin_edit.setVisible(False)
-        self.ymax_edit.setVisible(False)
-        bl.addWidget(self.ymin_edit)
-        bl.addWidget(self.ymax_edit)
+        form.addRow("对比", self.norm_chk)
 
         self.hz_spin = QSpinBox()
         self.hz_spin.setRange(1, 1000)
         self.hz_spin.setSingleStep(10)
         self.hz_spin.setValue(int(cfg.get("default_wave_hz", 200)))
         self.hz_spin.setSuffix(" Hz")
-        self.hz_spin.setFixedWidth(118)
         self.hz_spin.valueChanged.connect(self._on_hz)
-        bl.addWidget(self.hz_spin)
+        form.addRow("刷新率", self.hz_spin)
+        bl.addLayout(form)
 
-        if on_clear is not None:
-            clr_btn = QPushButton("清空")
+        act_row = QHBoxLayout()
+        act_row.setSpacing(6)
+        if self._on_clear is not None:
+            clr_btn = QPushButton("清空数据")
             clr_btn.setObjectName("ghost")
-            clr_btn.clicked.connect(on_clear)
-            bl.addWidget(clr_btn)
+            clr_btn.clicked.connect(self._on_clear)
+            act_row.addWidget(clr_btn)
+        rst_btn = QPushButton("重置视角")
+        rst_btn.setObjectName("ghost")
+        rst_btn.clicked.connect(self.canvas.reset_view)
+        act_row.addWidget(rst_btn)
+        act_row.addStretch(1)
+        bl.addLayout(act_row)
+        bl.addStretch(1)
 
-        root.addWidget(bar)
-        self.canvas = WaveCanvasWidget(get_watch, get_cfg, on_fps=on_fps, on_watch_meta=on_watch_meta)
-        self.canvas.on_win_changed = self._sync_win_spin
-        self.canvas.on_norm_changed = self._sync_norm_chk
-        self.canvas.on_subplot_count_changed = self._sync_subplot_controls
-        self._sync_subplot_controls(self.canvas.subplot_count)
-        root.addWidget(self.canvas, 1)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+        self.refresh_var_list()
+
+    def _request_add_var(self) -> None:
+        if self._on_pick_add is not None:
+            self._on_pick_add(self.add_var)
+
+    def _pick_var_color(self, name: str, cur: str) -> None:
+        c = choose_color_qt(self.window(), cur, f"通道颜色: {name}")
+        if not c:
+            return
+        if self._on_set_color is not None:
+            self._on_set_color(name, c)
+        else:
+            it = next((w for w in self._get_watch() if w.var.name == name), None)
+            if it is not None:
+                it.color = c
+        self.refresh_var_list()
+        self.canvas.update()
+
+    def refresh_var_list(self) -> None:
+        while self.var_list_lay.count() > 1:
+            it = self.var_list_lay.takeAt(0)
+            if it.widget() is not None:
+                it.widget().deleteLater()
+        by_name = {w.var.name: w for w in self._get_watch() if not w.var.is_struct}
+        if self.canvas.selected_vars is not None:
+            names = list(self.canvas.selected_vars)
+        else:
+            names = [w.var.name for w in by_name.values()]
+        if not names:
+            hint = QLabel("点击「+ 添加变量」选择本窗口观测信号")
+            hint.setObjectName("muted")
+            hint.setWordWrap(True)
+            self.var_list_lay.insertWidget(0, hint)
+            return
+        cfg = self._get_cfg()
+        eb = hex_to_rgba(cfg.get("entry_bg", "#23293A"), 120)
+        k_sub = max(1, min(4, int(self.canvas.subplot_count)))
+        for name in names:
+            w_item = by_name.get(name)
+            row = QWidget()
+            row.setStyleSheet(f"background-color: {eb}; border-radius: 8px;")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(8, 4, 6, 4)
+            rl.setSpacing(6)
+
+            col = w_item.color if w_item is not None else "#8AB4F8"
+            cbtn = QPushButton()
+            cbtn.setFixedSize(12, 12)
+            cbtn.setStyleSheet(f"background-color: {col}; border: none; border-radius: 6px; padding: 0px;")
+            cbtn.setToolTip("点击修改曲线颜色")
+            cbtn.clicked.connect(lambda _=False, n=name, cur=col: self._pick_var_color(n, cur))
+            rl.addWidget(cbtn)
+
+            nlbl = QLabel(name)
+            nlbl.setToolTip(name)
+            nlbl.setMinimumWidth(0)
+            rl.addWidget(nlbl, 1)
+
+            if k_sub > 1:
+                sp_cb = QComboBox()
+                sp_cb.setFixedWidth(74)
+                sp_cb.setStyleSheet("QComboBox { padding: 2px 6px; border-radius: 8px; }")
+                for idx in range(k_sub):
+                    sp_cb.addItem(f"图{idx + 1}", idx)
+                cur_sp = (
+                    max(0, min(k_sub - 1, int(self.canvas.channel_subplot.get(name, 0 if self.canvas.selected_vars is not None else (w_item.subplot_idx if w_item else 0)))))
+                )
+                sp_cb.setCurrentIndex(cur_sp)
+                sp_cb.currentIndexChanged.connect(
+                    lambda idx, n=name: self.canvas.assign_var_subplot(n, int(idx))
+                )
+                rl.addWidget(sp_cb)
+
+            norm_on = bool(
+                self.canvas.channel_norm.get(
+                    name, False if self.canvas.selected_vars is not None else (w_item.normalized if w_item else False)
+                )
+            )
+            nb = QPushButton("归")
+            nb.setCheckable(True)
+            nb.setChecked(norm_on)
+            nb.setFixedSize(22, 20)
+            nb.setToolTip("该通道独立 0–1 归一化")
+            nb.setStyleSheet(
+                "QPushButton { padding: 0px; font-size: 8.5pt; border-radius: 6px; }"
+            )
+            nb.toggled.connect(lambda chk, n=name: self.canvas.set_var_normalized(n, chk))
+            rl.addWidget(nb)
+
+            if self.canvas.selected_vars is not None:
+                rm = QPushButton("✕")
+                rm.setObjectName("ghost")
+                rm.setFixedSize(20, 20)
+                rm.setToolTip("仅从本波形窗口移除（保留全局变量胶囊）")
+                rm.setStyleSheet("padding: 0px;")
+                rm.clicked.connect(lambda _=False, n=name: self.remove_var(n))
+                rl.addWidget(rm)
+
+            self.var_list_lay.insertWidget(self.var_list_lay.count() - 1, row)
 
     def _sync_subplot_controls(self, count: int) -> None:
         c = max(1, min(4, int(count)))
@@ -1312,6 +1655,7 @@ class WaveView(QWidget):
         self.subplot_combo.blockSignals(False)
         self.add_subplot_btn.setEnabled(c < 4)
         self.rem_subplot_btn.setEnabled(c > 1)
+        self.refresh_var_list()
 
     def _add_subplot_clicked(self) -> None:
         cur = self.canvas.subplot_count
@@ -1345,7 +1689,20 @@ class WaveView(QWidget):
         self.norm_chk.setChecked(nc)
         self.norm_chk.blockSignals(False)
         self.canvas.force_normalize = nc
+        self.refresh_var_list()
         self.canvas.update()
+
+    def apply_theme(self) -> None:
+        self._drawer_ctl.sync_theme()
+        self.refresh_var_list()
+        self.canvas.update()
+
+    def cleanup(self) -> None:
+        self.canvas.cleanup()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._drawer_ctl.on_resize()
 
     def _sync_norm_chk(self, checked: bool) -> None:
         self.norm_chk.blockSignals(True)
@@ -1356,14 +1713,16 @@ class WaveView(QWidget):
         count = max(1, min(4, int(idx) + 1))
         self.canvas.subplot_count = count
         self._get_cfg()["wave_subplots"] = count
-        self._sync_subplot_controls(count)
-        # When splitting for the first time while all channels are still in subplot 0, spread evenly
-        items = [it for it in self._get_watch() if not it.var.is_struct]
-        if count > 1 and len(items) >= 2 and all(int(it.subplot_idx) == 0 for it in items):
+        items = self.canvas._filtered_items(visible_only=False, with_data=False)
+        if count > 1 and len(items) >= 2 and all(self.canvas._var_subplot(it) == 0 for it in items):
             for i, it in enumerate(items):
-                it.subplot_idx = i % count
+                sp = i % count
+                self.canvas.channel_subplot[it.var.name] = sp
+                if self.canvas.selected_vars is None:
+                    it.subplot_idx = sp
             if self._on_watch_meta is not None:
                 self._on_watch_meta()
+        self._sync_subplot_controls(count)
         self.canvas.update()
 
     def _on_norm_toggled(self, checked: bool) -> None:

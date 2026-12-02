@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -61,6 +62,9 @@ def _backdrop_state_sig(backdrop: QWidget | None) -> tuple:
     if backdrop is None:
         return (0,)
     t_bucket = int(time.monotonic() * 12.0)
+    sig_fn = getattr(backdrop, "backdrop_sig", None)
+    if callable(sig_fn):
+        return (sig_fn(t_bucket),)
     gen = getattr(backdrop, "_paint_gen", None)
     if isinstance(gen, int):
         return (gen if gen <= 1 else t_bucket,)
@@ -1212,3 +1216,147 @@ def choose_color_qt(parent: QWidget | None, initial: str = "#8AB4F8",
     if dlg.exec() == QDialog.Accepted:
         return dlg.selected
     return None
+
+
+class FrostedDrawerFrame(QFrame):
+    """Floating right-docked drawer rendering live blurred backdrop + tinted glass."""
+
+    def __init__(self, parent: QWidget, backdrop: QWidget, get_cfg: Callable[[], dict]) -> None:
+        super().__init__(parent)
+        self._canvas = backdrop
+        self._get_cfg = get_cfg
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        paint_frosted_glass(
+            self,
+            p,
+            backdrop=self._canvas,
+            cfg=self._get_cfg(),
+            radius=16.0,
+            round_right=False,
+            use_cache=True,
+        )
+
+
+class RightDrawerController:
+    """Shared controller managing a right-docked animated frosted drawer & top-right toggle pill."""
+
+    def __init__(
+        self,
+        host: QWidget,
+        backdrop: QWidget,
+        get_cfg: Callable[[], dict],
+        closed_label: str,
+        target_width: int = 336,
+    ) -> None:
+        self.host = host
+        self.get_cfg = get_cfg
+        self.closed_label = closed_label
+        self.target_width = target_width
+        self.drawer_w = 0
+        self.open = False
+        self._anim: QVariantAnimation | None = None
+
+        self.drawer = FrostedDrawerFrame(host, backdrop, get_cfg)
+        self.drawer.setObjectName("poseDrawer")
+        self.drawer.setVisible(False)
+
+        self.toggle_btn = QPushButton(closed_label, host)
+        self.toggle_btn.setObjectName("dockHandle")
+        self.toggle_btn.setFocusPolicy(Qt.NoFocus)
+        self.toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.toggle_btn.clicked.connect(self.toggle)
+
+    def max_allowed_width(self) -> int:
+        return max(220, min(self.target_width, max(220, self.host.width() - 56)))
+
+    def sync_theme(self) -> None:
+        cfg = self.get_cfg()
+        self.drawer.setStyleSheet(drawer_surface_style(cfg))
+        self.drawer.update()
+        self.sync_toggle_style()
+
+    def sync_toggle_style(self) -> None:
+        cfg = self.get_cfg()
+        is_dark = cfg.get("theme", "dark") == "dark"
+        base_css = frosted_gradient_css(cfg, radius=14, alpha=180)
+        fg = cfg.get("fg", "#E2E6F2" if is_dark else "#1C2333")
+        accent = cfg.get("accent", "#6EA8FE" if is_dark else "#2B5FD9")
+        hover_bg = hex_to_rgba(accent, 0.30 if is_dark else 0.24)
+        docked = self.open and self.drawer.isVisible() and self.drawer_w > 0
+        extra_dock = (
+            "border-top-right-radius: 0px; border-bottom-right-radius: 0px; border-right: none;"
+            if docked
+            else ""
+        )
+        self.toggle_btn.setStyleSheet(
+            f"QPushButton#dockHandle {{ "
+            f"{base_css} color: {fg}; {extra_dock} padding: 6px 14px; font-weight: 600; }}"
+            f"QPushButton#dockHandle:hover {{ background: {hover_bg}; }}"
+        )
+
+    def set_width(self, dw: int) -> None:
+        self.drawer_w = max(0, int(dw))
+        if self.drawer_w > 0:
+            self.drawer.setGeometry(
+                max(0, self.host.width() - self.drawer_w), 0, self.drawer_w, self.host.height(),
+            )
+            self.drawer.raise_()
+        else:
+            self.drawer.setGeometry(self.host.width(), 0, 0, self.host.height())
+        self.reposition()
+
+    def reposition(self) -> None:
+        self.toggle_btn.adjustSize()
+        bw = max(self.toggle_btn.width(), self.toggle_btn.sizeHint().width())
+        dw = self.drawer_w if self.drawer.isVisible() else 0
+        if dw > 0:
+            x = max(8, self.drawer.x() - bw + 1)
+        else:
+            x = max(8, self.host.width() - bw - 14)
+        self.toggle_btn.move(x, 12)
+        self.toggle_btn.raise_()
+        self.sync_toggle_style()
+
+    def on_resize(self) -> None:
+        if self.open and self.drawer.isVisible():
+            self.drawer_w = self.max_allowed_width()
+            self.drawer.setGeometry(
+                max(0, self.host.width() - self.drawer_w), 0, self.drawer_w, self.host.height(),
+            )
+            self.drawer.raise_()
+        self.reposition()
+
+    def toggle(self) -> None:
+        self.open = not self.open
+        tw = self.max_allowed_width() if self.open else 0
+        self.toggle_btn.setText("收起 ▸" if self.open else self.closed_label)
+        if self.open:
+            self.drawer.setVisible(True)
+
+        if not self.get_cfg().get("animations", True):
+            self.set_width(tw)
+            self.drawer.setVisible(self.open)
+            self.reposition()
+            QTimer.singleShot(0, self.reposition)
+            return
+
+        if self._anim is not None:
+            self._anim.stop()
+        anim = QVariantAnimation(self.host)
+        anim.setDuration(190)
+        anim.setStartValue(self.drawer_w)
+        anim.setEndValue(tw)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.valueChanged.connect(lambda val: self.set_width(int(val)))
+
+        def on_done() -> None:
+            if not self.open:
+                self.drawer.setVisible(False)
+            self.reposition()
+            QTimer.singleShot(0, self.reposition)
+
+        anim.finished.connect(on_done)
+        self._anim = anim
+        anim.start()

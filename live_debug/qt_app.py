@@ -11,17 +11,16 @@ from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPropertyAnimation,
+    QRectF,
     QSize,
     Qt,
     QTimer,
-    QVariantAnimation,
 )
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
     QIcon,
     QKeySequence,
-    QPainter,
     QShortcut,
     QTextCharFormat,
 )
@@ -34,7 +33,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -66,8 +64,10 @@ from .core import (
 from .elfsyms import infer_dtype, list_symbols, load_dwarf_types
 from .qt_dialogs import HistoryDialog, SettingsDialog, SymbolPaletteDialog, TargetPopover
 from .qt_hud import HudWatchOverlay
+from .qt_plots import FFTView, XYPlotView
 from .qt_pose import PoseView
 from .qt_theme import (
+    add_themed_submenu,
     apply_qt_palette,
     ask_save_file,
     build_qss,
@@ -77,55 +77,7 @@ from .qt_theme import (
     style_menu,
 )
 from .qt_wave import WaveView
-
-
-class _StageFadeVeil(QWidget):
-    """Lightweight transparent transition overlay (avoids X11 QGraphicsOpacityEffect blackouts)."""
-
-    def __init__(self, parent: QWidget, get_cfg) -> None:
-        super().__init__(parent)
-        self._get_cfg = get_cfg
-        self._alpha = 0
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.setVisible(False)
-
-    def set_alpha(self, alpha: int) -> None:
-        self._alpha = max(0, min(255, int(alpha)))
-        if self._alpha > 0:
-            self.setGeometry(self.parentWidget().rect())
-            self.setVisible(True)
-            self.update()
-        else:
-            self.setVisible(False)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802
-        if self._alpha <= 0:
-            return
-        p = QPainter(self)
-        col = QColor(self._get_cfg().get("plot_bg", "#131722"))
-        col.setAlpha(self._alpha)
-        p.fillRect(self.rect(), col)
-
-
-class CanvasStage(QWidget):
-    """Container holding QStackedWidget (Wave/Pose) with floating HUD overlay on top."""
-
-    def __init__(self, stack: QStackedWidget) -> None:
-        super().__init__()
-        self.stack = stack
-        self.hud: HudWatchOverlay | None = None
-        self.veil: _StageFadeVeil | None = None
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        lay.addWidget(stack)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        if self.veil is not None and self.veil.isVisible():
-            self.veil.setGeometry(self.rect())
-        if self.hud is not None:
-            self.hud.reposition()
+from .qt_workspace import SNAP_ZONES, WorkspaceStage, WorkspaceSubWindow
 
 
 class LiveDebugMainWindow(QWidget):
@@ -172,10 +124,12 @@ class LiveDebugMainWindow(QWidget):
         self._last_hud_upd = 0.0
         self._last_wave_draw = 0.0
         self._last_pose_draw = 0.0
+        self._last_aux_draw = 0.0
         self._log_visible = False
         self._log_unread_warn = False
+        self._win_seq = {"wave": 0, "pose": 0, "xy": 0, "fft": 0}
+        self._taskbar_btns: dict[str, QPushButton] = {}
 
-        self._stage_anim: QPropertyAnimation | None = None
         self._log_anim: QParallelAnimationGroup | None = None
 
         self._dwarf_result: dict = {}
@@ -188,6 +142,7 @@ class LiveDebugMainWindow(QWidget):
         self._drain_timer.timeout.connect(self._drain_queue)
 
         self._palette_dlg: SymbolPaletteDialog | None = None
+        self._picker_dlg: SymbolPaletteDialog | None = None
         self._hist_dlg: HistoryDialog | None = None
         self._settings_dlg: SettingsDialog | None = None
 
@@ -228,21 +183,25 @@ class LiveDebugMainWindow(QWidget):
         self.target_btn.clicked.connect(self._open_target_popover)
         tl.addWidget(self.target_btn)
 
-        seg_wrap = QFrame()
-        seg_wrap.setObjectName("segWrap")
-        sl = QHBoxLayout(seg_wrap)
-        sl.setContentsMargins(3, 3, 3, 3)
-        sl.setSpacing(2)
-        self.btn_tab_wave = QPushButton("✓ 波形")
-        self.btn_tab_pose = QPushButton("3D 姿态")
-        for idx, b in enumerate((self.btn_tab_wave, self.btn_tab_pose)):
-            b.setObjectName("segBtn")
-            b.setFocusPolicy(Qt.NoFocus)
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, i=idx: self._switch_stage(i))
-            sl.addWidget(b)
+        self.taskbar_wrap = QFrame()
+        self.taskbar_wrap.setObjectName("segWrap")
+        self.taskbar_wrap.setFixedHeight(34)
+        self.taskbar_lay = QHBoxLayout(self.taskbar_wrap)
+        self.taskbar_lay.setContentsMargins(3, 3, 3, 3)
+        self.taskbar_lay.setSpacing(2)
+
+        self.add_win_btn = QPushButton("+")
+        self.add_win_btn.setObjectName("tonalFab")
+        self.add_win_btn.setFocusPolicy(Qt.NoFocus)
+        self.add_win_btn.setFixedSize(30, 30)
+        self.add_win_btn.setStyleSheet("padding: 0px; font-size: 13pt; font-weight: 700; border-radius: 15px;")
+        self.add_win_btn.setCursor(Qt.PointingHandCursor)
+        self.add_win_btn.setToolTip("新建组件窗口 (波形 / 3D 姿态 / XY 相图 / FFT 频谱)")
+        self.add_win_btn.clicked.connect(self._open_add_component_menu)
+
         tl.addSpacing(8)
-        tl.addWidget(seg_wrap)
+        tl.addWidget(self.taskbar_wrap)
+        tl.addWidget(self.add_win_btn)
         tl.addStretch(1)
 
         self.conn_btn = QPushButton("连接 ▾")
@@ -284,30 +243,9 @@ class LiveDebugMainWindow(QWidget):
         tl.addWidget(self.settings_btn)
         outer.addWidget(topbar)
 
-        # 2. Full-screen stage (Wave + Pose) + floating HUD
-        self.stack = QStackedWidget()
-        self.wave_view = WaveView(
-            get_watch=lambda: self.watch,
-            get_cfg=lambda: self.cfg,
-            on_fps=self._on_wave_fps,
-            on_clear=self._clear_plots,
-            on_watch_meta=lambda: self.hud.sync_watch_list(self.watch),
-        )
-        self.pose_view = PoseView(
-            get_cfg=lambda: self.cfg,
-            get_latest_var=self._latest_var,
-            get_symbol_names=lambda: [v.name for v in self.symbols],
-            remember_dir=self._remember_dir,
-            last_dir=self._last_dir,
-            log_fn=self._log,
-            on_fps=self._on_pose_fps,
-        )
-        self.stack.addWidget(self.wave_view)
-        self.stack.addWidget(self.pose_view)
-
-        self.stage = CanvasStage(self.stack)
-        self._fade_veil = _StageFadeVeil(self.stage, lambda: self.cfg)
-        self.stage.veil = self._fade_veil
+        # 2. Desktop multi-window stage + always-on-top floating HUD variable capsule
+        self.stage = WorkspaceStage(lambda: self.cfg)
+        self.stage.windows_changed.connect(self._on_workspace_changed)
         self.hud = HudWatchOverlay(
             parent=self.stage,
             get_cfg=lambda: self.cfg,
@@ -321,6 +259,7 @@ class LiveDebugMainWindow(QWidget):
             on_reorder=self._reorder_watch,
             on_set_subplot=self._set_watch_subplot,
             on_toggle_norm=self._toggle_watch_norm,
+            on_extra_menu=self._populate_hud_extra_menu,
         )
         self.stage.hud = self.hud
         self.hud.open_palette_requested.connect(self._open_symbol_palette)
@@ -381,7 +320,7 @@ class LiveDebugMainWindow(QWidget):
         sbl.addWidget(self.sb_log_btn)
         outer.addWidget(sb)
 
-        self._switch_stage(0, animate=False)
+        self._init_workspace_windows()
         self._refresh_target_pill()
         self._update_status_bar()
 
@@ -394,57 +333,343 @@ class LiveDebugMainWindow(QWidget):
         if self._running:
             self._toggle_pause()
 
+    @property
+    def wave_view(self) -> WaveView | None:
+        aw = self.stage.active_window()
+        if aw is not None and isinstance(aw.content, WaveView):
+            return aw.content
+        for sw in self.stage.windows:
+            if isinstance(sw.content, WaveView):
+                return sw.content
+        return None
+
+    @property
+    def pose_view(self) -> PoseView | None:
+        aw = self.stage.active_window()
+        if aw is not None and isinstance(aw.content, PoseView):
+            return aw.content
+        for sw in self.stage.windows:
+            if isinstance(sw.content, PoseView):
+                return sw.content
+        return None
+
+    def _all_views(self, cls):
+        return [sw.content for sw in self.stage.windows if isinstance(sw.content, cls)]
+
+    def _all_subwindows(self, cls) -> list[WorkspaceSubWindow]:
+        return [sw for sw in self.stage.windows if isinstance(sw.content, cls)]
+
+    def _all_symbol_names(self) -> list[str]:
+        names = {v.name for v in self.symbols}
+        names.update(w.var.name for w in self.watch)
+        names.update(self._child_vars.keys())
+        return sorted(names)
+
+    def _picker_symbols(self) -> list[Var]:
+        by_name = {v.name: v for v in self.symbols}
+        for w in self.watch:
+            if w.var.name not in by_name:
+                by_name[w.var.name] = w.var
+        return list(by_name.values())
+
+    def _init_workspace_windows(self) -> None:
+        saved = self.cfg.get("workspace_windows")
+        if isinstance(saved, list) and saved:
+            active_id = None
+            for rec in saved[:16]:
+                if not isinstance(rec, dict):
+                    continue
+                kind = str(rec.get("kind", ""))
+                if kind not in ("wave", "pose", "xy", "fft"):
+                    continue
+                fr = rec.get("float_rect")
+                rect = QRectF(*fr).toRect() if isinstance(fr, list) and len(fr) == 4 else None
+                sw = self._spawn_component(
+                    kind,
+                    snap_zone=rec.get("snap_zone"),
+                    float_rect=rect,
+                    minimized=bool(rec.get("minimized", False)),
+                    win_id=rec.get("win_id"),
+                    short_tag=rec.get("short_tag"),
+                    title=rec.get("title"),
+                    state=rec.get("state") if isinstance(rec.get("state"), dict) else None,
+                    focus=False,
+                )
+                if rec.get("active"):
+                    active_id = sw.win_id
+            if active_id:
+                self.stage.focus_window(active_id)
+            elif self.stage.windows:
+                self.stage.focus_window(self.stage.windows[-1].win_id)
+        else:
+            w1 = self._spawn_component("wave", snap_zone="full", focus=False)
+            self._spawn_component("pose", snap_zone="full", focus=False)
+            self.stage.focus_window(w1.win_id)
+        self._rebuild_taskbar()
+        self._sync_hud_and_views()
+
+    def _next_win_tag_title(self, kind: str) -> tuple[str, str, str]:
+        prefix_map = {"wave": "波", "pose": "3D", "xy": "XY", "fft": "FFT"}
+        name_map = {"wave": "波形", "pose": "3D 姿态", "xy": "XY 相图", "fft": "FFT 频谱"}
+        used_tags = {sw.short_tag for sw in self.stage.windows}
+        used_ids = {sw.win_id for sw in self.stage.windows}
+        seq = self._win_seq.get(kind, 0) + 1
+        while True:
+            tag = f"{prefix_map[kind]}{seq}"
+            wid = f"{kind}-{seq}"
+            if tag not in used_tags and wid not in used_ids:
+                self._win_seq[kind] = seq
+                return wid, tag, f"{name_map[kind]} {seq}"
+            seq += 1
+
+    def _default_cascade_rect(self) -> tuple[str | None, object | None]:
+        vis = [w for w in self.stage.windows if not w.minimized]
+        if not vis:
+            return "full", None
+        sw = max(760, self.stage.width() or 1200)
+        sh = max(480, self.stage.height() or 720)
+        w = max(440, min(860, int(sw * 0.58)))
+        h = max(320, min(600, int(sh * 0.66)))
+        idx = len(self.stage.windows) % 6
+        x = max(18, min(sw - w - 18, (sw - w) // 2 + (idx - 2) * 28))
+        y = max(18, min(sh - h - 18, (sh - h) // 2 + (idx - 2) * 24))
+        return None, QRectF(x, y, w, h).toRect()
+
+    def _spawn_component(
+        self,
+        kind: str,
+        snap_zone: str | None = None,
+        float_rect=None,
+        minimized: bool = False,
+        win_id: str | None = None,
+        short_tag: str | None = None,
+        title: str | None = None,
+        state: dict | None = None,
+        focus: bool = True,
+    ) -> WorkspaceSubWindow:
+        auto_id, auto_tag, auto_title = self._next_win_tag_title(kind)
+        wid = str(win_id) if win_id and self.stage.find_window(str(win_id)) is None else auto_id
+        stag = str(short_tag or auto_tag)
+        wtitle = str(title or auto_title)
+        if snap_zone is None and float_rect is None:
+            snap_zone, float_rect = self._default_cascade_rect()
+
+        if kind == "wave":
+            widget: QWidget = WaveView(
+                get_watch=lambda: self.watch,
+                get_cfg=lambda: self.cfg,
+                on_fps=self._on_wave_fps,
+                on_clear=self._clear_plots,
+                on_watch_meta=self._sync_hud_and_views,
+                on_pick_add=lambda cb, t=f"添加变量到 {stag}": self._open_picker_for(cb, t),
+                on_ensure_watch=self._ensure_watch_name,
+                on_set_color=self._set_watch_color,
+                state=state,
+                per_window_vars=True,
+            )
+        elif kind == "pose":
+            widget = PoseView(
+                get_cfg=lambda: self.cfg,
+                get_latest_var=self._latest_var,
+                get_symbol_names=self._all_symbol_names,
+                remember_dir=self._remember_dir,
+                last_dir=self._last_dir,
+                log_fn=self._log,
+                on_fps=self._on_pose_fps,
+                on_ensure_watch=self._ensure_watch_name,
+                on_watch_meta=self._sync_hud_and_views,
+                state=state,
+            )
+            widget.set_paused(self._paused)
+        elif kind == "xy":
+            widget = XYPlotView(
+                get_watch=lambda: self.watch,
+                get_cfg=lambda: self.cfg,
+                get_symbol_names=self._all_symbol_names,
+                on_ensure_watch=self._ensure_watch_name,
+                on_watch_meta=self._sync_hud_and_views,
+                state=state,
+            )
+        elif kind == "fft":
+            widget = FFTView(
+                get_watch=lambda: self.watch,
+                get_cfg=lambda: self.cfg,
+                on_pick_add=lambda cb, t=f"添加变量到 {stag}": self._open_picker_for(cb, t),
+                on_watch_meta=self._sync_hud_and_views,
+                on_ensure_watch=self._ensure_watch_name,
+                state=state,
+            )
+        else:
+            raise ValueError(f"Unknown component kind: {kind}")
+
+        sw = self.stage.add_subwindow(
+            wid, kind, stag, wtitle, widget,
+            snap_zone=snap_zone, float_rect=float_rect, minimized=minimized,
+        )
+        if focus:
+            self.stage.focus_window(wid)
+        return sw
+
+    def _close_component_window(self, win_id: str) -> None:
+        sw = self.stage.find_window(win_id)
+        if sw is None:
+            return
+        if hasattr(sw.content, "cleanup"):
+            try:
+                sw.content.cleanup()
+            except Exception:  # noqa: BLE001
+                pass
+        self.stage.close_window(win_id)
+        self._sync_hud_and_views()
+
+    def _focus_kind(self, kind: str) -> WorkspaceSubWindow | None:
+        for sw in self.stage.windows:
+            if sw.kind == kind:
+                self.stage.focus_window(sw.win_id)
+                return sw
+        return self._spawn_component(kind)
+
+    def _tile_windows(self, mode: str) -> None:
+        wins = list(self.stage.windows)
+        if not wins:
+            return
+        for sw in wins:
+            if sw.minimized:
+                sw.minimized = False
+                sw.show()
+        if mode == "h":
+            if len(wins) == 1:
+                self.stage.snap_window(wins[0].win_id, "full")
+            elif len(wins) == 2:
+                self.stage.snap_window(wins[0].win_id, "left")
+                self.stage.snap_window(wins[1].win_id, "right")
+            else:
+                sr = self.stage.rect()
+                n = len(wins)
+                col_w = max(240, sr.width() // n)
+                for i, sw in enumerate(wins):
+                    sw.snap_zone = None
+                    x = i * col_w
+                    w = (sr.width() - x) if i == n - 1 else col_w
+                    sw.setGeometry(x, 0, w, sr.height())
+        elif mode == "grid":
+            zones = {
+                1: ["full"],
+                2: ["left", "right"],
+                3: ["tl", "bl", "right"],
+            }.get(len(wins), ["tl", "tr", "bl", "br"])
+            for i, sw in enumerate(wins):
+                self.stage.snap_window(sw.win_id, zones[i % len(zones)])
+        elif mode == "cascade":
+            sr = self.stage.rect()
+            w = max(460, int(sr.width() * 0.64))
+            h = max(340, int(sr.height() * 0.68))
+            for i, sw in enumerate(wins):
+                off = (i % 6) * 28
+                self.stage.restore_window(sw.win_id, QRectF(36 + off, 32 + off, w, h).toRect())
+        self.stage._restack_overlays()
+        self._rebuild_taskbar()
+
+    def _open_add_component_menu(self) -> None:
+        menu = make_themed_menu(self, self.cfg)
+        menu.addAction("📈 波形图", lambda: self._spawn_component("wave"))
+        menu.addAction("🧊 3D 姿态", lambda: self._spawn_component("pose"))
+        menu.addAction("🎯 XY 相图", lambda: self._spawn_component("xy"))
+        menu.addAction("📊 FFT 频谱", lambda: self._spawn_component("fft"))
+        if len(self.stage.windows) >= 1:
+            menu.addSeparator()
+            tmenu = add_themed_submenu(menu, "📐 窗口分屏整理", self.cfg)
+            tmenu.addAction("左右并排", lambda: self._tile_windows("h"))
+            tmenu.addAction("四分网格", lambda: self._tile_windows("grid"))
+            tmenu.addAction("层叠浮动", lambda: self._tile_windows("cascade"))
+        pos = self.add_win_btn.mapToGlobal(self.add_win_btn.rect().bottomLeft())
+        menu.exec(pos)
+
+    def _on_taskbar_chip_menu(self, win_id: str, gpos) -> None:
+        sw = self.stage.find_window(win_id)
+        if sw is None:
+            return
+        menu = make_themed_menu(self, self.cfg)
+        menu.addAction("置于顶层", lambda: self.stage.focus_window(win_id))
+        menu.addAction(
+            "还原窗口" if sw.snap_zone == "full" else "最大化",
+            lambda: self.stage.restore_window(win_id) if sw.snap_zone == "full" else self.stage.snap_window(win_id, "full"),
+        )
+        menu.addAction("最小化", lambda: self.stage.minimize_window(win_id))
+        smenu = add_themed_submenu(menu, "贴靠分屏", self.cfg)
+        zone_labels = [
+            ("全屏", "full"), ("左半屏", "left"), ("右半屏", "right"),
+            ("上半屏", "top"), ("下半屏", "bottom"),
+            ("左上 1/4", "tl"), ("右上 1/4", "tr"),
+            ("左下 1/4", "bl"), ("右下 1/4", "br"),
+        ]
+        for lbl, z in zone_labels:
+            act = smenu.addAction(lbl, lambda zz=z: self.stage.snap_window(win_id, zz))
+            act.setCheckable(True)
+            act.setChecked(sw.snap_zone == z)
+        menu.addSeparator()
+        menu.addAction("关闭窗口", lambda: self._close_component_window(win_id))
+        menu.exec(gpos)
+
+    def _rebuild_taskbar(self) -> None:
+        if not hasattr(self, "taskbar_lay"):
+            return
+        while self.taskbar_lay.count() > 0:
+            it = self.taskbar_lay.takeAt(0)
+            if it.widget() is not None:
+                it.widget().deleteLater()
+        self._taskbar_btns.clear()
+        aw = self.stage.active_window()
+        for sw in self.stage.windows:
+            is_act = aw is not None and aw.win_id == sw.win_id and not sw.minimized
+            if is_act:
+                txt = f"● {sw.short_tag}"
+            elif sw.minimized:
+                txt = f"▁ {sw.short_tag}"
+            else:
+                txt = sw.short_tag
+            b = QPushButton(txt)
+            b.setObjectName("segBtn")
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet("padding: 2px 12px;")
+            b.setToolTip(f"{sw.title}（左键置顶/最小化，右键分屏/关闭）")
+            b.setProperty("active", "true" if is_act else "false")
+            b.setContextMenuPolicy(Qt.CustomContextMenu)
+            b.clicked.connect(lambda _=False, wid=sw.win_id: self.stage.toggle_taskbar_window(wid))
+            b.customContextMenuRequested.connect(
+                lambda pos, btn=b, wid=sw.win_id: self._on_taskbar_chip_menu(wid, btn.mapToGlobal(pos))
+            )
+            self.taskbar_lay.addWidget(b)
+            self._taskbar_btns[sw.win_id] = b
+        self.taskbar_wrap.setVisible(bool(self.stage.windows))
+
+    def _on_workspace_changed(self) -> None:
+        self._rebuild_taskbar()
+        self._sync_hud_and_views()
+
     def _apply_cfg(self) -> None:
         app = QApplication.instance()
         if app is not None:
             apply_qt_palette(app, self.cfg)
             app.setStyleSheet(build_qss(self.cfg))
+        self.stage.apply_theme()
         self.hud.apply_theme()
         style_menu(self.conn_menu, self.cfg)
         self._sync_pause_btn()
-        self.wave_view.apply_defaults_from_cfg()
-        self.pose_view.apply_theme()
+        for wv in self._all_views(WaveView):
+            wv.apply_theme()
+        for pv in self._all_views(PoseView):
+            pv.apply_theme()
+        for xv in self._all_views(XYPlotView):
+            xv.apply_theme()
+        for fv in self._all_views(FFTView):
+            fv.apply_theme()
+        self._rebuild_taskbar()
         if self._settings_dlg is not None and self._settings_dlg.isVisible():
             self._settings_dlg.sync_theme()
         self._update_status_bar()
         self._refresh_log_btn()
-
-    def _switch_stage(self, idx: int, animate: bool = True) -> None:
-        changed = (self.stack.currentIndex() != idx)
-        self.stack.setCurrentIndex(idx)
-        labels = ("波形", "3D 姿态")
-        for i, btn in enumerate((self.btn_tab_wave, self.btn_tab_pose)):
-            active = (i == idx)
-            btn.setText(f"✓ {labels[i]}" if active else labels[i])
-            btn.setProperty("active", "true" if active else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
-        if idx == 0:
-            self.wave_view.canvas.repaint()
-            self.wave_view.canvas.setFocus(Qt.OtherFocusReason)
-        else:
-            self.pose_view.canvas.setGeometry(self.pose_view.rect())
-            self.pose_view.canvas.repaint()
-            self.pose_view.toggle_btn.raise_()
-            self.pose_view.canvas.setFocus(Qt.OtherFocusReason)
-        self.hud.raise_()
-        self.hud.update()
-
-        if animate and changed and self.cfg.get("animations", True):
-            if self._stage_anim is not None:
-                self._stage_anim.stop()
-            anim = QVariantAnimation(self)
-            anim.setDuration(150)
-            anim.setStartValue(105)
-            anim.setEndValue(0)
-            anim.setEasingCurve(QEasingCurve.OutCubic)
-            anim.valueChanged.connect(lambda v: self._fade_veil.set_alpha(int(v)))
-            anim.finished.connect(lambda: (self._fade_veil.set_alpha(0), self.hud.update()))
-            self._stage_anim = anim
-            self._fade_veil.set_alpha(105)
-            self._fade_veil.raise_()
-            self.hud.raise_()
-            anim.start()
 
     # ------------------------------------------------------------------ Target & Logs
     def _refresh_target_pill(self) -> None:
@@ -577,12 +802,14 @@ class LiveDebugMainWindow(QWidget):
             self.sb_metrics.setText("")
 
     def _on_wave_fps(self, fps: int) -> None:
-        if self.stack.currentIndex() == 0:
+        aw = self.stage.active_window()
+        if aw is not None and aw.kind == "wave":
             self._fps_last = fps
             self._update_status_bar()
 
     def _on_pose_fps(self, fps: int) -> None:
-        if self.stack.currentIndex() == 1:
+        aw = self.stage.active_window()
+        if aw is not None and aw.kind == "pose":
             self._fps_last = fps
             self._update_status_bar()
 
@@ -669,7 +896,10 @@ class LiveDebugMainWindow(QWidget):
         self._log(f"已加载 {len(self.symbols)} 符号", "info")
         if self._palette_dlg is not None and self._palette_dlg.isVisible():
             self._palette_dlg.refresh()
-        self.pose_view.refresh_symbol_choices()
+        for pv in self._all_views(PoseView):
+            pv.refresh_symbol_choices()
+        for xv in self._all_views(XYPlotView):
+            xv.refresh_symbol_choices()
 
     def _start_dwarf_loader(self, elf_path: str) -> None:
         self._dwarf_result = {}
@@ -741,9 +971,13 @@ class LiveDebugMainWindow(QWidget):
                 it.var.layout = nv.layout
                 it.var.dtype = nv.dtype
                 it.var.count = nv.count
-        self.hud.sync_watch_list(self.watch)
+        self._sync_hud_and_views()
         if self._palette_dlg is not None and self._palette_dlg.isVisible():
             self._palette_dlg.refresh()
+        for pv in self._all_views(PoseView):
+            pv.refresh_symbol_choices()
+        for xv in self._all_views(XYPlotView):
+            xv.refresh_symbol_choices()
 
     # ------------------------------------------------------------------ Watch management
     def _use_archive(self) -> bool:
@@ -758,14 +992,45 @@ class LiveDebugMainWindow(QWidget):
         target_hz = max(250.0, 1000.0 / max(0.05, float(self._poll_val)))
         return int(min(HIST_LIMIT_MAX, max(HIST_LIMIT_MIN, secs * target_hz)))
 
-    def _add_watch(self, var: Var) -> None:
+    def _compute_hud_win_tags(self) -> dict[str, list[str]]:
+        tags: dict[str, list[str]] = {}
+        for sw in self.stage.windows:
+            c = sw.content
+            if isinstance(c, WaveView):
+                if c.canvas.selected_vars is not None:
+                    names = c.watched_names()
+                else:
+                    names = [it.var.name for it in self.watch if not it.var.is_struct]
+            elif isinstance(c, (XYPlotView, FFTView, PoseView)):
+                names = c.watched_names()
+            else:
+                names = []
+            for vn in names:
+                lst = tags.setdefault(vn, [])
+                if sw.short_tag not in lst:
+                    lst.append(sw.short_tag)
+        return tags
+
+    def _sync_hud_and_views(self) -> None:
+        self.hud.sync_watch_list(self.watch, win_tags_map=self._compute_hud_win_tags())
+        for wv in self._all_views(WaveView):
+            wv.refresh_var_list()
+            wv.canvas.update()
+        for fv in self._all_views(FFTView):
+            fv.refresh_var_list()
+            fv.canvas.update()
+        for xv in self._all_views(XYPlotView):
+            xv.refresh_symbol_choices()
+            xv.canvas.update()
+        for pv in self._all_views(PoseView):
+            pv.refresh_symbol_choices()
+
+    def _ensure_watch_var(self, var: Var) -> WatchItem:
         existing = next((w for w in self.watch if w.var.name == var.name), None)
         if existing is not None:
             if existing.is_sub:
                 existing.is_sub = False
-                self.hud.sync_watch_list(self.watch)
-                self.wave_view.canvas.update()
-            return
+            return existing
         color = PALETTE[self._color_idx % len(PALETTE)]
         self._color_idx += 1
         item = WatchItem(
@@ -775,15 +1040,45 @@ class LiveDebugMainWindow(QWidget):
         )
         with self._state_lock:
             self.watch.append(item)
-        self.hud.sync_watch_list(self.watch)
-        self.wave_view.canvas.update()
         if self._hist_dlg is not None and self._hist_dlg.isVisible():
             self._hist_dlg.refresh_vars()
         self._log(f"+ {var.name}", "info")
+        return item
+
+    def _ensure_watch_name(self, name: str) -> None:
+        nm = str(name or "").strip()
+        if not nm:
+            return
+        existing = next((w for w in self.watch if w.var.name == nm), None)
+        if existing is None:
+            var = resolve_var(nm, self.symbols, self._child_vars)
+            if var is None:
+                return
+            self._ensure_watch_var(var)
+        self._sync_hud_and_views()
+
+    def _add_watch(self, var: Var, target_wave: WaveView | None = None) -> None:
+        self._ensure_watch_var(var)
+        if not var.is_struct:
+            wv = target_wave
+            if wv is None:
+                aw = self.stage.active_window()
+                if aw is not None and isinstance(aw.content, WaveView):
+                    wv = aw.content
+                elif aw is not None and isinstance(aw.content, FFTView):
+                    aw.content.add_var(var.name)
+                    wv = None
+                else:
+                    wv = self.wave_view
+            if wv is not None and wv.canvas.selected_vars is not None and var.name not in wv.canvas.selected_vars:
+                wv.canvas.selected_vars.append(var.name)
+                wv.canvas.channel_subplot.setdefault(var.name, 0)
+        self._sync_hud_and_views()
 
     def _toggle_sub_watch(self, var: Var) -> None:
         """Toggle individual observation of a struct/array child item."""
         action: str | None = None
+        added = False
         with self._state_lock:
             existing = next((w for w in self.watch if w.var.name == var.name), None)
             if existing is not None:
@@ -803,9 +1098,17 @@ class LiveDebugMainWindow(QWidget):
                         is_sub=True,
                     )
                 )
+                added = True
                 action = f"+ {var.name}"
-        self.hud.sync_watch_list(self.watch)
-        self.wave_view.canvas.update()
+        if added and not var.is_struct:
+            wv = self.wave_view
+            if wv is not None and wv.canvas.selected_vars is not None and var.name not in wv.canvas.selected_vars:
+                wv.canvas.selected_vars.append(var.name)
+        elif action and action.startswith("- "):
+            for wv in self._all_views(WaveView):
+                if wv.canvas.selected_vars is not None and var.name in wv.canvas.selected_vars:
+                    wv.canvas.selected_vars.remove(var.name)
+        self._sync_hud_and_views()
         if self._hist_dlg is not None and self._hist_dlg.isVisible():
             self._hist_dlg.refresh_vars()
         if action:
@@ -824,22 +1127,37 @@ class LiveDebugMainWindow(QWidget):
                     and (w.var.name.startswith(dot_prefix) or w.var.name.startswith(idx_prefix))
                 )
             ]
-        self.hud.sync_watch_list(self.watch)
-        self.wave_view.canvas.update()
+        for wv in self._all_views(WaveView):
+            if wv.canvas.selected_vars is not None:
+                wv.canvas.selected_vars = [
+                    vn for vn in wv.canvas.selected_vars
+                    if vn != name and not vn.startswith(dot_prefix) and not vn.startswith(idx_prefix)
+                ]
+        for fv in self._all_views(FFTView):
+            fv.canvas.selected_vars = [
+                vn for vn in fv.canvas.selected_vars
+                if vn != name and not vn.startswith(dot_prefix) and not vn.startswith(idx_prefix)
+            ]
+        for xv in self._all_views(XYPlotView):
+            if xv.canvas.x_var == name:
+                xv.canvas.x_var = ""
+                xv.x_cb.setCurrentText("")
+            if xv.canvas.y_var == name:
+                xv.canvas.y_var = ""
+                xv.y_cb.setCurrentText("")
+        self._sync_hud_and_views()
 
     def _set_watch_color(self, name: str, color: str) -> None:
         it = next((w for w in self.watch if w.var.name == name), None)
         if it is not None:
             it.color = color
-            self.hud.sync_watch_list(self.watch)
-            self.wave_view.canvas.update()
+            self._sync_hud_and_views()
 
     def _toggle_watch_vis(self, name: str) -> None:
         it = next((w for w in self.watch if w.var.name == name), None)
         if it is not None:
             it.visible = not it.visible
-            self.hud.sync_watch_list(self.watch)
-            self.wave_view.canvas.update()
+            self._sync_hud_and_views()
 
     def _set_watch_subplot(self, name: str, subplot_idx: int) -> None:
         it = next((w for w in self.watch if w.var.name == name), None)
@@ -847,18 +1165,25 @@ class LiveDebugMainWindow(QWidget):
             return
         sp = max(0, min(3, int(subplot_idx)))
         it.subplot_idx = sp
-        if self.wave_view.canvas.subplot_count < sp + 1:
-            self.wave_view.set_subplot_count(sp + 1)
-        self.hud.sync_watch_list(self.watch)
-        self.wave_view.canvas.update()
+        wv = self.wave_view
+        if wv is not None:
+            if wv.canvas.selected_vars is not None:
+                if name not in wv.canvas.selected_vars:
+                    wv.canvas.selected_vars.append(name)
+                wv.canvas.channel_subplot[name] = sp
+            if wv.canvas.subplot_count < sp + 1:
+                wv.set_subplot_count(sp + 1)
+        self._sync_hud_and_views()
 
     def _toggle_watch_norm(self, name: str) -> None:
         it = next((w for w in self.watch if w.var.name == name), None)
         if it is None:
             return
         it.normalized = not it.normalized
-        self.hud.sync_watch_list(self.watch)
-        self.wave_view.canvas.update()
+        wv = self.wave_view
+        if wv is not None and wv.canvas.selected_vars is not None:
+            wv.canvas.channel_norm[name] = it.normalized
+        self._sync_hud_and_views()
 
     def _on_hud_children(self, child_map: dict[str, Var]) -> None:
         with self._state_lock:
@@ -871,7 +1196,51 @@ class LiveDebugMainWindow(QWidget):
             subs = [w for w in self.watch if w.is_sub]
             roots.sort(key=lambda w: rank.get(w.var.name, len(rank)))
             self.watch = roots + subs
-        self.wave_view.canvas.update()
+        for wv in self._all_views(WaveView):
+            wv.canvas.update()
+
+    def _populate_hud_extra_menu(self, menu: QMenu, var: Var) -> None:
+        w_wins = self._all_subwindows(WaveView)
+        if w_wins:
+            wmenu = add_themed_submenu(menu, "在波形窗口显示", self.cfg)
+            for sw in w_wins:
+                wv: WaveView = sw.content
+                in_win = (wv.canvas.selected_vars is None) or (var.name in wv.canvas.selected_vars)
+
+                def _toggle_w(checked=in_win, view=wv, vn=var.name):
+                    if checked:
+                        view.remove_var(vn)
+                    else:
+                        view.add_var(vn)
+
+                act = wmenu.addAction(sw.short_tag, _toggle_w)
+                act.setCheckable(True)
+                act.setChecked(in_win)
+        f_wins = self._all_subwindows(FFTView)
+        if f_wins:
+            fmenu = add_themed_submenu(menu, "在 FFT 频谱显示", self.cfg)
+            for sw in f_wins:
+                fv: FFTView = sw.content
+                in_f = var.name in fv.canvas.selected_vars
+                act = fmenu.addAction(
+                    sw.short_tag,
+                    lambda chk=in_f, view=fv, vn=var.name: view.remove_var(vn) if chk else view.add_var(vn),
+                )
+                act.setCheckable(True)
+                act.setChecked(in_f)
+        x_wins = self._all_subwindows(XYPlotView)
+        if x_wins:
+            xmenu = add_themed_submenu(menu, "分配到 XY 相图", self.cfg)
+            for sw in x_wins:
+                xv: XYPlotView = sw.content
+                xmenu.addAction(
+                    f"{sw.short_tag} · 设为 X 轴",
+                    lambda view=xv, vn=var.name: view.x_cb.setCurrentText(vn),
+                )
+                xmenu.addAction(
+                    f"{sw.short_tag} · 设为 Y 轴",
+                    lambda view=xv, vn=var.name: view.y_cb.setCurrentText(vn),
+                )
 
     def _write_var_value(self, var: Var, text: str) -> None:
         if self.backend is None or not self.backend.connected:
@@ -894,32 +1263,47 @@ class LiveDebugMainWindow(QWidget):
             QMessageBox.warning(self, "写入失败", str(exc))
 
     def _bind_pose_var(self, kind: str, var: Var) -> None:
-        self.pose_view.bind_variable(kind, var.name)
+        pv = self.pose_view
+        if pv is None:
+            sw = self._spawn_component("pose")
+            pv = sw.content
+        pv.bind_variable(kind, var.name)
 
     def _latest_var(self, name: str):
         name = (name or "").strip()
         if not name:
             return None
-        for it in self.watch:
-            if it.var.name == name:
-                if it.last_vals:
+        if self._paused:
+            if name in self._pose_var_cache:
+                return self._pose_var_cache[name]
+            for it in self.watch:
+                if it.var.name == name and it.last_vals:
+                    self._pose_var_cache[name] = it.last_vals
+                    return it.last_vals
+            return None
+        if self._running:
+            for it in self.watch:
+                if it.var.name == name and it.last_vals:
                     vals = it.last_vals
                     self._pose_var_cache[name] = vals
                     return vals
-                return self._pose_var_cache.get(name)
-        if self._paused and name in self._pose_var_cache:
-            return self._pose_var_cache[name]
-        var = resolve_var(name, self.symbols, self._child_vars)
-        if var is None or self.backend is None:
-            return self._pose_var_cache.get(name)
-        try:
-            with self._state_lock:
-                raw = self.backend.read(var.addr, var.total_bytes)
-            vals = unpack_value(var, raw)
-            self._pose_var_cache[name] = vals
-            return vals
-        except Exception:  # noqa: BLE001
-            return self._pose_var_cache.get(name)
+        var = next((w.var for w in self.watch if w.var.name == name), None) or resolve_var(
+            name, self.symbols, self._child_vars
+        )
+        if var is not None and self.backend is not None and self.backend.connected:
+            try:
+                with self._state_lock:
+                    raw = self.backend.read(var.addr, var.total_bytes)
+                vals = unpack_value(var, raw)
+                self._pose_var_cache[name] = vals
+                return vals
+            except Exception:  # noqa: BLE001
+                pass
+        for it in self.watch:
+            if it.var.name == name and it.last_vals:
+                self._pose_var_cache[name] = it.last_vals
+                return it.last_vals
+        return self._pose_var_cache.get(name)
 
     # ------------------------------------------------------------------ Polling
     def _start_polling(self) -> None:
@@ -937,7 +1321,8 @@ class LiveDebugMainWindow(QWidget):
         self._paused = False
         self._pause_t0 = None
         self._pose_var_cache.clear()
-        self.pose_view.set_paused(False)
+        for pv in self._all_views(PoseView):
+            pv.set_paused(False)
         self._t0 = time.monotonic()
         self._poll_val = max(0.1, float(self.poll_ms))
         self._smp_t0 = time.monotonic()
@@ -971,12 +1356,16 @@ class LiveDebugMainWindow(QWidget):
         self._paused = not self._paused
         if self._paused:
             self._pause_t0 = time.monotonic()
-            self.pose_view.set_paused(True)
+            for pv in self._all_views(PoseView):
+                pv.set_paused(True)
         else:
             if self._pause_t0 is not None:
-                self.pose_view.shift_trails(max(0.0, time.monotonic() - self._pause_t0))
+                dt = max(0.0, time.monotonic() - self._pause_t0)
+                for pv in self._all_views(PoseView):
+                    pv.shift_trails(dt)
                 self._pause_t0 = None
-            self.pose_view.set_paused(False)
+            for pv in self._all_views(PoseView):
+                pv.set_paused(False)
             self._smp_t0 = time.monotonic()
             self._smp_n = 0
         self._sync_pause_btn()
@@ -987,7 +1376,8 @@ class LiveDebugMainWindow(QWidget):
         self._running = False
         self._paused = False
         self._pause_t0 = None
-        self.pose_view.set_paused(False)
+        for pv in self._all_views(PoseView):
+            pv.set_paused(False)
         self._drain_timer.stop()
         t = self._thread
         if t is not None and t.is_alive():
@@ -1275,30 +1665,80 @@ class LiveDebugMainWindow(QWidget):
             self._last_hud_upd = now
             self.hud.update_values(last_by_name, last_children)
 
-        hz = max(1.0, min(1000.0, self.wave_view.canvas.display_hz))
-        gate_w = max(0.014, 1.0 / hz)
-        if self.stack.currentIndex() == 0 and now - self._last_wave_draw >= gate_w:
-            self._last_wave_draw = now
-            self.wave_view.canvas.update()
-        gate_p = max(0.014, min(0.25, self.pose_view.canvas.pose_cost * 1.15))
-        if self.stack.currentIndex() == 1 and now - self._last_pose_draw >= gate_p:
-            self._last_pose_draw = now
-            self.pose_view.canvas.update()
+        vis_waves = [sw.content for sw in self.stage.windows if isinstance(sw.content, WaveView) and not sw.minimized]
+        if vis_waves:
+            hz = max(1.0, min(1000.0, max(w.canvas.display_hz for w in vis_waves)))
+            gate_w = max(0.014, 1.0 / hz)
+            if now - self._last_wave_draw >= gate_w:
+                self._last_wave_draw = now
+                for wv in vis_waves:
+                    wv.canvas.update()
+
+        vis_poses = [sw.content for sw in self.stage.windows if isinstance(sw.content, PoseView) and not sw.minimized]
+        if vis_poses:
+            cost = max(p.canvas.pose_cost for p in vis_poses)
+            gate_p = max(0.014, min(0.25, cost * 1.15))
+            if now - self._last_pose_draw >= gate_p:
+                self._last_pose_draw = now
+                for pv in vis_poses:
+                    pv.canvas.update()
+
+        vis_aux = [
+            sw.content
+            for sw in self.stage.windows
+            if isinstance(sw.content, (XYPlotView, FFTView)) and not sw.minimized
+        ]
+        if vis_aux and now - self._last_aux_draw >= 1.0 / 30.0:
+            self._last_aux_draw = now
+            for av in vis_aux:
+                av.canvas.update()
 
     # ------------------------------------------------------------------ Actions & Dialogs
     def _clear_plots(self) -> None:
         for item in self.watch:
             item.clear_samples()
         self._pose_var_cache.clear()
-        self.pose_view.obj_trails.clear()
-        self.wave_view.canvas.reset_view()
-        self.pose_view.canvas.update()
+        for pv in self._all_views(PoseView):
+            pv.obj_trails.clear()
+            pv.canvas.update()
+        for wv in self._all_views(WaveView):
+            wv.canvas.reset_view()
+        for xv in self._all_views(XYPlotView):
+            xv.canvas.update()
+        for fv in self._all_views(FFTView):
+            fv.canvas.update()
+
+    def _open_picker_for(self, on_pick_name, title: str = "选择观测变量") -> None:
+        if self._picker_dlg is not None:
+            try:
+                self._picker_dlg.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._picker_dlg = None
+
+        def _picked(var: Var) -> None:
+            self._ensure_watch_var(var)
+            on_pick_name(var.name)
+
+        dlg = SymbolPaletteDialog(
+            self,
+            get_symbols=self._picker_symbols,
+            on_add_watch=_picked,
+            on_bind_pose=self._bind_pose_var,
+            get_cfg=lambda: self.cfg,
+        )
+        dlg.setWindowTitle(title)
+        self._picker_dlg = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        dlg.search_edit.setFocus()
 
     def _open_symbol_palette(self) -> None:
         if self._palette_dlg is None:
             self._palette_dlg = SymbolPaletteDialog(
                 self,
-                get_symbols=lambda: self.symbols,
+                get_symbols=self._picker_symbols,
                 on_add_watch=self._add_watch,
                 on_bind_pose=self._bind_pose_var,
                 get_cfg=lambda: self.cfg,
@@ -1315,7 +1755,9 @@ class LiveDebugMainWindow(QWidget):
             self._hist_dlg = HistoryDialog(
                 self,
                 get_watch=lambda: self.watch,
-                get_disp_hz=lambda: self.wave_view.canvas.display_hz,
+                get_disp_hz=lambda: (
+                    self.wave_view.canvas.display_hz if self.wave_view is not None else float(self.cfg.get("default_wave_hz", 200))
+                ),
                 on_export_csv=self._export_csv,
             )
         else:
@@ -1364,17 +1806,42 @@ class LiveDebugMainWindow(QWidget):
             except Exception:  # noqa: BLE001
                 pass
             self.backend = None
-        self.wave_view.canvas.cleanup()
-        self.pose_view.cleanup()
-        self.pose_view.store_current()
-        self.cfg["pose_objects"] = self.pose_view.pose_objs[:10]
-        if self.pose_view.pose_objs:
-            try:
-                self.cfg["trail_seconds"] = min(
-                    60.0, max(0.1, float(self.pose_view.pose_objs[0].get("trail", 1.0)))
-                )
-            except (TypeError, ValueError):
-                pass
+        aw = self.stage.active_window()
+        win_records: list[dict] = []
+        primary_pv: PoseView | None = None
+        for sw in self.stage.windows:
+            c = sw.content
+            if isinstance(c, PoseView) and primary_pv is None:
+                primary_pv = c
+            st = c.dump_state() if hasattr(c, "dump_state") else {}
+            r = sw._float_rect
+            win_records.append({
+                "win_id": sw.win_id,
+                "kind": sw.kind,
+                "short_tag": sw.short_tag,
+                "title": sw.title,
+                "snap_zone": sw.snap_zone,
+                "float_rect": [r.x(), r.y(), r.width(), r.height()],
+                "minimized": bool(sw.minimized),
+                "active": bool(aw is not None and aw.win_id == sw.win_id),
+                "state": st,
+            })
+            if hasattr(c, "cleanup"):
+                try:
+                    c.cleanup()
+                except Exception:  # noqa: BLE001
+                    pass
+        self.cfg["workspace_windows"] = win_records
+        if primary_pv is not None:
+            primary_pv.store_current()
+            self.cfg["pose_objects"] = primary_pv.pose_objs[:10]
+            if primary_pv.pose_objs:
+                try:
+                    self.cfg["trail_seconds"] = min(
+                        60.0, max(0.1, float(primary_pv.pose_objs[0].get("trail", 1.0)))
+                    )
+                except (TypeError, ValueError):
+                    pass
         save_config(self.cfg)
         super().closeEvent(event)
 

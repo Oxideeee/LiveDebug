@@ -14,12 +14,10 @@ from typing import Callable
 
 import numpy as np
 from PySide6.QtCore import (
-    QEasingCurve,
     QPointF,
     QRectF,
     Qt,
     QTimer,
-    QVariantAnimation,
 )
 from PySide6.QtGui import (
     QColor,
@@ -79,14 +77,11 @@ from .core import (
 )
 from .mesh3mf import build_mesh_cache_file, load_mesh, write_mesh_cache
 from .qt_theme import (
+    RightDrawerController,
     ask_open_file,
     choose_color_qt,
-    drawer_surface_style,
-    frosted_gradient_css,
-    hex_to_rgba,
     is_frosted_grab,
     paint_canvas_backdrop,
-    paint_frosted_glass,
 )
 
 
@@ -1031,37 +1026,22 @@ class PoseCanvasWidget(QWidget):
         self._tick_fps()
 
 
-class FrostedDrawerFrame(QFrame):
-    """Floating right-docked drawer rendering live blurred backdrop + tinted glass."""
-
-    def __init__(self, parent: QWidget, canvas: QWidget, get_cfg: Callable[[], dict]) -> None:
-        super().__init__(parent)
-        self._canvas = canvas
-        self._get_cfg = get_cfg
-
-    def paintEvent(self, _event) -> None:  # noqa: N802
-        p = QPainter(self)
-        paint_frosted_glass(
-            self,
-            p,
-            backdrop=self._canvas,
-            cfg=self._get_cfg(),
-            radius=16.0,
-            round_right=False,
-            use_cache=True,
-        )
-
-
 class PoseView(QWidget):
-    """Full-screen 3D pose view with a collapsible floating frosted-glass config drawer."""
+    """Edge-to-edge 3D pose viewport with collapsible right frosted drawer."""
 
-    def __init__(self, get_cfg: Callable[[], dict],
-                 get_latest_var: Callable[[str], list | None],
-                 get_symbol_names: Callable[[], list[str]],
-                 remember_dir: Callable[[str, str], None],
-                 last_dir: Callable[[str], str],
-                 log_fn: Callable[[str, str], None],
-                 on_fps: Callable[[int], None] | None = None) -> None:
+    def __init__(
+        self,
+        get_cfg: Callable[[], dict],
+        get_latest_var: Callable[[str], list | None],
+        get_symbol_names: Callable[[], list[str]],
+        remember_dir: Callable[[str, str], None],
+        last_dir: Callable[[str], str],
+        log_fn: Callable[[str, str], None],
+        on_fps: Callable[[int], None] | None = None,
+        on_ensure_watch: Callable[[str], None] | None = None,
+        on_watch_meta: Callable[[], None] | None = None,
+        state: dict | None = None,
+    ) -> None:
         super().__init__()
         self.get_cfg = get_cfg
         self._get_latest_var = get_latest_var
@@ -1069,6 +1049,9 @@ class PoseView(QWidget):
         self._remember_dir = remember_dir
         self._last_dir = last_dir
         self._log = log_fn
+        self._on_ensure_watch = on_ensure_watch
+        self._on_watch_meta = on_watch_meta
+        self._last_bound: tuple[str, ...] = ()
 
         self.pose_R = None
         self.pose_pos = None
@@ -1091,38 +1074,49 @@ class PoseView(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(self.canvas)
-        self._drawer_w = 0
-        self._drawer_open = False
-        self._drawer_anim: QVariantAnimation | None = None
 
         cfg = get_cfg()
-        saved = cfg.get("pose_objects")
+        if isinstance(state, dict) and isinstance(state.get("pose_objects"), list):
+            saved = state.get("pose_objects")
+        elif isinstance(state, dict):
+            saved = None
+        else:
+            saved = cfg.get("pose_objects")
         if isinstance(saved, list) and saved:
             self.pose_objs = [norm_pose_obj(o) for o in saved[:10]]
         else:
             self.pose_objs = [default_pose_obj()]
         try:
-            fidx = int(cfg.get("pose_follow_idx", -1))
+            raw_f = state.get("follow_idx", -1) if isinstance(state, dict) else cfg.get("pose_follow_idx", -1)
+            fidx = int(raw_f)
         except (TypeError, ValueError):
             fidx = -1
         self.follow_idx = fidx if 0 <= fidx < len(self.pose_objs) else -1
-        self.follow_rot = bool(cfg.get("pose_follow_rot", False))
+        self.follow_rot = bool(
+            state.get("follow_rot", False) if isinstance(state, dict) else cfg.get("pose_follow_rot", False)
+        )
 
-        # Collapsible animated right config drawer (tinted blurry frosted glass overlay)
-        self.drawer = FrostedDrawerFrame(self, self.canvas, get_cfg)
-        self.drawer.setObjectName("poseDrawer")
-        self.drawer.setVisible(False)
+        # Collapsible animated right config drawer (shared RightDrawerController with width clamping)
+        self._drawer_ctl = RightDrawerController(
+            self, self.canvas, get_cfg, closed_label="⚙ 姿态", target_width=408,
+        )
+        self.drawer = self._drawer_ctl.drawer
+        self.toggle_btn = self._drawer_ctl.toggle_btn
         self._build_drawer()
 
-        # Toggle pill floating top-right (docks flush onto poseDrawer when expanded)
-        self.toggle_btn = QPushButton("⚙ 姿态", self)
-        self.toggle_btn.setObjectName("dockHandle")
-        self.toggle_btn.setFocusPolicy(Qt.NoFocus)
-        self.toggle_btn.setCursor(Qt.PointingHandCursor)
-        self.toggle_btn.clicked.connect(self._toggle_drawer)
-
         self._obj_load(0)
+        if isinstance(state, dict):
+            self.load_state(state)
+        self._last_bound = tuple(self.watched_names())
         self.apply_theme()
+
+    @property
+    def _drawer_open(self) -> bool:
+        return self._drawer_ctl.open
+
+    @property
+    def _drawer_w(self) -> int:
+        return self._drawer_ctl.drawer_w
 
     def set_paused(self, paused: bool) -> None:
         self._paused = bool(paused)
@@ -1138,93 +1132,16 @@ class PoseView(QWidget):
 
     def apply_theme(self) -> None:
         """Apply theme-matched tinted frosted glass gradient to drawer and dock handle."""
-        cfg = self.get_cfg()
-        self.drawer.setStyleSheet(drawer_surface_style(cfg))
-        self.drawer.update()
-        self._sync_toggle_btn_style()
+        self._drawer_ctl.sync_theme()
         self.canvas.update()
-
-    def _sync_toggle_btn_style(self) -> None:
-        cfg = self.get_cfg()
-        is_dark = cfg.get("theme", "dark") == "dark"
-        base_css = frosted_gradient_css(cfg, radius=14, alpha=180)
-        fg = cfg.get("fg", "#E2E6F2" if is_dark else "#1C2333")
-        accent = cfg.get("accent", "#6EA8FE" if is_dark else "#2B5FD9")
-        hover_bg = hex_to_rgba(accent, 0.30 if is_dark else 0.24)
-        docked = self._drawer_open and self.drawer.isVisible() and self._drawer_w > 0
-        extra_dock = (
-            "border-top-right-radius: 0px; border-bottom-right-radius: 0px; border-right: none;"
-            if docked
-            else ""
-        )
-        self.toggle_btn.setStyleSheet(
-            f"QPushButton#dockHandle {{ "
-            f"{base_css} color: {fg}; {extra_dock} padding: 6px 14px; font-weight: 600; }}"
-            f"QPushButton#dockHandle:hover {{ background: {hover_bg}; }}"
-        )
-
-    def _set_drawer_width(self, dw: int) -> None:
-        self._drawer_w = max(0, int(dw))
-        if self._drawer_w > 0:
-            self.drawer.setGeometry(max(0, self.width() - self._drawer_w), 0, self._drawer_w, self.height())
-            self.drawer.raise_()
-        else:
-            self.drawer.setGeometry(self.width(), 0, 0, self.height())
-        self._reposition_toggle_btn()
-
-    def _reposition_toggle_btn(self) -> None:
-        self.toggle_btn.adjustSize()
-        bw = max(self.toggle_btn.width(), self.toggle_btn.sizeHint().width())
-        dw = self._drawer_w if self.drawer.isVisible() else 0
-        if dw > 0:
-            x = max(8, self.drawer.x() - bw + 1)
-        else:
-            x = max(8, self.width() - bw - 14)
-        self.toggle_btn.move(x, 14)
-        self.toggle_btn.raise_()
-        self._sync_toggle_btn_style()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self.canvas.setGeometry(self.rect())
-        if self.drawer.isVisible() and self._drawer_w > 0:
-            self.drawer.setGeometry(max(0, self.width() - self._drawer_w), 0, self._drawer_w, self.height())
-            self.drawer.raise_()
-        self._reposition_toggle_btn()
+        self._drawer_ctl.on_resize()
 
     def _toggle_drawer(self) -> None:
-        self._drawer_open = not self._drawer_open
-        target_w = 408 if self._drawer_open else 0
-        self.toggle_btn.setText("收起 ▸" if self._drawer_open else "⚙ 姿态")
-        if self._drawer_open:
-            self.drawer.setVisible(True)
-
-        if not self.get_cfg().get("animations", True):
-            self._set_drawer_width(target_w)
-            self.drawer.setVisible(self._drawer_open)
-            self._reposition_toggle_btn()
-            QTimer.singleShot(0, self._reposition_toggle_btn)
-            return
-
-        if self._drawer_anim is not None:
-            self._drawer_anim.stop()
-        cur_w = self._drawer_w
-        anim = QVariantAnimation(self)
-        anim.setDuration(200)
-        anim.setStartValue(cur_w)
-        anim.setEndValue(target_w)
-        anim.setEasingCurve(QEasingCurve.OutCubic)
-        anim.valueChanged.connect(lambda val: self._set_drawer_width(int(val)))
-
-        def on_done() -> None:
-            if not self._drawer_open:
-                self.drawer.setVisible(False)
-            self._reposition_toggle_btn()
-            QTimer.singleShot(0, self._reposition_toggle_btn)
-
-        anim.finished.connect(on_done)
-        self._drawer_anim = anim
-        anim.start()
+        self._drawer_ctl.toggle()
 
     def _build_drawer(self) -> None:
         outer = QVBoxLayout(self.drawer)
@@ -1916,6 +1833,97 @@ class PoseView(QWidget):
             items = [(0, default_pose_obj(), np.zeros(3), None, "")]
         return items
 
+    def watched_names(self) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for idx, o in enumerate(self.pose_objs[:10]):
+            d = self._current_dict() if idx == self.pose_sel else o
+            mode = d.get("mode", MODE_Q1)
+            keys = ["px", "py", "pz"]
+            if mode == MODE_Q1:
+                keys.append("q")
+            elif mode == MODE_Q4:
+                keys.extend(["qw", "qx", "qy", "qz"])
+            elif mode == MODE_E1:
+                keys.append("e")
+            elif mode == MODE_E3:
+                keys.extend(["roll", "yaw", "pitch"])
+            elif mode == MODE_R9:
+                keys.append("r9")
+            elif mode == MODE_M4:
+                keys.append("m4")
+            for k in keys:
+                nm = str(d.get(k, "")).strip()
+                if nm and nm not in seen:
+                    seen.add(nm)
+                    out.append(nm)
+        return out
+
+    def dump_state(self) -> dict:
+        self.store_current()
+        return {
+            "pose_objects": [norm_pose_obj(o) for o in self.pose_objs[:10]],
+            "pose_sel": int(self.pose_sel),
+            "follow_idx": int(self.follow_idx),
+            "follow_rot": bool(self.follow_rot),
+            "limits": [
+                self.xlo.text(), self.xhi.text(),
+                self.ylo.text(), self.yhi.text(),
+                self.zlo.text(), self.zhi.text(),
+            ],
+            "az": float(self.canvas.az),
+            "el": float(self.canvas.el),
+            "panx": float(self.canvas.panx),
+            "pany": float(self.canvas.pany),
+        }
+
+    def load_state(self, st: dict) -> None:
+        self._loading = True
+        try:
+            objs = st.get("pose_objects")
+            if isinstance(objs, list) and objs:
+                self.pose_objs = [norm_pose_obj(o) for o in objs[:10]]
+            self.pose_sel = max(0, min(len(self.pose_objs) - 1, int(st.get("pose_sel", 0))))
+            self.follow_idx = int(st.get("follow_idx", -1))
+            if not (0 <= self.follow_idx < len(self.pose_objs)):
+                self.follow_idx = -1
+            self.follow_rot = bool(st.get("follow_rot", False))
+            self.follow_rot_chk.setChecked(self.follow_rot)
+            lims = st.get("limits")
+            if isinstance(lims, (list, tuple)) and len(lims) == 6:
+                for e, val in zip((self.xlo, self.xhi, self.ylo, self.yhi, self.zlo, self.zhi), lims):
+                    e.setText(str(val))
+            if "az" in st:
+                self.canvas.az = float(st["az"])
+            if "el" in st:
+                self.canvas.el = float(st["el"])
+            if "panx" in st:
+                self.canvas.panx = float(st["panx"])
+            if "pany" in st:
+                self.canvas.pany = float(st["pany"])
+            self._refresh_obj_cb()
+        finally:
+            self._loading = False
+        self._obj_load(self.pose_sel)
+        self._last_bound = tuple(self.watched_names())
+        self.canvas.update()
+
+    def _sync_watched_bindings(self) -> None:
+        if self._loading:
+            return
+        cur = tuple(self.watched_names())
+        if cur == self._last_bound:
+            return
+        prev = set(self._last_bound)
+        self._last_bound = cur
+        if self._on_ensure_watch is not None:
+            for nm in cur:
+                if nm not in prev:
+                    self._on_ensure_watch(nm)
+        if self._on_watch_meta is not None:
+            self._on_watch_meta()
+
     def redraw_now(self) -> None:
         self.store_current()
+        self._sync_watched_bindings()
         self.canvas.update()

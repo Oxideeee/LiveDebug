@@ -9,8 +9,8 @@ import tempfile
 import time
 import unittest
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QColor, QMouseEvent, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QFrame
 
@@ -19,7 +19,10 @@ from live_debug.core import DARK_THEME, LIGHT_THEME, MODE_Q1, THEME_PRESETS, res
 from live_debug.elfsyms import TypeNode
 from live_debug.qt_app import LiveDebugMainWindow
 from live_debug.qt_dialogs import SettingsDialog, TargetPopover
+from live_debug.qt_plots import FFTView, XYPlotView, align_xy_series, compute_fft_spectrum
 from live_debug.qt_theme import FrostedMenu, frosted_gradient_css, make_themed_menu
+from live_debug.qt_wave import WaveView
+from live_debug.qt_workspace import snap_zone_rect
 
 
 def _ensure_app() -> QApplication:
@@ -145,7 +148,7 @@ class TestQtAppIntegration(unittest.TestCase):
         win.cfg["hud_x"] = -1
         win.cfg["hud_y"] = -1
         win.hud.reposition()
-        self.assertEqual((win.hud.x(), win.hud.y()), (12, 10))
+        self.assertEqual((win.hud.x(), win.hud.y()), (12, 42))
 
         roots_before = [r.var.name for r in win.hud._ordered_root_rows()]
         if len(roots_before) >= 2:
@@ -181,20 +184,18 @@ class TestQtAppIntegration(unittest.TestCase):
             win.wave_view.style_combo.setCurrentText(style)
             win.wave_view.canvas.repaint()
 
-        # Bind 3D pose variable and test animated stage transitions without QGraphicsOpacityEffect blackouts
-        self.assertIsNone(win.stack.graphicsEffect())
+        # Bind 3D pose variable and focus Pose window via top taskbar chip
+        self.assertIsNone(win.stage.graphicsEffect())
         quat_var = resolve_var("imu_quat", win.symbols)
         win._bind_pose_var("q_single", quat_var)
         self.assertEqual(win.pose_view.mode_cb.currentText(), MODE_Q1)
-        win.cfg["animations"] = True
-        win._switch_stage(1, animate=True)
-        t_anim = time.monotonic()
-        while time.monotonic() - t_anim < 0.22:
-            self.qapp.processEvents()
-            time.sleep(0.01)
-        self.assertFalse(win._fade_veil.isVisible())
+        pose_sw = next(sw for sw in win.stage.windows if sw.kind == "pose")
+        pose_chip = win._taskbar_btns[pose_sw.win_id]
+        QTest.mouseClick(pose_chip, Qt.LeftButton)
+        self.qapp.processEvents()
+        self.assertIs(win.stage.active_window(), pose_sw)
+        win.pose_view.canvas.repaint()
         self.assertIsNotNone(win.pose_view.pose_R)
-        win.cfg["animations"] = False
 
         # Camera follow selector + orientation follow checkbox across multiple objects
         self.assertEqual(win.pose_view.follow_cb.count(), 2)
@@ -212,27 +213,41 @@ class TestQtAppIntegration(unittest.TestCase):
         self.assertEqual(win.pose_view.follow_idx, -1)
         self.assertFalse(win.pose_view.follow_rot_chk.isEnabled())
 
-        # Clicking QComboBox (both follow_cb & style_combo) opens blurred frosted popup without stuck grab
-        for cb in (win.wave_view.style_combo, win.pose_view.follow_cb):
-            cont = cb.view().parentWidget()
-            QTest.mouseClick(cb, Qt.LeftButton)
-            self.qapp.processEvents()
-            self.assertEqual(cont.objectName(), "comboPopupFrame")
-            self.assertTrue(cont.testAttribute(Qt.WA_TranslucentBackground))
-            self.assertTrue(cont.property("_glass_filter_installed"))
-            self.assertEqual(cb.view().frameShape(), QFrame.NoFrame)
-            self.assertTrue(cont.isVisible())
-            pix_c = cont.grab().toImage()
-            self.assertEqual(pix_c.pixelColor(0, 0).alpha(), 0)
-            self.assertGreater(pix_c.pixelColor(cont.width() // 2, cont.height() - 8).alpha(), 130)
-            cb.hidePopup()
-            self.qapp.processEvents()
-            self.assertFalse(cont.isVisible())
-            self.assertIsNone(self.qapp.activePopupWidget())
+        # Clicking QComboBox inside Wave & Pose drawers opens blurred frosted popup without stuck grab
+        win._focus_kind("wave")
+        win.wave_view._toggle_drawer()
+        self.qapp.processEvents()
+        wave_cb = win.wave_view.style_combo
+        cont = wave_cb.view().parentWidget()
+        QTest.mouseClick(wave_cb, Qt.LeftButton)
+        self.qapp.processEvents()
+        self.assertEqual(cont.objectName(), "comboPopupFrame")
+        self.assertTrue(cont.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertTrue(cont.property("_glass_filter_installed"))
+        self.assertEqual(wave_cb.view().frameShape(), QFrame.NoFrame)
+        self.assertTrue(cont.isVisible())
+        pix_c = cont.grab().toImage()
+        self.assertEqual(pix_c.pixelColor(0, 0).alpha(), 0)
+        self.assertGreater(pix_c.pixelColor(cont.width() // 2, cont.height() - 8).alpha(), 130)
+        wave_cb.hidePopup()
+        self.qapp.processEvents()
+        self.assertFalse(cont.isVisible())
+        win.wave_view._toggle_drawer()
 
-        # 3D sphere solid + wireframe + docked pose drawer handle (zero overlap)
+        win._focus_kind("pose")
         win.pose_view._toggle_drawer()
         self.qapp.processEvents()
+        pose_cb = win.pose_view.follow_cb
+        cont_p = pose_cb.view().parentWidget()
+        QTest.mouseClick(pose_cb, Qt.LeftButton)
+        self.qapp.processEvents()
+        self.assertTrue(cont_p.isVisible())
+        pose_cb.hidePopup()
+        self.qapp.processEvents()
+        self.assertFalse(cont_p.isVisible())
+        self.assertIsNone(self.qapp.activePopupWidget())
+
+        # 3D sphere solid + wireframe + docked pose drawer handle (zero overlap)
         if win.pose_view.drawer.width() > 0:
             self.assertLessEqual(
                 win.pose_view.toggle_btn.x() + win.pose_view.toggle_btn.width(),
@@ -276,7 +291,7 @@ class TestQtAppIntegration(unittest.TestCase):
 
         # Pausing in 3D Pose freezes non-watched backend reads, trails & supports Space shortcut
         win.pose_view.bind_variable("pos_x", "pos_x")
-        QTest.mouseClick(win.btn_tab_pose, Qt.LeftButton)
+        win._focus_kind("pose")
         self.qapp.processEvents()
         win._start_polling()
         for _ in range(12):
@@ -395,19 +410,20 @@ class TestQtAppIntegration(unittest.TestCase):
         self.assertEqual(win.elf_path, "/tmp/demo_fw.elf")
         self.assertIn("demo_fw.elf", win.target_btn.text())
 
-        # #6 Multi-subplot routing & single-channel normalization integration in MainWindow + HUD
+        # #6 Multi-subplot routing & single-channel normalization integration + HUD multi-window badge
+        win._focus_kind("wave")
         win._set_watch_subplot("counter", 2)
         c_item = next(w for w in win.watch if w.var.name == "counter")
-        self.assertEqual(c_item.subplot_idx, 2)
+        self.assertEqual(win.wave_view.canvas.channel_subplot.get("counter"), 2)
         self.assertEqual(win.wave_view.canvas.subplot_count, 3)
         self.assertEqual(win.wave_view.subplot_combo.currentIndex(), 2)
         c_row = win.hud._root_rows["counter"]
         self.assertTrue(c_row.tag_lbl.isVisible())
-        self.assertIn("图3", c_row.tag_lbl.text())
+        self.assertIn("波1", c_row.tag_lbl.text())
 
         win._toggle_watch_norm("counter")
         self.assertTrue(c_item.normalized)
-        self.assertIn("归", c_row.tag_lbl.text())
+        self.assertTrue(win.wave_view.canvas.channel_norm.get("counter"))
 
         win.wave_view.norm_chk.setChecked(True)
         self.assertTrue(win.wave_view.canvas.force_normalize)
@@ -575,6 +591,225 @@ class TestQtAppIntegration(unittest.TestCase):
             finally:
                 pv2.cleanup()
                 pv2.close()
+
+    def test_xy_and_fft_signal_math(self) -> None:
+        import math
+        import numpy as np
+        from live_debug.core import WatchItem
+
+        ts = np.linspace(0.0, 2.0, 400, endpoint=False)
+        ys = np.sin(2.0 * math.pi * 25.0 * ts)
+        freqs, mags, pk_f, _pk_val = compute_fft_spectrum(ts, ys, "Hann", remove_dc=True, db_scale=False)
+        self.assertGreater(len(freqs), 10)
+        self.assertAlmostEqual(pk_f, 25.0, delta=1.0)
+        freqs_db, mags_db, _, _ = compute_fft_spectrum(ts, ys, "Hamming", remove_dc=True, db_scale=True)
+        self.assertEqual(len(freqs_db), len(mags_db))
+
+        ix = WatchItem(var=Var("vx", 0x2000_0000, 4, "f32", 1), color="#8AB4F8")
+        iy = WatchItem(var=Var("vy", 0x2000_0004, 4, "f32", 1), color="#F28B82")
+        for t, x in ((0.0, 0.0), (0.25, 1.0), (0.5, 2.0), (0.75, 3.0), (1.0, 4.0)):
+            ix.append_sample(t, [x], struct.pack("<f", x))
+        for t, y in ((0.0, 0.0), (1.0, 40.0)):
+            iy.append_sample(t, [y], struct.pack("<f", y))
+        ts_a, xs_a, ys_a = align_xy_series(ix, iy, win_secs=2.0)
+        self.assertGreaterEqual(len(xs_a), 3)
+        self.assertAlmostEqual(float(xs_a[1]), 1.0, places=3)
+        self.assertAlmostEqual(float(ys_a[1]), 10.0, places=3)
+        self.assertEqual(len(ts_a), len(xs_a))
+
+    def test_workspace_multi_window_snap_resize_taskbar_and_hud_badges(self) -> None:
+        import math
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as isolated_xdg:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = isolated_xdg
+            win = None
+            win2 = None
+            try:
+                win = LiveDebugMainWindow(theme_override="dark")
+                win.resize(1360, 820)
+                win.cfg["animations"] = False
+                win.show()
+                self.qapp.processEvents()
+
+                # Top taskbar starts with 波1, 3D1, and '+' spawner button
+                self.assertGreaterEqual(len(win.stage.windows), 2)
+                self.assertIn("wave-1", win._taskbar_btns)
+                self.assertIn("pose-1", win._taskbar_btns)
+                self.assertTrue(win.add_win_btn.isVisible())
+
+                # Connect Mock backend & populate symbols
+                win.mock_mode = True
+                win._toggle_connect("attach")
+                self.qapp.processEvents()
+
+                # WaveView right drawer toggle & width clamping
+                wv1 = win.wave_view
+                self.assertIsInstance(wv1, WaveView)
+                self.assertFalse(wv1.drawer.isVisible())
+                wv1._toggle_drawer()
+                self.qapp.processEvents()
+                self.assertTrue(wv1.drawer.isVisible())
+                self.assertLessEqual(
+                    wv1.toggle_btn.x() + wv1.toggle_btn.width(),
+                    wv1.drawer.x() + 2,
+                )
+                wv1._toggle_drawer()
+
+                # Spawn extra components: Wave2, XY1, FFT1
+                sw_w2 = win._spawn_component("wave")
+                sw_xy = win._spawn_component("xy")
+                sw_fft = win._spawn_component("fft")
+                self.qapp.processEvents()
+                self.assertIn(sw_w2.win_id, win._taskbar_btns)
+                self.assertIn(sw_xy.win_id, win._taskbar_btns)
+                self.assertIn(sw_fft.win_id, win._taskbar_btns)
+
+                # Test restoring XY1 to float & 8-way bottom-right border resize
+                win.stage.restore_window(sw_xy.win_id, QRect(80, 70, 520, 360))
+                self.qapp.processEvents()
+                w0, h0 = sw_xy.width(), sw_xy.height()
+                self.assertEqual(sw_xy._hit_edges(QPoint(w0 - 2, h0 - 2)), "se")
+                lp0 = QPointF(float(w0 - 2), float(h0 - 2))
+                gp0 = QPointF(sw_xy.mapToGlobal(QPoint(w0 - 2, h0 - 2)))
+                sw_xy.mousePressEvent(
+                    QMouseEvent(QEvent.MouseButtonPress, lp0, gp0, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+                )
+                gp1 = gp0 + QPointF(70.0, 50.0)
+                lp1 = QPointF(float(w0 + 68), float(h0 + 48))
+                sw_xy.mouseMoveEvent(
+                    QMouseEvent(QEvent.MouseMove, lp1, gp1, Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+                )
+                sw_xy.mouseReleaseEvent(
+                    QMouseEvent(QEvent.MouseButtonRelease, lp1, gp1, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+                )
+                self.qapp.processEvents()
+                self.assertGreaterEqual(sw_xy.width(), w0 + 40)
+                self.assertGreaterEqual(sw_xy.height(), h0 + 30)
+
+                # Test Win11 top snap bar reveal & snapping to top-right quarter ('tr')
+                top_mid = QPoint(win.stage.width() // 2, 10)
+                win.stage._on_window_drag_move(sw_xy, top_mid)
+                self.assertTrue(win.stage._top_snap_bar.isVisible())
+                bar = win.stage._top_snap_bar
+                tr_rect = next(r for z, r in bar._slot_rects if z == "tr")
+                tr_pt = bar.pos() + QPoint(int(tr_rect.center().x()), int(tr_rect.center().y()))
+                win.stage._on_window_drag_move(sw_xy, tr_pt)
+                self.assertEqual(win.stage._active_snap_target, "tr")
+                win.stage._on_window_drag_end(sw_xy, tr_pt)
+                self.assertEqual(sw_xy.snap_zone, "tr")
+                self.assertEqual(sw_xy.geometry(), snap_zone_rect("tr", win.stage.rect()))
+
+                # Left / right / corner snap presets + taskbar minimize & focus toggle
+                win.stage.snap_window("wave-1", "left")
+                win.stage.snap_window(sw_fft.win_id, "br")
+                self.assertEqual(win.stage.find_window("wave-1").geometry(), snap_zone_rect("left", win.stage.rect()))
+                self.assertEqual(sw_fft.geometry(), snap_zone_rect("br", win.stage.rect()))
+                win.stage.focus_window("wave-1")
+                self.assertEqual(win.stage.active_window().win_id, "wave-1")
+                win.stage.toggle_taskbar_window("wave-1")  # active click -> minimizes when others visible
+                self.assertTrue(win.stage.find_window("wave-1").minimized)
+                win.stage.toggle_taskbar_window("wave-1")  # minimized click -> restores & focuses
+                self.assertFalse(win.stage.find_window("wave-1").minimized)
+                self.assertEqual(win.stage.active_window().win_id, "wave-1")
+
+                # Independent window variable binding + auto sync into HUD + multi-window tags
+                sin_var = resolve_var("rpy_x", win.symbols)
+                cos_var = resolve_var("rpy_y", win.symbols)
+                tri_var = resolve_var("counter", win.symbols)
+                self.assertIsNotNone(sin_var)
+                self.assertIsNotNone(cos_var)
+                self.assertIsNotNone(tri_var)
+
+                wv1.add_var(sin_var.name)
+                xv: XYPlotView = sw_xy.content
+                xv.x_cb.setCurrentText(cos_var.name)
+                xv.y_cb.setCurrentText(sin_var.name)
+                fv: FFTView = sw_fft.content
+                fv.add_var(sin_var.name)
+                fv.add_var(tri_var.name)
+                self.qapp.processEvents()
+
+                # All 3 vars auto-joined global watch & HUD
+                watched_map = {w.var.name: w for w in win.watch}
+                self.assertIn(sin_var.name, watched_map)
+                self.assertIn(cos_var.name, watched_map)
+                self.assertIn(tri_var.name, watched_map)
+                self.assertIn(sin_var.name, win.hud._root_rows)
+                self.assertIn(cos_var.name, win.hud._root_rows)
+
+                # Multi-window tags on shared variable & per-wave isolation
+                sin_row = win.hud._root_rows[sin_var.name]
+                tag_txt = sin_row.tag_lbl.text()
+                self.assertIn("波1", tag_txt)
+                self.assertIn("XY1", tag_txt)
+                self.assertIn("FFT1", tag_txt)
+                self.assertEqual([it.var.name for it in wv1.canvas._filtered_items(False, False)], [sin_var.name])
+                wv2: WaveView = sw_w2.content
+                self.assertEqual(wv2.canvas._filtered_items(False, False), [])
+
+                # Zero horizontal jitter in WatchRowWidget across huge numeric changes
+                x0 = sin_row.val_lbl.x()
+                w_val = sin_row.val_lbl.width()
+                tag_r0 = sin_row.tag_lbl.geometry().right()
+                self.assertEqual(w_val, 84)
+                for sample_txt in ("0", "-123456.789", "0.5", "[1.23, -4.56]"):
+                    sin_row.set_value_text(sample_txt)
+                    self.qapp.processEvents()
+                    self.assertEqual(sin_row.val_lbl.x(), x0)
+                    self.assertEqual(sin_row.val_lbl.width(), 84)
+                    self.assertEqual(sin_row.tag_lbl.geometry().right(), tag_r0)
+
+                # Removing from FFT1 only drops FFT1 badge while keeping global capsule & Wave1/XY1
+                fv.remove_var(sin_var.name)
+                self.qapp.processEvents()
+                self.assertIn(sin_var.name, win.hud._root_rows)
+                self.assertNotIn("FFT1", sin_row.tag_lbl.text())
+                self.assertIn("波1", sin_row.tag_lbl.text())
+                self.assertIn("XY1", sin_row.tag_lbl.text())
+
+                # Feed 25 Hz waveforms and repaint XY1 & FFT1 offscreen canvases cleanly
+                t_arr = np.linspace(0.0, 2.0, 300, endpoint=False)
+                for t_val in t_arr:
+                    v_cos = math.cos(2.0 * math.pi * 25.0 * t_val)
+                    v_sin = math.sin(2.0 * math.pi * 25.0 * t_val)
+                    watched_map[cos_var.name].append_sample(float(t_val), [v_cos], struct.pack("<f", v_cos))
+                    watched_map[sin_var.name].append_sample(float(t_val), [v_sin], struct.pack("<f", v_sin))
+                fv.add_var(sin_var.name)
+                xv.canvas.repaint()
+                fv.canvas.repaint()
+                self.assertIsNotNone(xv.canvas._frame_pix)
+                self.assertIsNotNone(fv.canvas._frame_pix)
+
+                # Light theme repaint check across all workspace windows & drawers
+                win.cfg["theme"] = "light"
+                win.cfg.update(LIGHT_THEME)
+                win._apply_cfg()
+                self.qapp.processEvents()
+
+                # Close persists workspace_windows; reopening restores snapped components & vars
+                win.close()
+                win = None
+                win2 = LiveDebugMainWindow(theme_override="dark")
+                self.qapp.processEvents()
+                kinds = [sw.kind for sw in win2.stage.windows]
+                self.assertEqual(kinds.count("wave"), 2)
+                self.assertEqual(kinds.count("xy"), 1)
+                self.assertEqual(kinds.count("fft"), 1)
+                restored_xy = next(sw for sw in win2.stage.windows if sw.kind == "xy")
+                self.assertEqual(restored_xy.snap_zone, "tr")
+                self.assertEqual(restored_xy.content.canvas.x_var, cos_var.name)
+                self.assertEqual(restored_xy.content.canvas.y_var, sin_var.name)
+            finally:
+                if win is not None:
+                    win.close()
+                if win2 is not None:
+                    win2.close()
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
 
 
 if __name__ == "__main__":

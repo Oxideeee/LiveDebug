@@ -95,6 +95,7 @@ class WatchRowWidget(QFrame):
         on_row_drag: Callable[[str, str, QPoint, QPoint], None] | None = None,
         on_set_subplot: Callable[[str, int], None] | None = None,
         on_toggle_norm: Callable[[str], None] | None = None,
+        on_extra_menu: Callable[[QMenu, Var], None] | None = None,
     ) -> None:
         super().__init__()
         self.var = var
@@ -112,11 +113,14 @@ class WatchRowWidget(QFrame):
         self._on_row_drag = on_row_drag
         self._on_set_subplot = on_set_subplot
         self._on_toggle_norm = on_toggle_norm
+        self._on_extra_menu = on_extra_menu
         self._expanded = False
         self._visible = True
         self._sub_observed = False
         self._subplot_idx = 0
         self._normalized = False
+        self._win_tags: tuple[str, ...] = ()
+        self._has_win_tags = False
         self._editing = False
         self._last_raw_val = ""
         self._last_elided_val = "—"
@@ -168,7 +172,7 @@ class WatchRowWidget(QFrame):
 
         self.val_lbl = QLabel("—")
         self.val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.val_lbl.setMaximumWidth(104)
+        self.val_lbl.setFixedWidth(84)
         self.val_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono', 'Ubuntu Mono', 'Noto Sans Mono CJK SC', monospace;"
             "font-weight: 600; font-size: 9pt;"
@@ -258,6 +262,40 @@ class WatchRowWidget(QFrame):
             self.vis_btn.setText("◉" if vis else "○")
         self._refresh_bar()
 
+    def _refresh_tag_label(self) -> None:
+        if self._has_win_tags:
+            tags = self._win_tags
+            if tags:
+                if len(tags) > 3:
+                    shown = "·".join(tags[:3]) + f"+{len(tags) - 3}"
+                else:
+                    shown = "·".join(tags)
+                self.tag_lbl.setText(shown)
+                self.tag_lbl.setToolTip("观测窗口: " + " · ".join(tags))
+                self.tag_lbl.setVisible(True)
+            else:
+                self.tag_lbl.setToolTip("")
+                self.tag_lbl.setVisible(False)
+            return
+        parts = []
+        if self._subplot_idx > 0:
+            parts.append(f"图{self._subplot_idx + 1}")
+        if self._normalized:
+            parts.append("归")
+        if parts:
+            self.tag_lbl.setText("·".join(parts))
+            self.tag_lbl.setVisible(True)
+        else:
+            self.tag_lbl.setVisible(False)
+
+    def set_window_tags(self, tags: list[str] | tuple[str, ...]) -> None:
+        clean = tuple(str(t).strip() for t in tags if str(t).strip())
+        if self._has_win_tags and clean == self._win_tags:
+            return
+        self._has_win_tags = True
+        self._win_tags = clean
+        self._refresh_tag_label()
+
     def set_wave_meta(self, subplot_idx: int, normalized: bool) -> None:
         sp = max(0, min(3, int(subplot_idx)))
         nm = bool(normalized)
@@ -265,16 +303,7 @@ class WatchRowWidget(QFrame):
             return
         self._subplot_idx = sp
         self._normalized = nm
-        parts = []
-        if sp > 0:
-            parts.append(f"图{sp + 1}")
-        if nm:
-            parts.append("归")
-        if parts:
-            self.tag_lbl.setText("·".join(parts))
-            self.tag_lbl.setVisible(True)
-        else:
-            self.tag_lbl.setVisible(False)
+        self._refresh_tag_label()
 
     def set_sub_observed(self, obs: bool, color: str | None = None) -> None:
         self._sub_observed = obs
@@ -299,7 +328,7 @@ class WatchRowWidget(QFrame):
                 return
             self._last_raw_val = text
             fm = self.val_lbl.fontMetrics()
-            elided = fm.elidedText(text, Qt.ElideRight, 100)
+            elided = fm.elidedText(text, Qt.ElideRight, 80)
             if elided != self._last_elided_val:
                 self._last_elided_val = elided
                 self.val_lbl.setText(elided)
@@ -427,6 +456,8 @@ class WatchRowWidget(QFrame):
                     act.setCheckable(True)
                     act.setChecked(self._subplot_idx == s_idx)
         populate_pose_submenu(menu, lambda kind: self._on_bind_pose(kind, self.var), cfg=cfg)
+        if self._on_extra_menu is not None and not self.var.is_struct:
+            self._on_extra_menu(menu, self.var)
         if self._is_root:
             menu.addSeparator()
             menu.addAction("移除", lambda: self._on_remove(self.var.name))
@@ -441,7 +472,7 @@ class HudWatchOverlay(QFrame):
     open_history_requested = Signal()
     export_csv_requested = Signal()
 
-    EXPANDED_WIDTH = 276
+    EXPANDED_WIDTH = 304
     COLLAPSED_WIDTH = 138
 
     def __init__(
@@ -458,6 +489,7 @@ class HudWatchOverlay(QFrame):
         on_reorder: Callable[[list[str]], None] | None = None,
         on_set_subplot: Callable[[str, int], None] | None = None,
         on_toggle_norm: Callable[[str], None] | None = None,
+        on_extra_menu: Callable[[QMenu, Var], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("hudCard")
@@ -472,6 +504,7 @@ class HudWatchOverlay(QFrame):
         self._on_reorder = on_reorder
         self._on_set_subplot = on_set_subplot
         self._on_toggle_norm = on_toggle_norm
+        self._on_extra_menu = on_extra_menu
 
         self._collapsed = False
         self._root_rows: dict[str, WatchRowWidget] = {}
@@ -479,6 +512,8 @@ class HudWatchOverlay(QFrame):
         self._child_vars: dict[str, Var] = {}
         self._all_child_by_name: dict[str, WatchRowWidget] = {}
         self._sub_watches: dict[str, WatchItem] = {}
+        self._win_tags_map: dict[str, list[str]] = {}
+        self._has_win_tags = False
         self._anim: QParallelAnimationGroup | None = None
         cfg0 = get_cfg()
         hx0, hy0 = int(cfg0.get("hud_x", -1)), int(cfg0.get("hud_y", -1))
@@ -737,7 +772,7 @@ class HudWatchOverlay(QFrame):
         self.setFixedSize(tw, th)
         if not self._collapsed:
             self.list_host.setFixedWidth(tw - 22)
-        tx, ty = (12, 10) if self._custom_pos is None else self._custom_pos
+        tx, ty = (12, 42) if self._custom_pos is None else self._custom_pos
         max_x = max(8, p.width() - tw - 8)
         max_y = max(8, p.height() - th - 8)
         tx = max(8, min(max_x, tx))
@@ -745,8 +780,15 @@ class HudWatchOverlay(QFrame):
         self.move(tx, ty)
         self.raise_()
 
-    def sync_watch_list(self, items: list[WatchItem]) -> None:
-        """Synchronize HUD rows (root variables and sub-unit observation states)."""
+    def sync_watch_list(
+        self,
+        items: list[WatchItem],
+        win_tags_map: dict[str, list[str]] | None = None,
+    ) -> None:
+        """Synchronize HUD rows (root variables, sub-unit observation states, and window tags)."""
+        if win_tags_map is not None:
+            self._has_win_tags = True
+            self._win_tags_map = {str(k): list(v) for k, v in win_tags_map.items()}
         roots = [it for it in items if not it.is_sub]
         subs = {it.var.name: it for it in items if it.is_sub}
         self._sub_watches = subs
@@ -777,9 +819,13 @@ class HudWatchOverlay(QFrame):
                     on_row_drag=self._handle_row_drag,
                     on_set_subplot=self._on_set_subplot,
                     on_toggle_norm=self._on_toggle_norm,
+                    on_extra_menu=self._on_extra_menu,
                 )
                 row.set_wave_visible(it.visible)
-                row.set_wave_meta(it.subplot_idx, it.normalized)
+                if self._has_win_tags:
+                    row.set_window_tags(self._win_tags_map.get(it.var.name, ()))
+                else:
+                    row.set_wave_meta(it.subplot_idx, it.normalized)
                 self._root_rows[it.var.name] = row
                 self.list_lay.insertWidget(self.list_lay.count() - 1, row)
             else:
@@ -787,16 +833,23 @@ class HudWatchOverlay(QFrame):
                 row.var = it.var
                 row.set_color(it.color)
                 row.set_wave_visible(it.visible)
-                row.set_wave_meta(it.subplot_idx, it.normalized)
+                if self._has_win_tags:
+                    row.set_window_tags(self._win_tags_map.get(it.var.name, ()))
+                else:
+                    row.set_wave_meta(it.subplot_idx, it.normalized)
 
         # Update sub-unit observation badges
         for cname, crow in self._all_child_by_name.items():
             sub_it = subs.get(cname)
             if sub_it is not None:
                 crow.set_sub_observed(True, sub_it.color)
-                crow.set_wave_meta(sub_it.subplot_idx, sub_it.normalized)
             else:
                 crow.set_sub_observed(False)
+            if self._has_win_tags:
+                crow.set_window_tags(self._win_tags_map.get(cname, ()))
+            elif sub_it is not None:
+                crow.set_wave_meta(sub_it.subplot_idx, sub_it.normalized)
+            else:
                 crow.set_wave_meta(0, False)
 
         self.empty_lbl.setVisible(len(roots) == 0)
@@ -922,9 +975,13 @@ class HudWatchOverlay(QFrame):
                     on_bind_pose=self._on_bind_pose,
                     on_set_subplot=self._on_set_subplot,
                     on_toggle_norm=self._on_toggle_norm,
+                    on_extra_menu=self._on_extra_menu,
                 )
                 if sub_it is not None:
                     crow.set_sub_observed(True, sub_it.color)
+                if self._has_win_tags:
+                    crow.set_window_tags(self._win_tags_map.get(k.name, ()))
+                elif sub_it is not None:
                     crow.set_wave_meta(sub_it.subplot_idx, sub_it.normalized)
                 self.list_lay.insertWidget(idx, crow)
                 idx += 1
