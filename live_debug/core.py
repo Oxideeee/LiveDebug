@@ -40,32 +40,32 @@ _MODE_ALIASES = {
 LIGHT_THEME = {
     "theme": "light",
     "theme_id": "light",
-    "win_bg": "#DDE2EE",          # Soft M3 slate-blue surface (non-glaring)
-    "fg": "#181C26",              # M3 onSurface
-    "entry_bg": "#CFD6E6",        # M3 surfaceContainerHigh
-    "plot_bg": "#E4E8F1",         # Soft eye-care canvas (not blinding #FFFFFF)
-    "plot_fg": "#181C26",
-    "grid": "#CCD3E2",
-    "btn_bg": "#C5CEE0",          # M3 surfaceContainerHighest
-    "btn_active": "#B6C1D8",
-    "accent": "#2B5BB5",          # M3 primary
-    "primary": "#2B5BB5",         # M3 primary (filled button bg)
-    "primary_active": "#1F4B9E",
+    "win_bg": "#BAC2D0",          # Dimmed soft M3 slate-ash surface (easy on eyes)
+    "fg": "#181D27",              # M3 onSurface
+    "entry_bg": "#B0B9C9",        # M3 surfaceContainerHigh
+    "plot_bg": "#C5CCD9",         # Low-glare soft canvas background
+    "plot_fg": "#181D27",
+    "grid": "#B1BACB",
+    "btn_bg": "#A6B1C4",          # M3 surfaceContainerHighest
+    "btn_active": "#98A4BA",
+    "accent": "#2855AC",          # M3 primary
+    "primary": "#2855AC",         # M3 primary (filled button bg)
+    "primary_active": "#1E448F",
     "on_primary": "#FFFFFF",      # M3 onPrimary
-    "primary_container": "#BACDF7",
+    "primary_container": "#A2B7E4",
     "on_primary_container": "#082254",
-    "head_bg": "#D5DBE8",         # M3 surfaceContainer
-    "side_bg": "#D5DBE8",
-    "tab_bg": "#CBD2E2",
-    "sel_bg": "#BACDF7",
-    "status_bg": "#D0D7E6",
-    "hover": "#C2CBE0",
-    "muted": "#4A5264",
-    "border": "#A8B2C8",
-    "ok": "#157336",
-    "warn": "#945600",
-    "danger": "#B3261E",
-    "axis": "#5F687B",
+    "head_bg": "#B4BDCD",         # M3 surfaceContainer
+    "side_bg": "#B4BDCD",
+    "tab_bg": "#AAB4C6",
+    "sel_bg": "#A2B7E4",
+    "status_bg": "#ADB7C8",
+    "hover": "#9EAAC0",
+    "muted": "#3F485A",
+    "border": "#8894AA",
+    "ok": "#136D32",
+    "warn": "#8A5000",
+    "danger": "#AE231B",
+    "axis": "#535C6E",
     "trail_color": "#b6bcc5",
 }
 
@@ -183,23 +183,23 @@ THEME_PRESETS: dict[str, tuple[str, dict]] = {
     "light": ("柔雾晴空 · Light", LIGHT_THEME),
     "indigo": (
         "靛蓝仪表 · Indigo",
-        _build_ui_theme("indigo", "light", "#DCE2F4", "#E5E9F7", "#D4DCF1", "#1E293B", "#4F46E5", "#C7D2FE"),
+        _build_ui_theme("indigo", "light", "#B6BECE", "#C2C9D8", "#AEBACF", "#1A2334", "#4338CA", "#A3B0DE"),
     ),
     "teal": (
         "水鸭青润 · Teal",
-        _build_ui_theme("teal", "light", "#D5EBE8", "#E0F1EF", "#CAE4E1", "#13312E", "#0F766E", "#AEE6DE"),
+        _build_ui_theme("teal", "light", "#B0C7C4", "#BCD0CD", "#A6C0BD", "#112C29", "#0F766E", "#96C7BF"),
     ),
     "ocean": (
         "海空澄蓝 · Ocean",
-        _build_ui_theme("ocean", "light", "#D5E8F5", "#E0EFF9", "#C9E0F0", "#0C4A6E", "#0284C7", "#B8E1FA"),
+        _build_ui_theme("ocean", "light", "#B1C4D3", "#BCCEDB", "#A7BCCC", "#0C3F5E", "#0284C7", "#9CC2DE"),
     ),
     "paper": (
         "暖纸阅读 · Paper",
-        _build_ui_theme("paper", "light", "#E7DEC8", "#EFE7D6", "#DDD1BA", "#453C38", "#8D7B68", "#D4C0A5"),
+        _build_ui_theme("paper", "light", "#C3B9A5", "#CCC3AF", "#B8AE9A", "#38302C", "#7C6A58", "#B2A087"),
     ),
     "lavender": (
         "薰衣淡紫 · Lavender",
-        _build_ui_theme("lavender", "light", "#E3DDF5", "#EBE6FA", "#D8D0EE", "#2E1A47", "#7C3AED", "#DDD6FE"),
+        _build_ui_theme("lavender", "light", "#BEB7CF", "#C7C0D8", "#B4ACCB", "#26163B", "#6D28D9", "#B2A4D8"),
     ),
 }
 

@@ -495,6 +495,9 @@ class LiveDebugMainWindow(QWidget):
                 get_symbol_names=self._all_symbol_names,
                 on_ensure_watch=self._ensure_watch_name,
                 on_watch_meta=self._sync_hud_and_views,
+                on_pick_var=lambda axis, cb, t=stag: self._open_picker_for(
+                    cb, f"选择 {t} {axis} 轴变量", close_on_pick=True
+                ),
                 state=state if isinstance(state, dict) else {},
             )
         elif kind == "fft":
@@ -1322,11 +1325,9 @@ class LiveDebugMainWindow(QWidget):
             ]
         for xv in self._all_views(XYPlotView):
             if xv.canvas.x_var == name:
-                xv.canvas.x_var = ""
-                xv.x_cb.setCurrentText("")
+                xv.set_x_var("")
             if xv.canvas.y_var == name:
-                xv.canvas.y_var = ""
-                xv.y_cb.setCurrentText("")
+                xv.set_y_var("")
         self._sync_hud_and_views()
 
     def _set_watch_color(self, name: str, color: str) -> None:
@@ -1417,11 +1418,11 @@ class LiveDebugMainWindow(QWidget):
                 xv: XYPlotView = sw.content
                 xmenu.addAction(
                     f"{sw.short_tag} · 设为 X 轴",
-                    lambda view=xv, vn=var.name: view.x_cb.setCurrentText(vn),
+                    lambda view=xv, vn=var.name: view.set_x_var(vn),
                 )
                 xmenu.addAction(
                     f"{sw.short_tag} · 设为 Y 轴",
-                    lambda view=xv, vn=var.name: view.y_cb.setCurrentText(vn),
+                    lambda view=xv, vn=var.name: view.set_y_var(vn),
                 )
 
     def _write_var_value(self, var: Var, text: str) -> None:
@@ -1890,7 +1891,12 @@ class LiveDebugMainWindow(QWidget):
         for fv in self._all_views(FFTView):
             fv.canvas.update()
 
-    def _open_picker_for(self, on_pick_name, title: str = "选择观测变量") -> None:
+    def _open_picker_for(
+        self,
+        on_pick_name,
+        title: str = "选择观测变量",
+        close_on_pick: bool = False,
+    ) -> None:
         if self._picker_dlg is not None:
             try:
                 self._picker_dlg.close()
@@ -1898,9 +1904,13 @@ class LiveDebugMainWindow(QWidget):
                 pass
             self._picker_dlg = None
 
+        dlg_holder: list[SymbolPaletteDialog] = []
+
         def _picked(var: Var) -> None:
             self._ensure_watch_var(var)
             on_pick_name(var.name)
+            if close_on_pick and dlg_holder:
+                dlg_holder[0].accept()
 
         dlg = SymbolPaletteDialog(
             self,
@@ -1909,6 +1919,7 @@ class LiveDebugMainWindow(QWidget):
             on_bind_pose=self._bind_pose_var,
             get_cfg=lambda: self.cfg,
         )
+        dlg_holder.append(dlg)
         dlg.setWindowTitle(title)
         self._picker_dlg = dlg
         dlg.show()

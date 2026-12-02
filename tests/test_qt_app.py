@@ -735,8 +735,24 @@ class TestQtAppIntegration(unittest.TestCase):
 
                 wv1.add_var(sin_var.name)
                 xv: XYPlotView = sw_xy.content
-                xv.x_cb.setCurrentText(cos_var.name)
-                xv.y_cb.setCurrentText(sin_var.name)
+                # Pick XY X-axis variable directly via SymbolPaletteDialog ('变量索引')
+                xv.x_pick_btn.click()
+                self.qapp.processEvents()
+                self.assertIsNotNone(win._picker_dlg)
+                self.assertTrue(win._picker_dlg.isVisible())
+                win._picker_dlg._on_add_watch(cos_var)
+                self.qapp.processEvents()
+                self.assertFalse(win._picker_dlg.isVisible())
+                self.assertEqual(xv.canvas.x_var, cos_var.name)
+                self.assertEqual(xv.x_edit.text(), cos_var.name)
+                xv.set_y_var(sin_var.name)
+                self.assertEqual(xv.y_edit.text(), sin_var.name)
+
+                # Dimmed eye-friendly Light theme luminance bounds
+                self.assertGreaterEqual(QColor(LIGHT_THEME["plot_bg"]).lightness(), 180)
+                self.assertLessEqual(QColor(LIGHT_THEME["plot_bg"]).lightness(), 212)
+                self.assertLessEqual(QColor(LIGHT_THEME["win_bg"]).lightness(), 205)
+
                 fv: FFTView = sw_fft.content
                 fv.add_var(sin_var.name)
                 fv.add_var(tri_var.name)

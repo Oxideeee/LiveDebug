@@ -177,7 +177,7 @@ def frosted_gradient_css(cfg: dict, radius: int = 16, alpha: int = 165) -> str:
     a1 = max(35, int(a0 * 0.56))
     a2 = max(24, int(a0 * 0.24))
 
-    hi_border = "rgba(255, 255, 255, 52)" if is_dark else "rgba(255, 255, 255, 195)"
+    hi_border = "rgba(255, 255, 255, 52)" if is_dark else "rgba(255, 255, 255, 108)"
     return (
         f"background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
         f"stop:0 {_rgba_str(c0, a0)}, "
@@ -347,11 +347,11 @@ def paint_frosted_glass(
     painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
     painter.restore()
 
-    # 4. Crisp specular glass edge border
+    # 4. Crisp specular glass edge border (softened in light mode to prevent glare)
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
-    b0 = QColor(255, 255, 255, (78 if popup else 62) if is_dark else (225 if popup else 205))
-    b1 = QColor(255, 255, 255, (32 if popup else 20) if is_dark else (130 if popup else 105))
+    b0 = QColor(255, 255, 255, (78 if popup else 62) if is_dark else (128 if popup else 108))
+    b1 = QColor(255, 255, 255, (32 if popup else 20) if is_dark else (72 if popup else 55))
     bgrad = QLinearGradient(0.0, 0.0, w, h)
     bgrad.setColorAt(0.0, b0)
     bgrad.setColorAt(1.0, b1)
@@ -480,16 +480,16 @@ def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
         gp.fillRect(QRectF(-w, -h, w * 2.0, h * 2.0), g_core)
         gp.restore()
     else:
-        edge_col = _blend_hex(win_bg, "#B4BED2", 0.34)
+        edge_col = _blend_hex(win_bg, "#68748B", 0.32)
         gp.fillRect(QRectF(0.0, 0.0, w, h), edge_col)
-        glow_col = _blend_hex("#DCE6FA", accent, 0.18)
+        glow_col = _blend_hex(win_bg, accent, 0.16)
         gp.save()
         gp.translate(w * 0.50, h * 0.46)
         gp.scale(1.20, 0.88)
         r_outer = max(w, h) * 0.48
         g_main = QRadialGradient(0.0, 0.0, r_outer)
-        c0 = QColor(glow_col); c0.setAlpha(135)
-        c1 = QColor(glow_col); c1.setAlpha(55)
+        c0 = QColor(glow_col); c0.setAlpha(90)
+        c1 = QColor(glow_col); c1.setAlpha(34)
         c2 = QColor(glow_col); c2.setAlpha(0)
         g_main.setColorAt(0.0, c0)
         g_main.setColorAt(0.50, c1)

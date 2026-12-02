@@ -284,7 +284,7 @@ class XYPlotCanvasWidget(QWidget):
             p.setPen(QPen(grid_col, 1))
             p.drawRect(left, top, int(xw), int(yh))
             p.setPen(muted_col)
-            p.drawText(left, top, int(xw), int(yh), Qt.AlignCenter, "右上角 ⚙ XY相图 选择 X / Y 变量")
+            p.drawText(left, top, int(xw), int(yh), Qt.AlignCenter, "右上角 ⚙ XY 从变量索引选择 X / Y 轴变量")
             p.end()
             self._paint_gen += 1
             sp = QPainter(self)
@@ -428,18 +428,20 @@ class XYPlotView(QWidget):
         self,
         get_watch: Callable[[], list[WatchItem]],
         get_cfg: Callable[[], dict],
-        get_symbol_names: Callable[[], list[str]],
+        get_symbol_names: Callable[[], list[str]] | None = None,
         on_ensure_watch: Callable[[str], None] | None = None,
         on_watch_meta: Callable[[], None] | None = None,
+        on_pick_var: Callable[[str, Callable[[str], None]], None] | None = None,
         on_fps: Callable[[int], None] | None = None,
         state: dict | None = None,
     ) -> None:
         super().__init__()
         self._get_watch = get_watch
         self._get_cfg = get_cfg
-        self._get_symbol_names = get_symbol_names
+        self._get_symbol_names = get_symbol_names or (lambda: [])
         self._on_ensure_watch = on_ensure_watch
         self._on_watch_meta = on_watch_meta
+        self._on_pick_var = on_pick_var
 
         self.canvas = XYPlotCanvasWidget(get_watch, get_cfg, on_fps=on_fps)
         root = QVBoxLayout(self)
@@ -448,7 +450,7 @@ class XYPlotView(QWidget):
         root.addWidget(self.canvas)
 
         self._drawer_ctl = RightDrawerController(
-            self, self.canvas, get_cfg, closed_label="⚙ XY", target_width=310,
+            self, self.canvas, get_cfg, closed_label="⚙ XY", target_width=326,
         )
         self.drawer = self._drawer_ctl.drawer
         self.toggle_btn = self._drawer_ctl.toggle_btn
@@ -479,14 +481,9 @@ class XYPlotView(QWidget):
         }
 
     def load_state(self, st: dict) -> None:
-        self.x_cb.blockSignals(True)
-        self.y_cb.blockSignals(True)
-        self.canvas.x_var = str(st.get("x_var", ""))
-        self.canvas.y_var = str(st.get("y_var", ""))
-        self.x_cb.setCurrentText(self.canvas.x_var)
-        self.y_cb.setCurrentText(self.canvas.y_var)
-        self.x_cb.blockSignals(False)
-        self.y_cb.blockSignals(False)
+        self.canvas.x_var = str(st.get("x_var", "")).strip()
+        self.canvas.y_var = str(st.get("y_var", "")).strip()
+        self._sync_axis_widgets()
         self.canvas.win_secs = float(st.get("win_secs", 4.0))
         self.win_spin.setValue(self.canvas.win_secs)
         self.canvas.equal_aspect = bool(st.get("equal_aspect", False))
@@ -502,14 +499,37 @@ class XYPlotView(QWidget):
         self.canvas.update()
 
     def refresh_symbol_choices(self) -> None:
-        names = sorted(set(self._get_symbol_names()) | {it.var.name for it in self._get_watch() if not it.var.is_struct})
-        for cb in (self.x_cb, self.y_cb):
-            cur = cb.currentText()
-            cb.blockSignals(True)
-            cb.clear()
-            cb.addItems(names)
-            cb.setCurrentText(cur)
-            cb.blockSignals(False)
+        self._sync_axis_widgets()
+
+    def set_x_var(self, name: str) -> None:
+        nm = str(name or "").strip()
+        self.canvas.x_var = nm
+        self._sync_axis_widgets()
+        if nm and self._on_ensure_watch is not None:
+            self._on_ensure_watch(nm)
+        if self._on_watch_meta is not None:
+            self._on_watch_meta()
+        self.canvas.update()
+
+    def set_y_var(self, name: str) -> None:
+        nm = str(name or "").strip()
+        self.canvas.y_var = nm
+        self._sync_axis_widgets()
+        if nm and self._on_ensure_watch is not None:
+            self._on_ensure_watch(nm)
+        if self._on_watch_meta is not None:
+            self._on_watch_meta()
+        self.canvas.update()
+
+    def _sync_axis_widgets(self) -> None:
+        if hasattr(self, "x_edit"):
+            self.x_edit.setText(self.canvas.x_var)
+            self.x_edit.setToolTip(self.canvas.x_var or "未选择（点击「选择」从变量索引选取）")
+            self.x_clr_btn.setEnabled(bool(self.canvas.x_var))
+        if hasattr(self, "y_edit"):
+            self.y_edit.setText(self.canvas.y_var)
+            self.y_edit.setToolTip(self.canvas.y_var or "未选择（点击「选择」从变量索引选取）")
+            self.y_clr_btn.setEnabled(bool(self.canvas.y_var))
 
     def _toggle_drawer(self) -> None:
         self._drawer_ctl.toggle()
@@ -543,14 +563,45 @@ class XYPlotView(QWidget):
 
         form = QFormLayout()
         form.setSpacing(8)
-        self.x_cb = QComboBox()
-        self.x_cb.setEditable(True)
-        self.y_cb = QComboBox()
-        self.y_cb.setEditable(True)
-        self.x_cb.currentTextChanged.connect(self._on_vars_changed)
-        self.y_cb.currentTextChanged.connect(self._on_vars_changed)
-        form.addRow("X 轴变量", self.x_cb)
-        form.addRow("Y 轴变量", self.y_cb)
+
+        def _make_axis_row(placeholder: str, on_pick, on_clear):
+            box = QWidget()
+            hl = QHBoxLayout(box)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setSpacing(4)
+            ed = QLineEdit()
+            ed.setReadOnly(True)
+            ed.setMinimumHeight(28)
+            ed.setPlaceholderText(placeholder)
+            pick_b = QPushButton("选择")
+            pick_b.setObjectName("primary")
+            pick_b.setFixedHeight(28)
+            pick_b.setStyleSheet("padding: 2px 10px;")
+            pick_b.setToolTip("打开变量索引搜索并选择该轴变量")
+            pick_b.clicked.connect(on_pick)
+            clr_b = QPushButton("✕")
+            clr_b.setObjectName("ghost")
+            clr_b.setFixedSize(24, 24)
+            clr_b.setStyleSheet("padding: 0px;")
+            clr_b.setToolTip("清除该轴变量")
+            clr_b.clicked.connect(on_clear)
+            hl.addWidget(ed, 1)
+            hl.addWidget(pick_b)
+            hl.addWidget(clr_b)
+            return box, ed, pick_b, clr_b
+
+        x_box, self.x_edit, self.x_pick_btn, self.x_clr_btn = _make_axis_row(
+            "未选择（点选择）",
+            lambda: self._request_pick_axis("X", self.set_x_var),
+            lambda: self.set_x_var(""),
+        )
+        y_box, self.y_edit, self.y_pick_btn, self.y_clr_btn = _make_axis_row(
+            "未选择（点选择）",
+            lambda: self._request_pick_axis("Y", self.set_y_var),
+            lambda: self.set_y_var(""),
+        )
+        form.addRow("X 轴变量", x_box)
+        form.addRow("Y 轴变量", y_box)
 
         self.win_spin = QDoubleSpinBox()
         self.win_spin.setRange(0.2, 600.0)
@@ -600,17 +651,9 @@ class XYPlotView(QWidget):
             self._sync_col_btn()
             self.canvas.update()
 
-    def _on_vars_changed(self) -> None:
-        self.canvas.x_var = self.x_cb.currentText().strip()
-        self.canvas.y_var = self.y_cb.currentText().strip()
-        if self._on_ensure_watch is not None:
-            if self.canvas.x_var:
-                self._on_ensure_watch(self.canvas.x_var)
-            if self.canvas.y_var:
-                self._on_ensure_watch(self.canvas.y_var)
-        if self._on_watch_meta is not None:
-            self._on_watch_meta()
-        self.canvas.update()
+    def _request_pick_axis(self, axis: str, cb: Callable[[str], None]) -> None:
+        if self._on_pick_var is not None:
+            self._on_pick_var(axis, cb)
 
     def _on_cfg_changed(self) -> None:
         self.canvas.win_secs = float(self.win_spin.value())
