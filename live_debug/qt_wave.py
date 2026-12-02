@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .core import WatchItem, _fmt_y, sample_at
+from .core import WatchItem, _fmt_probe_val, _fmt_y, decimate_watch_item, sample_at
 from .qt_theme import is_frosted_grab, make_themed_menu, paint_canvas_backdrop
 
 
@@ -183,7 +183,7 @@ class WaveCanvasWidget(QWidget):
             return
 
         items = [it for it in self._get_watch()
-                 if it.visible and not it.var.is_struct and (it.history or it._arch)]
+                 if it.visible and not it.var.is_struct and (it.sample_count > 0 or it._arch)]
 
         fg_col = QColor(cfg.get("plot_fg", "#E2E2E9"))
         muted_col = QColor(cfg.get("muted", "#C4C6D0"))
@@ -205,9 +205,11 @@ class WaveCanvasWidget(QWidget):
             self._tick_fps()
             return
 
-        tmax = max((it.history[-1][0] if it.history else it._arch[-1][0]) for it in items)
-        tmin = min((it._times[0] if it._times else (it._arch[0][0] if it._arch else 0.0))
-                   for it in items)
+        tmax = max((float(it.times_view()[-1]) if it.sample_count > 0 else float(it._arch[-1][0])) for it in items)
+        tmin = min(
+            (float(it._arch[0][0]) if it._arch else (float(it.times_view()[0]) if it.sample_count > 0 else 0.0))
+            for it in items
+        )
         if self.fit_width:
             self._pan_off = 0.0
             pad = max(0.2, (tmax - tmin) * 0.02)
@@ -228,76 +230,12 @@ class WaveCanvasWidget(QWidget):
         cap = max(400, int(xw))
 
         for it in items:
-            hist = it.history
-            disp = it._disp
-            pts = []
-            for b in reversed(it._arch):
-                if b[0] < lo:
-                    break
-                pts.append(b)
-            n = len(hist)
-            est = n
-            ts = it._times
-            if n and ts[-1] > ts[0]:
-                total_span = ts[-1] - ts[0]
-                window_span = min(hi - lo, total_span)
-                est = max(1, int(n * (window_span / total_span)))
-            stride = max(1, est // 24000)
-            i = 0
-            cmin = cmax = None
-            chunk_t = chunk_y = 0.0
-            for (t, _v), y in zip(reversed(hist), reversed(disp)):
-                if t < lo:
-                    break
-                k = i % stride
-                if k == 0:
-                    cmin = cmax = y
-                    chunk_t, chunk_y = t, y
-                else:
-                    if y < cmin:
-                        cmin = y
-                    if y > cmax:
-                        cmax = y
-                if k == stride - 1:
-                    pts.append((chunk_t, cmin, cmax, chunk_y))
-                    cmin = cmax = None
-                i += 1
-            if cmin is not None:
-                pts.append((chunk_t, cmin, cmax, chunk_y))
-            if not pts:
-                if hist:
-                    pts = [(hist[-1][0], disp[-1], disp[-1], disp[-1])]
-                elif it._arch:
-                    b = it._arch[-1]
-                    pts = [(b[0], b[3], b[3], b[3])]
-                else:
-                    pts = [(0.0, 0.0, 0.0, 0.0)]
-            pts.reverse()
-
-            wlo = whi = None
-            k = max(1, len(pts) // cap)
-            agg = []
-            cmin = cmax = None
-            cnt = 0
-            for t, ymn, ymx, yl in pts:
-                if wlo is None or ymn < wlo:
-                    wlo = ymn
-                if whi is None or ymx > whi:
-                    whi = ymx
-                if cmin is None or ymn < cmin:
-                    cmin = ymn
-                if cmax is None or ymx > cmax:
-                    cmax = ymx
-                cnt += 1
-                if cnt == k:
-                    agg.append((t, cmin, cmax, yl))
-                    cmin = cmax = None
-                    cnt = 0
-            if cnt:
-                agg.append((pts[-1][0], cmin, cmax, pts[-1][3]))
+            t_arr, mn_arr, mx_arr, ls_arr, wlo, whi = decimate_watch_item(
+                it, lo, hi, cap, self.render_style
+            )
             win_lo_y[it.var.name] = (wlo, whi)
             label = it.var.name if it.var.count == 1 else f"|{it.var.name}|"
-            series.append((it.var.name, label, it.color, agg))
+            series.append((it.var.name, label, it.color, t_arr, mn_arr, mx_arr, ls_arr))
 
         ymin = ymax = None
         if self.yscale_mode == "锁定Y":
@@ -307,7 +245,7 @@ class WaveCanvasWidget(QWidget):
             elif ymax <= ymin:
                 ymin, ymax = ymax, ymin
         if ymin is None:
-            for key, _lbl, _col, _pts in series:
+            for key, _lbl, _col, _ta, _mn, _mx, _ls in series:
                 it = byname[key]
                 if self.yscale_mode == "全局Y" and it._yinit:
                     lo_y, hi_y = it._ylo, it._yhi
@@ -326,11 +264,27 @@ class WaveCanvasWidget(QWidget):
             ymin -= ypad
             ymax += ypad
 
-        def X(t: float) -> float:
-            return left + (t - lo) / (hi - lo) * xw
+        axis_font = QFont("JetBrains Mono", 8)
+        p.setFont(axis_font)
+        fm_ax = QFontMetricsF(axis_font)
+        span = ymax - ymin
+        y_ticks: list[str] = []
+        max_lbl_w = 0.0
+        for i in range(5):
+            yv = ymax - span * i / 4
+            txt = _fmt_y(yv, span)
+            y_ticks.append(txt)
+            w_txt = fm_ax.horizontalAdvance(txt)
+            if w_txt > max_lbl_w:
+                max_lbl_w = w_txt
+        left = max(56, min(116, int(np.ceil(max_lbl_w)) + 14))
+        xw = max(10.0, float(w - left - right))
+
+        inv_t = xw / max(1e-12, hi - lo)
+        inv_y = yh / max(1e-12, ymax - ymin)
 
         def Y(y: float) -> float:
-            return top + (ymax - y) / (ymax - ymin) * yh
+            return top + (ymax - y) * inv_y
 
         self._view = (lo, hi, xw, left, right, top, bot)
 
@@ -348,81 +302,73 @@ class WaveCanvasWidget(QWidget):
             yz = Y(0.0)
             p.drawLine(left, int(yz), w - right, int(yz))
 
-        p.setFont(QFont("JetBrains Mono", 8))
         p.setPen(muted_col)
-        span = ymax - ymin
-        for i in range(5):
-            yv = ymax - span * i / 4
+        for i, txt in enumerate(y_ticks):
             yy = top + yh * i / 4
-            p.drawText(4, int(yy) - 7, left - 10, 14, Qt.AlignRight | Qt.AlignVCenter, _fmt_y(yv, span))
+            p.drawText(4, int(yy) - 7, left - 10, 14, Qt.AlignRight | Qt.AlignVCenter, txt)
+        t_fmt = "{:.3f}" if (hi - lo) < 1.0 else "{:.2f}"
         for i in range(6):
             tv = lo + (hi - lo) * i / 5
             xx = left + xw * i / 5
-            p.drawText(int(xx) - 28, h - bot + 4, 56, 18, Qt.AlignCenter, f"{tv:.2f}")
+            p.drawText(int(xx) - 32, h - bot + 4, 64, 18, Qt.AlignCenter, t_fmt.format(tv))
 
         p.save()
         p.setClipRect(left, top, int(xw), int(yh))
-        for _key, _label, color, bpts in series:
+        x_lim_r = float(w - right - 1)
+        for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
+            if len(t_arr) == 0:
+                continue
             p.setPen(QPen(QColor(color), line_w))
+            px_arr = np.clip(left + (t_arr - lo) * inv_t, float(left), x_lim_r)
+            y_ls_arr = top + (ymax - ls_arr) * inv_y
+            n_pts = len(px_arr)
             if self.render_style == "散点":
                 r = max(1.5, line_w)
-                for t, _cmin, _cmax, clast in bpts:
-                    px = min(w - right - 1, max(left, X(t)))
-                    yy = Y(clast)
-                    p.drawEllipse(int(px - r), int(yy - r), int(r * 2), int(r * 2))
+                d = int(r * 2)
+                px_l = px_arr.tolist()
+                yl_l = y_ls_arr.tolist()
+                for px, yy in zip(px_l, yl_l):
+                    if np.isfinite(yy):
+                        p.drawEllipse(int(px - r), int(yy - r), d, d)
             elif self.render_style == "折线":
-                if len(bpts) == 1:
-                    px = min(w - right - 1, max(left, X(bpts[0][0])))
-                    y0 = Y(bpts[0][3])
+                if n_pts == 1:
+                    px, y0 = px_arr[0], y_ls_arr[0]
                     p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
                 else:
                     path = QPainterPath()
-                    for idx_pt, (t, _cmin, _cmax, clast) in enumerate(bpts):
-                        px = min(w - right - 1, max(left, X(t)))
-                        yy = Y(clast)
-                        if idx_pt == 0:
-                            path.moveTo(px, yy)
-                        else:
-                            path.lineTo(px, yy)
+                    px_l = px_arr.tolist()
+                    yl_l = y_ls_arr.tolist()
+                    path.moveTo(px_l[0], yl_l[0])
+                    for px, yy in zip(px_l[1:], yl_l[1:]):
+                        path.lineTo(px, yy)
                     p.drawPath(path)
             else:  # 阶跃
-                if len(bpts) == 1:
-                    px = min(w - right - 1, max(left, X(bpts[0][0])))
-                    y0 = Y(bpts[0][3])
+                if n_pts == 1:
+                    px, y0 = px_arr[0], y_ls_arr[0]
                     p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
                 else:
-                    cols: dict[int, list[float]] = {}
-                    for t, cmin0, cmax0, clast0 in bpts:
-                        px = int(min(w - right - 1, max(left, X(t))))
-                        c = cols.get(px)
-                        if c is None:
-                            cols[px] = [cmin0, cmax0, clast0]
-                        else:
-                            if cmin0 < c[0]:
-                                c[0] = cmin0
-                            if cmax0 > c[1]:
-                                c[1] = cmax0
-                            c[2] = clast0
+                    y_mn_arr = top + (ymax - mn_arr) * inv_y
+                    y_mx_arr = top + (ymax - mx_arr) * inv_y
+                    px_l = px_arr.tolist()
+                    ymn_l = y_mn_arr.tolist()
+                    ymx_l = y_mx_arr.tolist()
+                    yl_l = y_ls_arr.tolist()
                     path = QPainterPath()
-                    prev_px = prev_last = None
-                    started = False
-                    for px in sorted(cols):
-                        cmin, cmax, clast = cols[px]
-                        if prev_px is None:
-                            path.moveTo(px, Y(cmin))
-                            path.lineTo(px, Y(cmax))
-                            started = True
-                        else:
-                            path.lineTo(px, Y(prev_last))
-                            cmin = min(cmin, prev_last)
-                            cmax = max(cmax, prev_last)
-                            if abs(cmax - cmin) > 1e-12:
-                                path.lineTo(px, Y(cmin))
-                                path.lineTo(px, Y(cmax))
-                            path.lineTo(px, Y(clast))
-                        prev_px, prev_last = px, clast
-                    if started:
-                        p.drawPath(path)
+                    path.moveTo(px_l[0], ymn_l[0])
+                    if abs(ymx_l[0] - ymn_l[0]) > 0.5:
+                        path.lineTo(px_l[0], ymx_l[0])
+                    path.lineTo(px_l[0], yl_l[0])
+                    prev_last = yl_l[0]
+                    for px, ymn, ymx, yl in zip(px_l[1:], ymn_l[1:], ymx_l[1:], yl_l[1:]):
+                        path.lineTo(px, prev_last)
+                        lo_y = min(ymn, prev_last)
+                        hi_y = max(ymx, prev_last)
+                        if abs(hi_y - lo_y) > 0.5:
+                            path.lineTo(px, lo_y)
+                            path.lineTo(px, hi_y)
+                        path.lineTo(px, yl)
+                        prev_last = yl
+                    p.drawPath(path)
         p.restore()
 
         # Pinned middle-click time markers (vertical line + top timestamp + intersection values)
@@ -524,8 +470,9 @@ class WaveCanvasWidget(QWidget):
         hits: list[tuple[float, float, str]] = []
         yspan = max(1e-12, ymax - ymin)
         for it in items:
-            t_start = it._arch[0][0] if it._arch else (it._times[0] if it._times else None)
-            t_end = it._times[-1] if it._times else (it._arch[-1][0] if it._arch else None)
+            ts = it.times_view()
+            t_start = float(it._arch[0][0]) if it._arch else (float(ts[0]) if len(ts) else None)
+            t_end = float(ts[-1]) if len(ts) else (float(it._arch[-1][0]) if it._arch else None)
             if t_start is None or t_end is None or t_cur < t_start - 1e-6 or t_cur > t_end + 1e-6:
                 continue
             yv = sample_at(it, t_cur, self.render_style)
@@ -570,7 +517,7 @@ class WaveCanvasWidget(QWidget):
             p.setPen(QPen(plot_bg_col, 1.8))
             p.drawEllipse(QPointF(hx, yy), 4.2 if pinned else 4.0, 4.2 if pinned else 4.0)
 
-            val_txt = f"{yv:.5g}"
+            val_txt = _fmt_probe_val(yv, yspan)
             pw = fm_v.horizontalAdvance(val_txt) + 12.0
             px_r = hx + 10.0
             px_l = hx - 10.0 - pw

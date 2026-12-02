@@ -71,15 +71,13 @@ def unpack_value(var: Var, data: bytes) -> list:
     return list(struct.unpack(fmt, data[: n * var.elem_size]))
 
 
-def format_values(values, compact: bool = False) -> str:
+def format_values(values, compact: bool = False, float_sig: int = 7) -> str:
     if not values:
         return ""
+    sig = max(4, min(15, int(float_sig)))
+    fmt = lambda v: f"{v:.{sig}g}" if isinstance(v, float) else str(v)  # noqa: E731
     if len(values) == 1:
-        v = values[0]
-        if isinstance(v, float):
-            return f"{v:.6g}"
-        return str(v)
-    fmt = lambda v: f"{v:.6g}" if isinstance(v, float) else str(v)  # noqa: E731
+        return fmt(values[0])
     if compact and len(values) > 3:
         # 监视表紧凑预览：前 3 个分量 + …（历史数据窗口/CSV 仍为全量）
         return "[" + ", ".join(fmt(v) for v in values[:3]) + ", …]"

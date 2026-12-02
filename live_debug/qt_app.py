@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv as csv_mod
 import queue
 import threading
 import time
@@ -57,10 +56,8 @@ from .core import (
     LIGHT_THEME,
     PALETTE,
     WatchItem,
-    _csv_columns,
-    _csv_num,
     build_initial_config,
-    hist_rate,
+    export_watch_csv,
     resolve_var,
     save_config,
 )
@@ -740,7 +737,8 @@ class LiveDebugMainWindow(QWidget):
         except (TypeError, ValueError):
             secs = 80.0
         secs = min(600.0, max(10.0, secs))
-        return int(min(HIST_LIMIT_MAX, max(HIST_LIMIT_MIN, secs * 250.0)))
+        target_hz = max(250.0, 1000.0 / max(0.05, float(self._poll_val)))
+        return int(min(HIST_LIMIT_MAX, max(HIST_LIMIT_MIN, secs * target_hz)))
 
     def _add_watch(self, var: Var) -> None:
         existing = next((w for w in self.watch if w.var.name == var.name), None)
@@ -867,8 +865,8 @@ class LiveDebugMainWindow(QWidget):
             return None
         for it in self.watch:
             if it.var.name == name:
-                if it.history:
-                    vals = it.history[-1][1]
+                if it.last_vals:
+                    vals = it.last_vals
                     self._pose_var_cache[name] = vals
                     return vals
                 return self._pose_var_cache.get(name)
@@ -1098,37 +1096,18 @@ class LiveDebugMainWindow(QWidget):
 
     def _export_csv(self) -> None:
         items = [w for w in self.watch if not w.var.is_struct]
-        if not items or len(items[0]._times) < 2:
+        if not items or all(w.sample_count < 1 and not w._arch for w in items):
             QMessageBox.information(self, "提示", "暂无可导出样本")
             return
-        base = items[0]
-        f, _actual = hist_rate(base, self.wave_view.canvas.display_hz)
-        ts0 = base._times[0]
-        n = int((base._times[-1] - ts0) * f) + 1
         default_path = str(Path(self._last_dir("csv")) / "Ozone_DataSampling.csv")
         path = ask_save_file(self, "导出 CSV", default_path, "CSV (*.csv);;所有文件 (*)")
         if not path:
             return
         self._remember_dir(path, "csv")
-        prec = int(self.cfg.get("csv_precision", 6))
-        cols: list[str] = []
-        for it in items:
-            cols += _csv_columns(it)
-        idxs = [0] * len(items)
-        with open(path, "w", newline="", encoding="utf-8") as fp:
-            wr = csv_mod.writer(fp)
-            wr.writerow(["Index", "Time"] + cols)
-            for k in range(n):
-                t = ts0 + k / f
-                row = [k, f"{t:.6f}"]
-                for i, it in enumerate(items):
-                    j = idxs[i]
-                    while j + 1 < len(it._times) and it._times[j + 1] <= t:
-                        j += 1
-                    idxs[i] = j
-                    row += [_csv_num(v, prec) for v in it.history[j][1]]
-                wr.writerow(row)
-        self._log(f"导出 CSV: {Path(path).name} ({n} 行)", "ok")
+        mode = str(self.cfg.get("csv_mode", "raw"))
+        prec = int(self.cfg.get("csv_precision", 9))
+        n, mode_txt = export_watch_csv(path, items, mode=mode, precision=prec)
+        self._log(f"导出 CSV: {Path(path).name} ({n} 行 · {mode_txt})", "ok")
 
     def _open_settings(self) -> None:
         first = self._settings_dlg is None

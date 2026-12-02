@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 import os
 import re
-from bisect import bisect_left
-from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -216,13 +216,28 @@ _CFG_KEYS = (
     "hud_x", "hud_y",
     "animations", "wave_line_width", "wave_style", "default_poll_ms",
     "default_speed_khz", "default_wave_hz", "csv_precision",
+    "csv_mode", "jlink_hss",
 )
 
 HIST_LIMIT = 20000
 HIST_LIMIT_MIN = 2000
-HIST_LIMIT_MAX = 150000
+HIST_LIMIT_MAX = 2000000
 ARCH_BUCKET = 4
-ARCH_MAX = 8000
+ARCH_MAX = 16000
+_MIP_BLOCK = 64
+
+_VAL_NP_DTYPE = {
+    "u8": np.uint8,
+    "i8": np.int8,
+    "u16": np.uint16,
+    "i16": np.int16,
+    "u32": np.uint32,
+    "i32": np.int32,
+    "u64": np.uint64,
+    "i64": np.int64,
+    "f32": np.float32,
+    "f64": np.float64,
+}
 
 
 def _config_path() -> Path:
@@ -277,10 +292,12 @@ def build_initial_config(available_families: set[str] | None = None,
         "animations": True,
         "wave_line_width": 1.8,
         "wave_style": "阶跃",
-        "default_poll_ms": 4,
+        "default_poll_ms": 4.0,
         "default_speed_khz": 4000,
         "default_wave_hz": 200,
-        "csv_precision": 6,
+        "csv_precision": 9,
+        "csv_mode": "raw",
+        "jlink_hss": True,
         "pose_follow_idx": -1,
         "pose_follow_rot": False,
         "hud_x": -1,
@@ -292,7 +309,8 @@ def build_initial_config(available_families: set[str] | None = None,
                 "archive", "last_dir", "last_dir_elf", "last_dir_model",
                 "last_dir_csv", "pose_objects", "trail_seconds",
                 "animations", "wave_line_width", "wave_style",
-                "default_poll_ms", "default_speed_khz", "default_wave_hz", "csv_precision")
+                "default_poll_ms", "default_speed_khz", "default_wave_hz", "csv_precision",
+                "csv_mode", "jlink_hss")
         for k in list(saved):
             if k not in keep:
                 del saved[k]
@@ -316,17 +334,26 @@ def build_initial_config(available_families: set[str] | None = None,
                 v = max(10.0, min(600.0, float(v)))
             except (TypeError, ValueError):
                 continue
-        elif k in ("archive", "animations", "pose_follow_rot"):
+        elif k in ("archive", "animations", "pose_follow_rot", "jlink_hss"):
             v = bool(v)
+        elif k == "csv_mode":
+            v = str(v) if v in ("raw", "resample") else "raw"
+        elif k == "default_poll_ms":
+            try:
+                v = max(0.1, min(5000.0, float(v)))
+            except (TypeError, ValueError):
+                continue
         elif k == "wave_line_width":
             try:
                 v = max(1.0, min(4.0, float(v)))
             except (TypeError, ValueError):
                 continue
-        elif k in ("default_poll_ms", "default_speed_khz", "default_wave_hz",
+        elif k in ("default_speed_khz", "default_wave_hz",
                    "csv_precision", "pose_follow_idx", "hud_x", "hud_y"):
             try:
                 v = int(v)
+                if k == "csv_precision":
+                    v = max(1, min(15, v))
             except (TypeError, ValueError):
                 continue
         cfg[k] = v
@@ -504,19 +531,54 @@ def _display_y(vals, count: int) -> float:
 
 
 def _fmt_y(v: float, span: float) -> str:
-    if abs(v) >= 1000 or span >= 100:
+    """Format Y-axis tick label keeping enough decimals for small spans over large offsets."""
+    if abs(v) < 1e-12:
+        return "0"
+    sp = abs(float(span))
+    if abs(v) >= 1e7:
+        return f"{v:.6g}"
+    if sp >= 100.0:
         return f"{v:.0f}"
-    if span >= 10:
+    if sp >= 10.0:
         return f"{v:.1f}"
-    if span >= 1:
+    if sp >= 1.0:
         return f"{v:.2f}"
-    return f"{v:.3g}"
+    if sp >= 0.1:
+        return f"{v:.3f}"
+    if sp >= 0.01:
+        return f"{v:.4f}"
+    dec = min(9, max(4, int(math.ceil(-math.log10(max(sp, 1e-12)))) + 1))
+    if dec >= 9 and abs(v) < 1e-4:
+        return f"{v:.6g}"
+    s = f"{v:.{dec}f}"
+    return s
 
 
-def _csv_num(v: float, precision: int = 9) -> str:
-    """Ozone DataSampling numeric format: integers without decimal point."""
-    p = max(1, min(12, int(precision)))
-    s = f"{v:.{p}f}".rstrip("0").rstrip(".")
+def _fmt_probe_val(v: float, span: float) -> str:
+    """Format crosshair / pinned marker value preserving fine changes on large offsets."""
+    if not math.isfinite(v):
+        return str(v)
+    if abs(v) < 1e-15:
+        return "0"
+    sp = abs(float(span))
+    if sp > 0.0 and abs(v) < 1e9 and sp < abs(v) * 1e-3:
+        dec = min(9, max(4, int(math.ceil(-math.log10(max(sp, 1e-12)))) + 2))
+        s = f"{v:.{dec}f}".rstrip("0").rstrip(".")
+        return "0" if s in ("", "-", "-0") else s
+    return f"{v:.8g}"
+
+
+def _csv_num(v, precision: int = 9) -> str:
+    """Format scalar for CSV without precision loss on 64-bit ints or small floats."""
+    if isinstance(v, (int, np.integer)) and not isinstance(v, bool):
+        return str(int(v))
+    fv = float(v)
+    if not math.isfinite(fv):
+        return str(fv)
+    p = max(1, min(15, int(precision)))
+    if fv != 0.0 and abs(fv) < 10.0 ** (-min(p, 9)):
+        return f"{fv:.{p}g}"
+    s = f"{fv:.{p}f}".rstrip("0").rstrip(".")
     return "0" if s in ("", "-", "-0") else s
 
 
@@ -540,39 +602,255 @@ def _merge_arch(item) -> None:
     item._arch = merged
 
 
+class _FloatArrayView(Sequence):
+    """Lightweight read-only Sequence view over active float slice in WatchItem."""
+
+    def __init__(self, item: "WatchItem", attr: str) -> None:
+        self._item = item
+        self._attr = attr
+
+    def __len__(self) -> int:
+        return self._item._len
+
+    def __bool__(self) -> bool:
+        return self._item._len > 0
+
+    def __getitem__(self, idx):
+        it = self._item
+        arr = getattr(it, self._attr)
+        s = arr[it._start : it._start + it._len]
+        if isinstance(idx, slice):
+            return [float(x) for x in s[idx]]
+        return float(s[idx])
+
+
+class _HistoryView(Sequence):
+    """Lightweight lazy Sequence view yielding (timestamp, values_list) tuples."""
+
+    def __init__(self, item: "WatchItem") -> None:
+        self._item = item
+
+    def __len__(self) -> int:
+        return self._item._len
+
+    def __bool__(self) -> bool:
+        return self._item._len > 0
+
+    def __getitem__(self, idx):
+        it = self._item
+        n = it._len
+        if isinstance(idx, slice):
+            return [(float(it._t_buf[it._start + i]), it.row_values(i))
+                    for i in range(*idx.indices(n))]
+        if idx < 0:
+            idx += n
+        if idx < 0 or idx >= n:
+            raise IndexError("history index out of range")
+        return (float(it._t_buf[it._start + idx]), it.row_values(idx))
+
+
 @dataclass
 class WatchItem:
-    """Watched variable with exact/archived sample ring buffer."""
+    """Watched variable backed by contiguous NumPy storage + L1 min/max pyramid."""
 
     var: Var
     maxlen: int | None = None
-    history: deque = field(init=False, default=None)
     last_raw: bytes = b""
     color: str = "#8AB4F8"
     visible: bool = True
     is_sub: bool = False
     child_iids: set = field(default_factory=set)
-    _disp: deque = field(init=False, default=None)
-    _times: deque = field(init=False, default=None)
     _pend: list | None = None
     _arch: list = field(default_factory=list)
     _ylo: float = 0.0
     _yhi: float = 0.0
     _yinit: bool = False
+    last_vals: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.history = deque(maxlen=self.maxlen)
-        self._disp = deque(maxlen=self.maxlen)
-        self._times = deque(maxlen=self.maxlen)
+        cap = max(64, int(self.maxlen) * 2) if self.maxlen is not None else 1024
+        self._cap = cap
+        self._start = 0
+        self._len = 0
+        self._t_buf = np.empty(cap, dtype=np.float64)
+        self._y_buf = np.empty(cap, dtype=np.float64)
+        self._v_buf: np.ndarray | None = None
+        self._v_ncols = 0
+        self._v_is_int = self.var.dtype in ("u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64")
+        self._v_dtype = _VAL_NP_DTYPE.get(self.var.dtype, np.float64)
+        # Incremental 64-sample L1 pyramid for fast million-point rendering
+        self._mip_cap = 64
+        self._mip_n = 0
+        self._mip_covered = 0
+        self._mip_valid = True
+        self._mip_t0 = np.empty(self._mip_cap, dtype=np.float64)
+        self._mip_t1 = np.empty(self._mip_cap, dtype=np.float64)
+        self._mip_min = np.empty(self._mip_cap, dtype=np.float64)
+        self._mip_max = np.empty(self._mip_cap, dtype=np.float64)
+        self._mip_last = np.empty(self._mip_cap, dtype=np.float64)
+        self._history_proxy = _HistoryView(self)
+        self._times_proxy = _FloatArrayView(self, "_t_buf")
+        self._disp_proxy = _FloatArrayView(self, "_y_buf")
+
+    @property
+    def history(self) -> _HistoryView:
+        return self._history_proxy
+
+    @property
+    def _times(self) -> _FloatArrayView:
+        return self._times_proxy
+
+    @property
+    def _disp(self) -> _FloatArrayView:
+        return self._disp_proxy
+
+    @property
+    def sample_count(self) -> int:
+        return self._len
+
+    def times_view(self) -> np.ndarray:
+        return self._t_buf[self._start : self._start + self._len]
+
+    def disp_view(self) -> np.ndarray:
+        return self._y_buf[self._start : self._start + self._len]
+
+    def values_view(self) -> np.ndarray | None:
+        if self._v_buf is None:
+            return None
+        return self._v_buf[self._start : self._start + self._len]
+
+    def row_values(self, idx: int) -> list:
+        if idx < 0:
+            idx += self._len
+        if idx < 0 or idx >= self._len:
+            raise IndexError("sample index out of range")
+        if self._v_buf is None:
+            return [float(self._y_buf[self._start + idx])] if self.var.count == 1 else []
+        row = self._v_buf[self._start + idx]
+        if self._v_is_int:
+            return [int(x) for x in row]
+        return [float(x) for x in row]
+
+    def _ensure_val_buf(self, ncols: int, first_vals: list) -> None:
+        if ncols <= 0:
+            return
+        if self._v_buf is None:
+            # Fallback to float64 if incoming mock/test values are floats for an int Var
+            if self._v_is_int and any(isinstance(v, float) for v in first_vals):
+                self._v_is_int = False
+                self._v_dtype = np.float64
+            self._v_ncols = ncols
+            self._v_buf = np.empty((self._cap, ncols), dtype=self._v_dtype)
+        elif ncols != self._v_ncols:
+            # Dimension changed dynamically; upgrade to wider float64 buffer
+            new_c = max(self._v_ncols, ncols)
+            nb = np.zeros((self._cap, new_c), dtype=np.float64)
+            nb[: self._start + self._len, : self._v_ncols] = self._v_buf[: self._start + self._len]
+            self._v_buf = nb
+            self._v_ncols = new_c
+            self._v_is_int = False
+            self._v_dtype = np.float64
+
+    def _grow(self) -> None:
+        new_cap = self._cap * 2
+        nt = np.empty(new_cap, dtype=np.float64)
+        ny = np.empty(new_cap, dtype=np.float64)
+        nt[: self._len] = self._t_buf[self._start : self._start + self._len]
+        ny[: self._len] = self._y_buf[self._start : self._start + self._len]
+        if self._v_buf is not None:
+            nv = np.empty((new_cap, self._v_ncols), dtype=self._v_dtype)
+            nv[: self._len] = self._v_buf[self._start : self._start + self._len]
+            self._v_buf = nv
+        self._t_buf = nt
+        self._y_buf = ny
+        self._start = 0
+        self._cap = new_cap
+
+    def _compact_front(self) -> None:
+        if self._start == 0:
+            self._grow()
+            return
+        n = self._len
+        s = self._start
+        self._t_buf[:n] = self._t_buf[s : s + n]
+        self._y_buf[:n] = self._y_buf[s : s + n]
+        if self._v_buf is not None:
+            self._v_buf[:n] = self._v_buf[s : s + n]
+        self._start = 0
+        self._mip_valid = False
+
+    def _append_mip_block(self, t0: float, t1: float, ymn: float, ymx: float, yl: float) -> None:
+        if self._mip_n >= self._mip_cap:
+            nc = self._mip_cap * 2
+            for attr in ("_mip_t0", "_mip_t1", "_mip_min", "_mip_max", "_mip_last"):
+                old = getattr(self, attr)
+                arr = np.empty(nc, dtype=np.float64)
+                arr[: self._mip_n] = old[: self._mip_n]
+                setattr(self, attr, arr)
+            self._mip_cap = nc
+        idx = self._mip_n
+        self._mip_t0[idx] = t0
+        self._mip_t1[idx] = t1
+        self._mip_min[idx] = ymn
+        self._mip_max[idx] = ymx
+        self._mip_last[idx] = yl
+        self._mip_n = idx + 1
+
+    def ensure_mipmap(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
+        """Return (t0, t1, min, max, last, block_count) for 64-sample L1 pyramid."""
+        n_full = self._len // _MIP_BLOCK
+        if not self._mip_valid or self._mip_n > n_full:
+            self._mip_n = 0
+            self._mip_covered = 0
+            self._mip_valid = True
+        if n_full > self._mip_n:
+            need = n_full
+            if need > self._mip_cap:
+                nc = max(64, 1 << (need - 1).bit_length())
+                for attr in ("_mip_t0", "_mip_t1", "_mip_min", "_mip_max", "_mip_last"):
+                    old = getattr(self, attr)
+                    arr = np.empty(nc, dtype=np.float64)
+                    if self._mip_n > 0:
+                        arr[: self._mip_n] = old[: self._mip_n]
+                    setattr(self, attr, arr)
+                self._mip_cap = nc
+            k_start = self._mip_n
+            k_cnt = n_full - k_start
+            s0 = self._start + k_start * _MIP_BLOCK
+            s1 = self._start + n_full * _MIP_BLOCK
+            tb = self._t_buf[s0:s1].reshape(k_cnt, _MIP_BLOCK)
+            yb = self._y_buf[s0:s1].reshape(k_cnt, _MIP_BLOCK)
+            self._mip_t0[k_start:n_full] = tb[:, 0]
+            self._mip_t1[k_start:n_full] = tb[:, -1]
+            self._mip_min[k_start:n_full] = yb.min(axis=1)
+            self._mip_max[k_start:n_full] = yb.max(axis=1)
+            self._mip_last[k_start:n_full] = yb[:, -1]
+            self._mip_n = n_full
+            self._mip_covered = n_full * _MIP_BLOCK
+        k = self._mip_n
+        return (
+            self._mip_t0[:k],
+            self._mip_t1[:k],
+            self._mip_min[:k],
+            self._mip_max[:k],
+            self._mip_last[:k],
+            k,
+        )
 
     def append_sample(self, t: float, vals: list, raw: bytes) -> None:
         """Append one sample and archive overflow buckets if bounded."""
+        t = float(t)
+        if self._len > 0:
+            last_t = float(self._t_buf[self._start + self._len - 1])
+            if t < last_t:
+                t = last_t
         yv = _display_y(vals, self.var.count)
-        hist = self.history
-        if hist.maxlen is not None and len(hist) >= hist.maxlen:
-            old_t = hist.popleft()[0]
-            old_y = self._disp.popleft()
-            self._times.popleft()
+        if self.maxlen is not None and self._len >= self.maxlen:
+            old_t = float(self._t_buf[self._start])
+            old_y = float(self._y_buf[self._start])
+            self._start += 1
+            self._len -= 1
+            self._mip_valid = False
             p = self._pend
             if p is None:
                 self._pend = [old_t, old_y, old_y, old_y, 1]
@@ -589,78 +867,438 @@ class WatchItem:
                     if len(self._arch) > ARCH_MAX:
                         _merge_arch(item=self)
                     self._pend = None
-        hist.append((t, vals))
-        self._disp.append(yv)
-        self._times.append(t)
-        if not self._yinit:
-            self._ylo = self._yhi = yv
-            self._yinit = True
-        else:
-            if yv < self._ylo:
-                self._ylo = yv
-            if yv > self._yhi:
-                self._yhi = yv
+
+        if self._start + self._len >= self._cap:
+            if self.maxlen is None:
+                self._grow()
+            else:
+                self._compact_front()
+
+        w_idx = self._start + self._len
+        self._t_buf[w_idx] = t
+        self._y_buf[w_idx] = yv
+        if vals:
+            self._ensure_val_buf(len(vals), vals)
+            if self._v_buf is not None:
+                try:
+                    self._v_buf[w_idx, : len(vals)] = vals
+                except (OverflowError, TypeError, ValueError):
+                    self._v_is_int = False
+                    self._v_dtype = np.float64
+                    nb = np.empty((self._cap, self._v_ncols), dtype=np.float64)
+                    nb[: w_idx] = self._v_buf[: w_idx]
+                    self._v_buf = nb
+                    self._v_buf[w_idx, : len(vals)] = vals
+            self.last_vals = list(vals)
+        elif self._v_buf is not None:
+            self._v_buf[w_idx, :] = 0
+
+        self._len += 1
+        if self._mip_valid and self._start == 0 and (self._len - self._mip_covered) >= _MIP_BLOCK:
+            b0 = self._mip_covered
+            b1 = b0 + _MIP_BLOCK
+            tb = self._t_buf[b0:b1]
+            yb = self._y_buf[b0:b1]
+            self._append_mip_block(
+                float(tb[0]),
+                float(tb[-1]),
+                float(yb.min()),
+                float(yb.max()),
+                float(yb[-1]),
+            )
+            self._mip_covered = b1
+
+        if math.isfinite(yv):
+            if not self._yinit:
+                self._ylo = self._yhi = yv
+                self._yinit = True
+            else:
+                if yv < self._ylo:
+                    self._ylo = yv
+                if yv > self._yhi:
+                    self._yhi = yv
         self.last_raw = raw
 
     def clear_samples(self) -> None:
-        self.history.clear()
-        self._disp.clear()
-        self._times.clear()
+        self._start = 0
+        self._len = 0
+        self._v_buf = None
+        self._v_ncols = 0
+        self.last_vals = []
         self._pend = None
         self._arch.clear()
+        self._mip_n = 0
+        self._mip_covered = 0
+        self._mip_valid = True
         self._yinit = False
         self._ylo = self._yhi = 0.0
 
 
+def decimate_watch_item(
+    item: WatchItem,
+    lo: float,
+    hi: float,
+    width_px: int,
+    render_style: str = "阶跃",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float]:
+    """O(log N) binary window slice + vectorized NumPy / L1-pyramid min-max decimation.
+
+    Returns ``(t_pts, ymin_pts, ymax_pts, ylast_pts, win_ylo, win_yhi)``.
+    """
+    max_buckets = max(200, int(width_px))
+    ts = item.times_view()
+    ys = item.disp_view()
+    n = len(ts)
+
+    # Include archived prefix buckets only when viewport reaches before exact tail
+    arch_t = arch_min = arch_max = arch_last = None
+    if item._arch and (n == 0 or lo <= float(ts[0])):
+        a = np.asarray(item._arch, dtype=np.float64)
+        a0 = max(0, int(np.searchsorted(a[:, 0], lo, side="left")) - 1)
+        a1 = min(len(a), int(np.searchsorted(a[:, 0], hi, side="right")) + 1)
+        if a1 > a0:
+            sl = a[a0:a1]
+            arch_t = sl[:, 0]
+            arch_min = sl[:, 1]
+            arch_max = sl[:, 2]
+            arch_last = sl[:, 3]
+
+    win_ylo = None
+    win_yhi = None
+
+    if n > 0:
+        s0 = max(0, int(np.searchsorted(ts, lo, side="left")) - 1)
+        s1 = min(n, int(np.searchsorted(ts, hi, side="right")) + 1)
+        if s1 <= s0:
+            s0 = max(0, min(n - 1, s0))
+            s1 = s0 + 1
+        m = s1 - s0
+        if m > max_buckets * 128 and n >= _MIP_BLOCK * 2:
+            # Million-point path: query 64-sample L1 pyramid for middle aligned region
+            mt0, mt1, mmin, mmax, mlast, k = item.ensure_mipmap()
+            b0 = (s0 + _MIP_BLOCK - 1) // _MIP_BLOCK
+            b1 = min(k, s1 // _MIP_BLOCK)
+            if b1 > b0 + 4:
+                head_end = b0 * _MIP_BLOCK
+                tail_start = b1 * _MIP_BLOCK
+                t_parts = [ts[s0:head_end], mt1[b0:b1], ts[tail_start:s1]]
+                mn_parts = [ys[s0:head_end], mmin[b0:b1], ys[tail_start:s1]]
+                mx_parts = [ys[s0:head_end], mmax[b0:b1], ys[tail_start:s1]]
+                ls_parts = [ys[s0:head_end], mlast[b0:b1], ys[tail_start:s1]]
+                t_sub = np.concatenate(t_parts)
+                mn_sub = np.concatenate(mn_parts)
+                mx_sub = np.concatenate(mx_parts)
+                ls_sub = np.concatenate(ls_parts)
+            else:
+                t_sub = ts[s0:s1]
+                mn_sub = mx_sub = ls_sub = ys[s0:s1]
+        else:
+            t_sub = ts[s0:s1]
+            mn_sub = mx_sub = ls_sub = ys[s0:s1]
+
+        win_ylo = float(np.min(mn_sub))
+        win_yhi = float(np.max(mx_sub))
+    else:
+        t_sub = np.empty(0, dtype=np.float64)
+        mn_sub = mx_sub = ls_sub = t_sub
+
+    if arch_t is not None and len(arch_t) > 0:
+        a_lo, a_hi = float(np.min(arch_min)), float(np.max(arch_max))
+        win_ylo = a_lo if win_ylo is None else min(win_ylo, a_lo)
+        win_yhi = a_hi if win_yhi is None else max(win_yhi, a_hi)
+        t_sub = np.concatenate((arch_t, t_sub)) if len(t_sub) else arch_t
+        mn_sub = np.concatenate((arch_min, mn_sub)) if len(mn_sub) else arch_min
+        mx_sub = np.concatenate((arch_max, mx_sub)) if len(mx_sub) else arch_max
+        ls_sub = np.concatenate((arch_last, ls_sub)) if len(ls_sub) else arch_last
+
+    if len(t_sub) == 0:
+        empty = np.empty(0, dtype=np.float64)
+        return empty, empty, empty, empty, 0.0, 0.0
+
+    if win_ylo is None or not math.isfinite(win_ylo):
+        win_ylo = 0.0
+    if win_yhi is None or not math.isfinite(win_yhi):
+        win_yhi = 0.0
+
+    if len(t_sub) <= max_buckets * 2:
+        return t_sub, mn_sub, mx_sub, ls_sub, win_ylo, win_yhi
+
+    span = max(1e-12, hi - lo)
+    px = np.clip(np.floor((t_sub - lo) / span * max_buckets).astype(np.int64), 0, max_buckets - 1)
+    breaks = np.flatnonzero(px[1:] != px[:-1]) + 1
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [len(px)]))
+
+    out_min = np.minimum.reduceat(mn_sub, starts)
+    out_max = np.maximum.reduceat(mx_sub, starts)
+    out_last = ls_sub[ends - 1]
+    out_t = t_sub[ends - 1]
+
+    if render_style == "折线":
+        # Expand min/max envelope points per bucket in chronological order so dense peaks stay visible
+        has_span = (ends - starts) > 1
+        n_b = len(starts)
+        t_list = np.empty(n_b * 2, dtype=np.float64)
+        y_list = np.empty(n_b * 2, dtype=np.float64)
+        idx_min = np.empty(n_b, dtype=np.int64)
+        idx_max = np.empty(n_b, dtype=np.int64)
+        # Fast vectorized min/max intra-bucket index approximation via min/max values for multi-sample buckets
+        out_i = 0
+        for b in range(n_b):
+            a, e = int(starts[b]), int(ends[b])
+            if not has_span[b]:
+                t_list[out_i] = float(t_sub[a])
+                y_list[out_i] = float(ls_sub[a])
+                out_i += 1
+            else:
+                k_mn = a + int(np.argmin(mn_sub[a:e]))
+                k_mx = a + int(np.argmax(mx_sub[a:e]))
+                if k_mn == k_mx:
+                    t_list[out_i] = float(t_sub[e - 1])
+                    y_list[out_i] = float(ls_sub[e - 1])
+                    out_i += 1
+                elif k_mn < k_mx:
+                    t_list[out_i] = float(t_sub[k_mn])
+                    y_list[out_i] = float(mn_sub[k_mn])
+                    t_list[out_i + 1] = float(t_sub[k_mx])
+                    y_list[out_i + 1] = float(mx_sub[k_mx])
+                    out_i += 2
+                else:
+                    t_list[out_i] = float(t_sub[k_mx])
+                    y_list[out_i] = float(mx_sub[k_mx])
+                    t_list[out_i + 1] = float(t_sub[k_mn])
+                    y_list[out_i + 1] = float(mn_sub[k_mn])
+                    out_i += 2
+        del idx_min, idx_max
+        t_res = t_list[:out_i]
+        y_res = y_list[:out_i]
+        return t_res, y_res, y_res, y_res, win_ylo, win_yhi
+
+    return out_t, out_min, out_max, out_last, win_ylo, win_yhi
+
+
 def sample_near(item: WatchItem, t: float) -> float | None:
     """Return display value nearest to timestamp t."""
-    hs, disp, ts = item.history, item._disp, item._times
-    if hs:
-        i = bisect_left(ts, t)
-        if i >= len(ts):
-            return disp[-1]
+    ts = item.times_view()
+    disp = item.disp_view()
+    n = len(ts)
+    if n > 0:
+        i = int(np.searchsorted(ts, t, side="left"))
+        if i >= n:
+            return float(disp[-1])
         if i == 0:
-            return disp[0]
-        if (t - ts[i - 1]) <= (ts[i] - t):
-            return disp[i - 1]
-        return disp[i]
+            return float(disp[0])
+        if (t - float(ts[i - 1])) <= (float(ts[i]) - t):
+            return float(disp[i - 1])
+        return float(disp[i])
     if item._arch:
         for b in item._arch:
             if b[0] >= t:
-                return b[3]
-        return item._arch[-1][3]
+                return float(b[3])
+        return float(item._arch[-1][3])
     return None
 
 
 def sample_at(item: WatchItem, t: float, render_style: str = "阶跃") -> float | None:
     """Return display value at timestamp t for cursor intersection."""
-    hs, disp, ts = item.history, item._disp, item._times
-    if hs:
-        i = bisect_left(ts, t)
+    ts = item.times_view()
+    disp = item.disp_view()
+    n = len(ts)
+    if n > 0:
+        i = int(np.searchsorted(ts, t, side="left"))
         if render_style == "阶跃":
             if i == 0:
-                return disp[0]
-            return disp[i - 1]
+                return float(disp[0])
+            return float(disp[i - 1])
         if render_style == "折线":
             if i == 0:
-                return disp[0]
-            if i >= len(ts):
-                return disp[-1]
-            dt = ts[i] - ts[i - 1]
+                return float(disp[0])
+            if i >= n:
+                return float(disp[-1])
+            dt = float(ts[i] - ts[i - 1])
             if dt <= 1e-12:
-                return disp[i]
-            alpha = (t - ts[i - 1]) / dt
-            return disp[i - 1] + (disp[i] - disp[i - 1]) * alpha
+                return float(disp[i])
+            alpha = (t - float(ts[i - 1])) / dt
+            return float(disp[i - 1] + (disp[i] - disp[i - 1]) * alpha)
         return sample_near(item, t)
     return sample_near(item, t)
 
 
-def hist_rate(item: WatchItem, display_hz: float) -> tuple[float, float]:
-    """Compute effective export/history rate and actual capture rate."""
-    disp = min(1000.0, max(1.0, float(display_hz)))
-    ts = item._times
-    if len(ts) >= 2 and ts[-1] > ts[0]:
-        actual = (len(ts) - 1) / (ts[-1] - ts[0])
+def hist_rate(item: WatchItem, display_hz: float | None = None) -> tuple[float, float]:
+    """Compute actual capture rate (and fallback/display rate when requested)."""
+    ts = item.times_view()
+    if len(ts) >= 2 and float(ts[-1]) > float(ts[0]):
+        actual = (len(ts) - 1) / float(ts[-1] - ts[0])
     else:
         actual = 0.0
-    return (min(disp, actual) if actual > 0 else disp), actual
+    if display_hz is None:
+        return (actual if actual > 0 else 200.0), actual
+    disp = min(10000.0, max(1.0, float(display_hz)))
+    return (actual if actual > 0 else disp), actual
+
+
+def export_watch_csv(
+    path: str | Path,
+    items: list[WatchItem],
+    mode: str = "raw",
+    precision: int = 9,
+    resample_hz: float | None = None,
+) -> tuple[int, str]:
+    """Export watched variables to CSV losslessly ('raw') or uniformly ('resample')."""
+    items = [w for w in items if not w.var.is_struct]
+    if not items:
+        return 0, "无导出项"
+
+    cols: list[str] = []
+    for it in items:
+        cols += _csv_columns(it)
+
+    if mode == "resample":
+        base = max(items, key=lambda w: w.sample_count)
+        ts_base = base.times_view()
+        if len(ts_base) < 2:
+            mode = "raw"
+        else:
+            eff_hz, actual_hz = hist_rate(base, resample_hz)
+            f = resample_hz if resample_hz is not None and resample_hz > 0 else max(1.0, actual_hz or eff_hz)
+            ts0 = float(ts_base[0])
+            ts1 = float(ts_base[-1])
+            n = int((ts1 - ts0) * f) + 1
+            grid_t = ts0 + np.arange(n, dtype=np.float64) / f
+            idx_arrays = []
+            vs_arrays = []
+            for it in items:
+                ts_i = it.times_view()
+                if len(ts_i) == 0:
+                    idx_arrays.append(None)
+                    vs_arrays.append(None)
+                else:
+                    idxs = np.clip(np.searchsorted(ts_i, grid_t, side="right") - 1, 0, len(ts_i) - 1)
+                    idx_arrays.append(idxs)
+                    vs_arrays.append(it.values_view())
+            prec = max(1, min(15, int(precision)))
+            t_fmt = "{:.6f}" if f <= 2000.0 else "{:.7f}"
+            with open(path, "w", newline="", encoding="utf-8") as fp:
+                wr = csv.writer(fp)
+                wr.writerow(["Index", "Time"] + cols)
+                for k in range(n):
+                    row = [k, t_fmt.format(float(grid_t[k]))]
+                    for m_i, it in enumerate(items):
+                        idxs = idx_arrays[m_i]
+                        vs = vs_arrays[m_i]
+                        if idxs is None:
+                            row += [""] * it.var.count
+                        elif vs is None:
+                            vals = it.row_values(int(idxs[k]))
+                            row += [_csv_num(v, prec) for v in vals]
+                        else:
+                            r = vs[int(idxs[k])]
+                            if it._v_is_int:
+                                row += [str(int(v)) for v in r]
+                            else:
+                                row += [_csv_num(float(v), prec) for v in r]
+                    wr.writerow(row)
+            return n, f"等间隔 {f:.1f} Hz"
+
+    # Lossless 'raw' export: exact recorded timestamps & full values (plus archived prefix if present)
+    prec = max(1, min(15, int(precision)))
+    rows_written = 0
+
+    with open(path, "w", newline="", encoding="utf-8") as fp:
+        wr = csv.writer(fp)
+        wr.writerow(["Index", "Time"] + cols)
+
+        # Archived prefix rows (only when user enabled archive compression & buffer overflowed)
+        arch_sources = [it._arch for it in items]
+        if any(arch_sources):
+            arch_cursors = [0] * len(items)
+            arch_lens = [len(a) for a in arch_sources]
+            last_arch: list[list[str]] = [[""] * it.var.count for it in items]
+            while True:
+                t_min = None
+                for i, cur in enumerate(arch_cursors):
+                    if cur < arch_lens[i]:
+                        t_val = float(arch_sources[i][cur][0])
+                        if t_min is None or t_val < t_min:
+                            t_min = t_val
+                if t_min is None:
+                    break
+                for i, cur in enumerate(arch_cursors):
+                    while arch_cursors[i] < arch_lens[i] and float(arch_sources[i][arch_cursors[i]][0]) <= t_min + 1e-9:
+                        yl = float(arch_sources[i][arch_cursors[i]][3])
+                        if items[i].var.count == 1:
+                            last_arch[i] = [_csv_num(yl, prec)]
+                        else:
+                            last_arch[i] = [_csv_num(yl, prec)] + [""] * (items[i].var.count - 1)
+                        arch_cursors[i] += 1
+                row = [rows_written, f"{t_min:.6f}"]
+                for cell in last_arch:
+                    row += cell
+                wr.writerow(row)
+                rows_written += 1
+
+        # Exact unarchived samples
+        ts_list = [it.times_view() for it in items]
+        vs_list = [it.values_view() for it in items]
+        ns = [len(ts) for ts in ts_list]
+        if not any(ns):
+            return rows_written, "原始无损"
+
+        # Detect sub-millisecond capture so timestamp formatting keeps full resolution
+        max_dt_prec = "{:.6f}"
+        for ts in ts_list:
+            if len(ts) >= 2:
+                span = float(ts[-1] - ts[0])
+                if span > 0 and (len(ts) - 1) / span > 1500.0:
+                    max_dt_prec = "{:.7f}"
+                    break
+
+        if len(items) == 1:
+            ts0 = ts_list[0]
+            vs0 = vs_list[0]
+            it0 = items[0]
+            n0 = ns[0]
+            is_int0 = it0._v_is_int
+            for k in range(n0):
+                t_val = float(ts0[k])
+                if vs0 is not None:
+                    r = vs0[k]
+                    val_cells = [str(int(v)) for v in r] if is_int0 else [_csv_num(float(v), prec) for v in r]
+                else:
+                    val_cells = [_csv_num(v, prec) for v in it0.row_values(k)]
+                wr.writerow([rows_written, max_dt_prec.format(t_val)] + val_cells)
+                rows_written += 1
+        else:
+            cursors = [0] * len(items)
+            last_cells: list[list[str]] = [[""] * it.var.count for it in items]
+            while True:
+                t_min = None
+                for i in range(len(items)):
+                    c = cursors[i]
+                    if c < ns[i]:
+                        tv = float(ts_list[i][c])
+                        if t_min is None or tv < t_min:
+                            t_min = tv
+                if t_min is None:
+                    break
+                for i, it in enumerate(items):
+                    c = cursors[i]
+                    ts_i = ts_list[i]
+                    while c < ns[i] and float(ts_i[c]) <= t_min + 1e-9:
+                        vs_i = vs_list[i]
+                        if vs_i is not None:
+                            r = vs_i[c]
+                            last_cells[i] = (
+                                [str(int(v)) for v in r] if it._v_is_int else [_csv_num(float(v), prec) for v in r]
+                            )
+                        else:
+                            last_cells[i] = [_csv_num(v, prec) for v in it.row_values(c)]
+                        c += 1
+                    cursors[i] = c
+                row = [rows_written, max_dt_prec.format(t_min)]
+                for cells in last_cells:
+                    row += cells
+                wr.writerow(row)
+                rows_written += 1
+
+    return rows_written, "原始无损"

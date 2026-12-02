@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+import numpy as np
+
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -312,10 +314,10 @@ class HistoryDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("历史数据")
-        self.resize(720, 500)
+        self.resize(740, 510)
         self._get_watch = get_watch
         self._get_disp_hz = get_disp_hz
-        self._state: tuple[str, float, int] | None = None
+        self._state: tuple[str, str, float, int] | None = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
@@ -324,9 +326,15 @@ class HistoryDialog(QDialog):
         top = QHBoxLayout()
         top.addWidget(QLabel("变量"))
         self.var_cb = QComboBox()
-        self.var_cb.setMinimumWidth(180)
+        self.var_cb.setMinimumWidth(160)
         self.var_cb.currentTextChanged.connect(lambda _: self.refresh_table())
         top.addWidget(self.var_cb)
+
+        self.mode_cb = QComboBox()
+        self.mode_cb.addItems(["原始样本", "等间隔重采样"])
+        self.mode_cb.currentTextChanged.connect(lambda _: self.refresh_table())
+        top.addWidget(self.mode_cb)
+
         ref_b = QPushButton("刷新")
         ref_b.setAutoDefault(False)
         ref_b.clicked.connect(self.refresh_table)
@@ -343,7 +351,7 @@ class HistoryDialog(QDialog):
 
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["时间 (s)", "数值"])
-        self.table.setColumnWidth(0, 140)
+        self.table.setColumnWidth(0, 145)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
@@ -368,37 +376,67 @@ class HistoryDialog(QDialog):
     def refresh_table(self) -> None:
         name = self.var_cb.currentText()
         item = next((w for w in self._get_watch() if w.var.name == name), None)
-        if item is None or not item._times:
+        ts = item.times_view() if item is not None else None
+        if item is None or ts is None or len(ts) == 0:
             self.table.setRowCount(0)
             self._state = None
             self.info_lbl.setText("")
             return
-        f, _actual = hist_rate(item, self._get_disp_hz())
-        ts, hs = item._times, item.history
-        t0 = ts[0]
-        n = int((ts[-1] - t0) * f) + 1
-        k0 = max(0, n - 8000)
+        mode = self.mode_cb.currentText()
+        n_total = len(ts)
+        t0, t1 = float(ts[0]), float(ts[-1])
+        span = max(0.0, t1 - t0)
+        eff_hz, actual_hz = hist_rate(item, self._get_disp_hz())
+        rate = actual_hz if actual_hz > 0 else eff_hz
+        t_fmt = "{:.7f}" if rate > 1500.0 else "{:.6f}"
+
+        if mode == "原始样本":
+            k0 = max(0, n_total - 8000)
+            st = self._state
+            if st is None or st[0] != name or st[1] != mode:
+                self.table.setRowCount(0)
+                self._state = (name, mode, 0.0, k0)
+            _, _, _, kprev = self._state
+            if kprev < k0:
+                self.table.setRowCount(0)
+                kprev = k0
+            if n_total > kprev:
+                old_rows = self.table.rowCount()
+                self.table.setRowCount(old_rows + (n_total - kprev))
+                for idx_s, r in zip(range(kprev, n_total), range(old_rows, old_rows + (n_total - kprev))):
+                    self.table.setItem(r, 0, QTableWidgetItem(t_fmt.format(float(ts[idx_s]))))
+                    self.table.setItem(r, 1, QTableWidgetItem(format_values(item.row_values(idx_s), float_sig=10)))
+            self._state = (name, mode, rate, n_total)
+            shown = n_total - k0
+            self.info_lbl.setText(f"{rate:.1f} Hz · {shown}/{n_total} 点 · {span:.1f}s")
+            return
+
+        # Uniform resampling at actual capture frequency
+        f = max(1.0, rate)
+        n_res = int(span * f) + 1
+        k0 = max(0, n_res - 8000)
         st = self._state
-        if st is None or st[0] != name or abs(st[1] - f) > 1e-9:
+        if st is None or st[0] != name or st[1] != mode or abs(st[2] - f) > 1e-6:
             self.table.setRowCount(0)
-            self._state = (name, f, k0)
-        _, _, kprev = self._state
-        if n > kprev:
+            self._state = (name, mode, f, k0)
+        _, _, _, kprev = self._state
+        if kprev < k0:
+            self.table.setRowCount(0)
+            kprev = k0
+        if n_res > kprev:
             old_rows = self.table.rowCount()
-            self.table.setRowCount(old_rows + (n - kprev))
-            j = 0
-            r = old_rows
-            for k in range(kprev, n):
-                t = t0 + k / f
-                while j + 1 < len(ts) and ts[j + 1] <= t:
-                    j += 1
-                vals = hs[j][1]
-                self.table.setItem(r, 0, QTableWidgetItem(f"{t:.6f}"))
-                self.table.setItem(r, 1, QTableWidgetItem(format_values(vals)))
-                r += 1
-        self._state = (name, f, n)
-        span = ts[-1] - t0
-        self.info_lbl.setText(f"{f:.0f} Hz · {n - k0} 点 · {span:.1f}s")
+            add_n = n_res - kprev
+            self.table.setRowCount(old_rows + add_n)
+            grid_t = t0 + np.arange(kprev, n_res, dtype=np.float64) / f
+            src_idxs = np.clip(np.searchsorted(ts, grid_t, side="right") - 1, 0, n_total - 1)
+            for off in range(add_n):
+                r = old_rows + off
+                self.table.setItem(r, 0, QTableWidgetItem(t_fmt.format(float(grid_t[off]))))
+                self.table.setItem(
+                    r, 1, QTableWidgetItem(format_values(item.row_values(int(src_idxs[off])), float_sig=10))
+                )
+        self._state = (name, mode, f, n_res)
+        self.info_lbl.setText(f"{f:.1f} Hz · {n_res - k0} 点 · {span:.1f}s")
 
 
 class ThemeSwatchCard(QPushButton):
@@ -641,11 +679,19 @@ class SettingsDialog(QDialog):
         self.archive_chk.setChecked(bool(cfg.get("archive", False)))
         f2.addRow("", self.archive_chk)
 
+        self.csv_mode_cb = QComboBox()
+        self.csv_mode_cb.addItem("原始无损 (真实时间戳)", "raw")
+        self.csv_mode_cb.addItem("等间隔重采样 (Ozone)", "resample")
+        idx_cm = self.csv_mode_cb.findData(str(cfg.get("csv_mode", "raw")))
+        self.csv_mode_cb.setCurrentIndex(max(0, idx_cm))
+        self.csv_mode_cb.setMinimumWidth(180)
+        f2.addRow("CSV 导出模式", self.csv_mode_cb)
+
         self.csv_prec_spin = QSpinBox()
-        self.csv_prec_spin.setRange(1, 12)
+        self.csv_prec_spin.setRange(1, 15)
         self.csv_prec_spin.setSuffix(" 位")
         self.csv_prec_spin.setMinimumWidth(140)
-        self.csv_prec_spin.setValue(int(cfg.get("csv_precision", 6)))
+        self.csv_prec_spin.setValue(int(cfg.get("csv_precision", 9)))
         f2.addRow("CSV 小数精度", self.csv_prec_spin)
 
         self.tabs.addTab(tab_ui, "主题与外观")
@@ -755,6 +801,7 @@ class SettingsDialog(QDialog):
         self.cfg["default_wave_hz"] = self.whz_spin.value()
         self.cfg["hist_seconds"] = float(self.hist_spin.value())
         self.cfg["archive"] = self.archive_chk.isChecked()
+        self.cfg["csv_mode"] = str(self.csv_mode_cb.currentData() or "raw")
         self.cfg["csv_precision"] = self.csv_prec_spin.value()
         self._on_apply()
         self.sync_theme()
@@ -774,5 +821,6 @@ class SettingsDialog(QDialog):
         self.whz_spin.setValue(200)
         self.hist_spin.setValue(80)
         self.archive_chk.setChecked(False)
-        self.csv_prec_spin.setValue(6)
+        self.csv_mode_cb.setCurrentIndex(0)
+        self.csv_prec_spin.setValue(9)
         self._apply()
