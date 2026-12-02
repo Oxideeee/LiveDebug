@@ -214,8 +214,8 @@ _CFG_KEYS = (
     "muted", "border", "ok", "warn", "danger",
     "axis", "trail_color", "trail_seconds", "pose_objects", "pose_follow_idx", "pose_follow_rot",
     "hud_x", "hud_y",
-    "animations", "wave_line_width", "wave_style", "default_poll_ms",
-    "default_speed_khz", "default_wave_hz", "csv_precision",
+    "animations", "wave_line_width", "wave_style", "wave_subplots", "wave_normalize",
+    "default_poll_ms", "default_speed_khz", "default_wave_hz", "csv_precision",
     "csv_mode", "jlink_hss",
 )
 
@@ -292,6 +292,8 @@ def build_initial_config(available_families: set[str] | None = None,
         "animations": True,
         "wave_line_width": 1.8,
         "wave_style": "阶跃",
+        "wave_subplots": 1,
+        "wave_normalize": False,
         "default_poll_ms": 4.0,
         "default_speed_khz": 4000,
         "default_wave_hz": 200,
@@ -334,8 +336,13 @@ def build_initial_config(available_families: set[str] | None = None,
                 v = max(10.0, min(600.0, float(v)))
             except (TypeError, ValueError):
                 continue
-        elif k in ("archive", "animations", "pose_follow_rot", "jlink_hss"):
+        elif k in ("archive", "animations", "pose_follow_rot", "jlink_hss", "wave_normalize"):
             v = bool(v)
+        elif k == "wave_subplots":
+            try:
+                v = max(1, min(4, int(v)))
+            except (TypeError, ValueError):
+                continue
         elif k == "csv_mode":
             v = str(v) if v in ("raw", "resample") else "raw"
         elif k == "default_poll_ms":
@@ -659,6 +666,8 @@ class WatchItem:
     color: str = "#8AB4F8"
     visible: bool = True
     is_sub: bool = False
+    subplot_idx: int = 0
+    normalized: bool = False
     child_iids: set = field(default_factory=set)
     _pend: list | None = None
     _arch: list = field(default_factory=list)

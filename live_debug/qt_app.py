@@ -291,6 +291,7 @@ class LiveDebugMainWindow(QWidget):
             get_cfg=lambda: self.cfg,
             on_fps=self._on_wave_fps,
             on_clear=self._clear_plots,
+            on_watch_meta=lambda: self.hud.sync_watch_list(self.watch),
         )
         self.pose_view = PoseView(
             get_cfg=lambda: self.cfg,
@@ -318,6 +319,8 @@ class LiveDebugMainWindow(QWidget):
             on_children_changed=self._on_hud_children,
             on_toggle_sub_obs=self._toggle_sub_watch,
             on_reorder=self._reorder_watch,
+            on_set_subplot=self._set_watch_subplot,
+            on_toggle_norm=self._toggle_watch_norm,
         )
         self.stage.hud = self.hud
         self.hud.open_palette_requested.connect(self._open_symbol_palette)
@@ -837,6 +840,25 @@ class LiveDebugMainWindow(QWidget):
             it.visible = not it.visible
             self.hud.sync_watch_list(self.watch)
             self.wave_view.canvas.update()
+
+    def _set_watch_subplot(self, name: str, subplot_idx: int) -> None:
+        it = next((w for w in self.watch if w.var.name == name), None)
+        if it is None:
+            return
+        sp = max(0, min(3, int(subplot_idx)))
+        it.subplot_idx = sp
+        if self.wave_view.canvas.subplot_count < sp + 1:
+            self.wave_view.set_subplot_count(sp + 1)
+        self.hud.sync_watch_list(self.watch)
+        self.wave_view.canvas.update()
+
+    def _toggle_watch_norm(self, name: str) -> None:
+        it = next((w for w in self.watch if w.var.name == name), None)
+        if it is None:
+            return
+        it.normalized = not it.normalized
+        self.hud.sync_watch_list(self.watch)
+        self.wave_view.canvas.update()
 
     def _on_hud_children(self, child_map: dict[str, Var]) -> None:
         with self._state_lock:

@@ -93,6 +93,8 @@ class WatchRowWidget(QFrame):
         on_toggle_expand: Callable[[Var, "WatchRowWidget"], None],
         on_bind_pose: Callable[[str, Var], None],
         on_row_drag: Callable[[str, str, QPoint, QPoint], None] | None = None,
+        on_set_subplot: Callable[[str, int], None] | None = None,
+        on_toggle_norm: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__()
         self.var = var
@@ -108,9 +110,13 @@ class WatchRowWidget(QFrame):
         self._on_toggle_expand = on_toggle_expand
         self._on_bind_pose = on_bind_pose
         self._on_row_drag = on_row_drag
+        self._on_set_subplot = on_set_subplot
+        self._on_toggle_norm = on_toggle_norm
         self._expanded = False
         self._visible = True
         self._sub_observed = False
+        self._subplot_idx = 0
+        self._normalized = False
         self._editing = False
         self._last_raw_val = ""
         self._last_elided_val = "—"
@@ -150,6 +156,15 @@ class WatchRowWidget(QFrame):
             "font-weight: 600; font-size: 9.5pt;" if depth == 0 else "font-size: 9pt;"
         )
         lay.addWidget(self.name_lbl, 1)
+
+        self.tag_lbl = QLabel()
+        self.tag_lbl.setVisible(False)
+        self.tag_lbl.setStyleSheet(
+            f"font-size: 7.5pt; padding: 1px 4px; border-radius: 5px; "
+            f"color: {self._get_cfg().get('accent', '#8AB4F8')}; "
+            f"background-color: {hex_to_rgba(self._get_cfg().get('accent', '#8AB4F8'), 38)};"
+        )
+        lay.addWidget(self.tag_lbl)
 
         self.val_lbl = QLabel("—")
         self.val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -211,6 +226,12 @@ class WatchRowWidget(QFrame):
             f"WatchRowWidget {{ background-color: {eb}; border: 1px solid {bd}; border-radius: 11px; }}"
             f"WatchRowWidget:hover {{ background-color: {hv}; }}"
         )
+        if hasattr(self, "tag_lbl"):
+            ac = cfg.get("accent", "#8AB4F8")
+            self.tag_lbl.setStyleSheet(
+                f"font-size: 7.5pt; padding: 1px 4px; border-radius: 5px; "
+                f"color: {ac}; background-color: {hex_to_rgba(ac, 38)};"
+            )
 
     def _refresh_bar(self) -> None:
         cfg = self._get_cfg()
@@ -236,6 +257,24 @@ class WatchRowWidget(QFrame):
         if self.vis_btn is not None:
             self.vis_btn.setText("◉" if vis else "○")
         self._refresh_bar()
+
+    def set_wave_meta(self, subplot_idx: int, normalized: bool) -> None:
+        sp = max(0, min(3, int(subplot_idx)))
+        nm = bool(normalized)
+        if sp == self._subplot_idx and nm == self._normalized:
+            return
+        self._subplot_idx = sp
+        self._normalized = nm
+        parts = []
+        if sp > 0:
+            parts.append(f"图{sp + 1}")
+        if nm:
+            parts.append("归")
+        if parts:
+            self.tag_lbl.setText("·".join(parts))
+            self.tag_lbl.setVisible(True)
+        else:
+            self.tag_lbl.setVisible(False)
 
     def set_sub_observed(self, obs: bool, color: str | None = None) -> None:
         self._sub_observed = obs
@@ -372,6 +411,21 @@ class WatchRowWidget(QFrame):
                            lambda: self._on_toggle_sub_obs(self.var))
             if self._sub_observed:
                 menu.addAction("通道颜色", lambda: self._on_color(self.var.name))
+        if not self.var.is_struct and (self._is_root or self._sub_observed):
+            if self._on_toggle_norm is not None:
+                norm_act = menu.addAction("单通道归一化 (0–1)",
+                                          lambda: self._on_toggle_norm(self.var.name))
+                norm_act.setCheckable(True)
+                norm_act.setChecked(self._normalized)
+            if self._on_set_subplot is not None:
+                sp_menu = add_themed_submenu(menu, "所属子图", cfg)
+                for s_idx in range(4):
+                    act = sp_menu.addAction(
+                        f"子图 {s_idx + 1}",
+                        lambda idx=s_idx: self._on_set_subplot(self.var.name, idx),
+                    )
+                    act.setCheckable(True)
+                    act.setChecked(self._subplot_idx == s_idx)
         populate_pose_submenu(menu, lambda kind: self._on_bind_pose(kind, self.var), cfg=cfg)
         if self._is_root:
             menu.addSeparator()
@@ -402,6 +456,8 @@ class HudWatchOverlay(QFrame):
         on_bind_pose: Callable[[str, Var], None],
         on_children_changed: Callable[[dict[str, Var]], None],
         on_reorder: Callable[[list[str]], None] | None = None,
+        on_set_subplot: Callable[[str, int], None] | None = None,
+        on_toggle_norm: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("hudCard")
@@ -414,6 +470,8 @@ class HudWatchOverlay(QFrame):
         self._on_bind_pose = on_bind_pose
         self._on_children_changed = on_children_changed
         self._on_reorder = on_reorder
+        self._on_set_subplot = on_set_subplot
+        self._on_toggle_norm = on_toggle_norm
 
         self._collapsed = False
         self._root_rows: dict[str, WatchRowWidget] = {}
@@ -717,8 +775,11 @@ class HudWatchOverlay(QFrame):
                     on_toggle_expand=self._toggle_expand,
                     on_bind_pose=self._on_bind_pose,
                     on_row_drag=self._handle_row_drag,
+                    on_set_subplot=self._on_set_subplot,
+                    on_toggle_norm=self._on_toggle_norm,
                 )
                 row.set_wave_visible(it.visible)
+                row.set_wave_meta(it.subplot_idx, it.normalized)
                 self._root_rows[it.var.name] = row
                 self.list_lay.insertWidget(self.list_lay.count() - 1, row)
             else:
@@ -726,14 +787,17 @@ class HudWatchOverlay(QFrame):
                 row.var = it.var
                 row.set_color(it.color)
                 row.set_wave_visible(it.visible)
+                row.set_wave_meta(it.subplot_idx, it.normalized)
 
         # Update sub-unit observation badges
         for cname, crow in self._all_child_by_name.items():
             sub_it = subs.get(cname)
             if sub_it is not None:
                 crow.set_sub_observed(True, sub_it.color)
+                crow.set_wave_meta(sub_it.subplot_idx, sub_it.normalized)
             else:
                 crow.set_sub_observed(False)
+                crow.set_wave_meta(0, False)
 
         self.empty_lbl.setVisible(len(roots) == 0)
         self._on_children_changed(dict(self._child_vars))
@@ -856,9 +920,12 @@ class HudWatchOverlay(QFrame):
                     on_toggle_sub_obs=self._on_toggle_sub_obs,
                     on_toggle_expand=self._toggle_expand,
                     on_bind_pose=self._on_bind_pose,
+                    on_set_subplot=self._on_set_subplot,
+                    on_toggle_norm=self._on_toggle_norm,
                 )
                 if sub_it is not None:
                     crow.set_sub_observed(True, sub_it.color)
+                    crow.set_wave_meta(sub_it.subplot_idx, sub_it.normalized)
                 self.list_lay.insertWidget(idx, crow)
                 idx += 1
                 created.append(crow)

@@ -395,6 +395,27 @@ class TestQtAppIntegration(unittest.TestCase):
         self.assertEqual(win.elf_path, "/tmp/demo_fw.elf")
         self.assertIn("demo_fw.elf", win.target_btn.text())
 
+        # #6 Multi-subplot routing & single-channel normalization integration in MainWindow + HUD
+        win._set_watch_subplot("counter", 2)
+        c_item = next(w for w in win.watch if w.var.name == "counter")
+        self.assertEqual(c_item.subplot_idx, 2)
+        self.assertEqual(win.wave_view.canvas.subplot_count, 3)
+        self.assertEqual(win.wave_view.subplot_combo.currentIndex(), 2)
+        c_row = win.hud._root_rows["counter"]
+        self.assertTrue(c_row.tag_lbl.isVisible())
+        self.assertIn("图3", c_row.tag_lbl.text())
+
+        win._toggle_watch_norm("counter")
+        self.assertTrue(c_item.normalized)
+        self.assertIn("归", c_row.tag_lbl.text())
+
+        win.wave_view.norm_chk.setChecked(True)
+        self.assertTrue(win.wave_view.canvas.force_normalize)
+        self.assertTrue(win.cfg["wave_normalize"])
+        win.wave_view.subplot_combo.setCurrentIndex(3)
+        self.assertEqual(win.wave_view.canvas.subplot_count, 4)
+        self.assertEqual(win.cfg["wave_subplots"], 4)
+
         win.close()
 
     def test_pose_batched_mesh_occlusion_and_cleanup(self) -> None:

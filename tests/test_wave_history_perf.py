@@ -233,6 +233,86 @@ class TestWaveAndHistoryPrecision(unittest.TestCase):
             canvas.cleanup()
             canvas.close()
 
+    def test_wave_multi_subplots_and_single_channel_normalization(self) -> None:
+        from live_debug.core import DARK_THEME
+        from live_debug.qt_wave import WaveCanvasWidget
+
+        _ensure_app()
+        cfg = {**DARK_THEME, "wave_line_width": 4.0}
+        # Channel A: 0..1000 high-to-low, Channel B: -0.02..+0.02 low-to-high
+        it_big = WatchItem(Var("big_sig", 0x2000_0000, 4, "f32", 1), color="#ff2020", subplot_idx=0)
+        it_tiny = WatchItem(Var("tiny_sig", 0x2000_0004, 4, "f32", 1), color="#20e040", subplot_idx=1)
+        for t, yb, yt in (
+            (0.0, 1000.0, -0.02),
+            (0.45, 1000.0, -0.02),
+            (0.55, 0.0, 0.02),
+            (1.0, 0.0, 0.02),
+        ):
+            it_big.append_sample(t, [yb], b"")
+            it_tiny.append_sample(t, [yt], b"")
+
+        canvas = WaveCanvasWidget(get_watch=lambda: [it_big, it_tiny], get_cfg=lambda: cfg)
+        try:
+            canvas.resize(520, 400)
+            canvas.fit_width = True
+            canvas.render_style = "折线"
+            canvas.subplot_count = 2
+            img = canvas.grab().toImage()
+            self.assertEqual(len(canvas._panes), 2)
+            _lo, _hi, xw, left, _right, top, _bot = canvas._view
+            dpr = float(img.devicePixelRatioF()) or (img.width() / max(1.0, float(canvas.width())))
+
+            def count_rgb(x0, x1, y0, y1, pred):
+                c = 0
+                for py in range(max(0, y0), min(img.height(), y1)):
+                    for px in range(max(0, x0), min(img.width(), x1)):
+                        if pred(img.pixelColor(px, py)):
+                            c += 1
+                return c
+
+            is_red = lambda q: q.red() > 170 and q.green() < 90
+            is_green = lambda q: q.green() > 170 and q.red() < 90
+            _i0, st0, sh0, y0_lo, y0_hi = canvas._panes[0]
+            _i1, st1, sh1, y1_lo, y1_hi = canvas._panes[1]
+            self.assertGreater(y0_hi, 900.0)
+            self.assertLess(abs(y1_hi), 0.1)
+            lx = int(round((left + 10) * dpr))
+            rx = int(round((left + xw - 10) * dpr))
+            p0_y0, p0_y1 = int(round(st0 * dpr)), int(round((st0 + sh0) * dpr))
+            p1_y0, p1_y1 = int(round(st1 * dpr)), int(round((st1 + sh1) * dpr))
+
+            # Red appears in Subplot 1 only; Green appears in Subplot 2 only
+            self.assertGreater(count_rgb(lx, rx, p0_y0, p0_y1, is_red), 20)
+            self.assertEqual(count_rgb(lx, rx, p1_y0, p1_y1, is_red), 0)
+            self.assertGreater(count_rgb(lx, rx, p1_y0, p1_y1, is_green), 20)
+            self.assertEqual(count_rgb(lx, rx, p0_y0, p0_y1, is_green), 0)
+
+            # Now test single-channel 0-1 normalization overlaying 0..1000 onto 0..1 without squashing!
+            it_unit = WatchItem(Var("unit_sig", 0x2000_0008, 4, "f32", 1), color="#20e040", subplot_idx=0)
+            for t, y in ((0.0, 0.0), (0.45, 0.0), (0.55, 1.0), (1.0, 1.0)):
+                it_unit.append_sample(t, [y], b"")
+            it_big.normalized = True
+            canvas._get_watch = lambda: [it_big, it_unit]
+            canvas.subplot_count = 1
+            img_norm = canvas.grab().toImage()
+            self.assertEqual(len(canvas._panes), 1)
+            _, _, _, ymin_n, ymax_n = canvas._panes[0]
+            self.assertGreater(ymin_n, -0.25)
+            self.assertLess(ymax_n, 1.25)
+            # Check both normalized red (top-left) and unnormalized unit green (top-right) appear in upper plot half
+            _lo, _hi, xw_n, l_n, _, t_n, b_n = canvas._view
+            mid_y = int(round((t_n + (canvas.height() - t_n - b_n) * 0.5) * dpr))
+            top_px = int(round(t_n * dpr))
+            l_px = int(round((l_n + 8) * dpr))
+            r_px = int(round((l_n + xw_n - 8) * dpr))
+            red_top = sum(1 for py in range(top_px, mid_y) for px in range(l_px, r_px) if is_red(img_norm.pixelColor(px, py)))
+            green_top = sum(1 for py in range(top_px, mid_y) for px in range(l_px, r_px) if is_green(img_norm.pixelColor(px, py)))
+            self.assertGreater(red_top, 10)
+            self.assertGreater(green_top, 10)
+        finally:
+            canvas.cleanup()
+            canvas.close()
+
 
 if __name__ == "__main__":
     unittest.main()

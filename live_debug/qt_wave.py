@@ -207,6 +207,7 @@ class _GLWaveRenderer:
         inv_y: float,
         xw: float,
         line_w: float,
+        y_off: float = 0.0,
     ) -> np.ndarray | None:
         x_max = max(0.0, xw - 1.0)
         chunks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float]]] = []
@@ -216,7 +217,7 @@ class _GLWaveRenderer:
                 if len(t_arr) == 0:
                     continue
                 px = np.clip((t_arr - lo) * inv_t, 0.0, x_max)
-                py = (ymax - ls_arr) * inv_y
+                py = y_off + (ymax - ls_arr) * inv_y
                 chunks.append((px, py, px, py, self._color_rgb(color)))
             w_val = -(float(max(1.5, line_w)) + 0.5)
         else:
@@ -226,15 +227,15 @@ class _GLWaveRenderer:
                     continue
                 crgb = self._color_rgb(color)
                 px = np.clip((t_arr - lo) * inv_t, 0.0, x_max)
-                yl = (ymax - ls_arr) * inv_y
+                yl = y_off + (ymax - ls_arr) * inv_y
                 if n_pts == 1:
                     chunks.append((px[:1] - 2.0, yl[:1], px[:1] + 2.0, yl[:1], crgb))
                     continue
                 if render_style == "折线":
                     chunks.append((px[:-1], yl[:-1], px[1:], yl[1:], crgb))
                 else:
-                    ymn = (ymax - mn_arr) * inv_y
-                    ymx = (ymax - mx_arr) * inv_y
+                    ymn = y_off + (ymax - mn_arr) * inv_y
+                    ymx = y_off + (ymax - mx_arr) * inv_y
                     if abs(float(ymx[0] - ymn[0])) > 0.5:
                         chunks.append((px[:1], ymn[:1], px[:1], ymx[:1], crgb))
                     dx_mask = (px[1:] - px[:-1]) > 0.2
@@ -273,14 +274,12 @@ class _GLWaveRenderer:
             out = np.ascontiguousarray(out[finite.all(axis=1)])
         return out if len(out) > 0 else None
 
-    def render_series(
+    def render_subplot_batches(
         self,
-        series: list[tuple[str, str, str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+        batches: list[tuple[int, int, list, float, float, float]],
         render_style: str,
         lo: float,
         inv_t: float,
-        ymax: float,
-        inv_y: float,
         xw: float,
         rw: int,
         rh: int,
@@ -288,10 +287,19 @@ class _GLWaveRenderer:
         lh: float,
         line_w: float,
     ) -> QImage | None:
-        if not series or not self._ensure_init():
+        """Render 1-4 scissored subplot batches inside a single 4x-MSAA FBO readback."""
+        if not batches or not self._ensure_init():
             return None
-        inst = self.build_instances(series, render_style, lo, inv_t, ymax, inv_y, xw, line_w)
-        if inst is None or len(inst) == 0:
+        built: list[tuple[int, int, np.ndarray]] = []
+        for sy0, sy1, series, ymax, inv_y, y_off in batches:
+            if not series or sy1 <= sy0:
+                continue
+            inst = self.build_instances(
+                series, render_style, lo, inv_t, ymax, inv_y, xw, line_w, y_off=y_off,
+            )
+            if inst is not None and len(inst) > 0:
+                built.append((sy0, sy1 - sy0, inst))
+        if not built:
             return None
         assert (
             self._ctx is not None
@@ -334,14 +342,16 @@ class _GLWaveRenderer:
             self._prog.setUniformValue(self._u_size_loc, QVector2D(float(lw), float(lh)))
             self._vao.bind()
             self._vbo.bind()
-            raw = inst.tobytes()
-            nbytes = len(raw)
-            if nbytes > self._vbo_cap:
-                alloc_bytes = max(nbytes, self._vbo_cap * 2, 65536)
-                self._vbo.allocate(alloc_bytes)
-                self._vbo_cap = alloc_bytes
-            self._vbo.write(0, raw, nbytes)
-            self._ef.glDrawArraysInstanced(0x0004, 0, 6, int(len(inst)))
+            for sy0, sh_px, inst in built:
+                gl.glScissor(0, sy0, rw, sh_px)
+                raw = inst.tobytes()
+                nbytes = len(raw)
+                if nbytes > self._vbo_cap:
+                    alloc_bytes = max(nbytes, self._vbo_cap * 2, 65536)
+                    self._vbo.allocate(alloc_bytes)
+                    self._vbo_cap = alloc_bytes
+                self._vbo.write(0, raw, nbytes)
+                self._ef.glDrawArraysInstanced(0x0004, 0, 6, int(len(inst)))
             self._vbo.release()
             self._vao.release()
             self._prog.release()
@@ -355,6 +365,26 @@ class _GLWaveRenderer:
             return None
         finally:
             self._ctx.doneCurrent()
+
+    def render_series(
+        self,
+        series: list[tuple[str, str, str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+        render_style: str,
+        lo: float,
+        inv_t: float,
+        ymax: float,
+        inv_y: float,
+        xw: float,
+        rw: int,
+        rh: int,
+        lw: float,
+        lh: float,
+        line_w: float,
+    ) -> QImage | None:
+        return self.render_subplot_batches(
+            [(0, rh, series, ymax, inv_y, 0.0)],
+            render_style, lo, inv_t, xw, rw, rh, lw, lh, line_w,
+        )
 
     def cleanup(self) -> None:
         if self._ctx is not None and self._surf is not None and self._ctx.makeCurrent(self._surf):
@@ -373,15 +403,39 @@ class _GLWaveRenderer:
         self._ready = False
 
 
+def _normalize_decimated(
+    it: WatchItem,
+    mn_arr: np.ndarray,
+    mx_arr: np.ndarray,
+    ls_arr: np.ndarray,
+    wlo: float,
+    whi: float,
+    yscale_mode: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float]]:
+    """Map one decimated channel into [0.0, 1.0] while returning its raw bounds."""
+    if yscale_mode == "全局Y" and it._yinit:
+        c_lo, c_hi = float(it._ylo), float(it._yhi)
+    else:
+        c_lo, c_hi = float(wlo), float(whi)
+    span = c_hi - c_lo
+    if not np.isfinite(span) or span <= 1e-12:
+        flat = np.full_like(ls_arr, 0.5)
+        return flat, flat, flat, (c_lo, c_hi)
+    inv_s = 1.0 / span
+    return (mn_arr - c_lo) * inv_s, (mx_arr - c_lo) * inv_s, (ls_arr - c_lo) * inv_s, (c_lo, c_hi)
+
+
 class WaveCanvasWidget(QWidget):
-    """High-FPS anti-aliased waveform canvas with pan, wheel zoom, and crosshair."""
+    """High-FPS anti-aliased multi-subplot waveform canvas with 0-1 normalization & crosshair."""
 
     def __init__(self, get_watch: Callable[[], list[WatchItem]], get_cfg: Callable[[], dict],
-                 on_fps: Callable[[int], None] | None = None) -> None:
+                 on_fps: Callable[[int], None] | None = None,
+                 on_watch_meta: Callable[[], None] | None = None) -> None:
         super().__init__()
         self._get_watch = get_watch
         self._get_cfg = get_cfg
         self._on_fps = on_fps
+        self._on_watch_meta = on_watch_meta
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setMouseTracking(True)
@@ -394,18 +448,37 @@ class WaveCanvasWidget(QWidget):
         self.yscale_mode = "当前Y"  # 当前Y / 全局Y / 锁定Y
         self.ymin_custom = -1.0
         self.ymax_custom = 1.0
+        self.subplot_count = max(1, min(4, int(cfg.get("wave_subplots", 1))))
+        self.force_normalize = bool(cfg.get("wave_normalize", False))
 
         self._pan_off = 0.0
         self._hover_x: float | None = None
         self._markers: list[float] = []
         self._drag: tuple[float, float] | None = None
         self._view: tuple[float, float, float, int, int, int, int] | None = None
+        self._panes: list[tuple[int, float, float, float, float]] = []
         self._frame_pix: QPixmap | None = None
         self._frame_key: tuple[int, int, float] = (0, 0, 1.0)
         self._paint_gen: int = 0
         self._fps_t0 = time.monotonic()
         self._fps_n = 0
         self._gl = _GLWaveRenderer()
+
+    def distribute_subplots(self) -> None:
+        k_sub = max(1, min(4, int(self.subplot_count)))
+        items = [it for it in self._get_watch() if not it.var.is_struct]
+        for idx, it in enumerate(items):
+            it.subplot_idx = idx % k_sub
+        if self._on_watch_meta is not None:
+            self._on_watch_meta()
+        self.update()
+
+    def reset_subplots(self) -> None:
+        for it in self._get_watch():
+            it.subplot_idx = 0
+        if self._on_watch_meta is not None:
+            self._on_watch_meta()
+        self.update()
 
     def cleanup(self) -> None:
         self._gl.cleanup()
@@ -472,9 +545,25 @@ class WaveCanvasWidget(QWidget):
                 menu.addAction("标记此处时间点 (中键)", lambda t=tm: (self._markers.append(t), self._markers.sort(), self.update()))
         if self._markers:
             menu.addAction(f"清除全部标记 ({len(self._markers)})", lambda: (self._markers.clear(), self.update()))
+        if self.subplot_count > 1:
             menu.addSeparator()
+            menu.addAction(f"将通道均分到 {self.subplot_count} 个子图", self.distribute_subplots)
+            menu.addAction("全部归并到子图 1", self.reset_subplots)
+        menu.addSeparator()
+        norm_act = menu.addAction(
+            "✓ 取消全通道归一化 (0–1)" if self.force_normalize else "全通道归一化对比 (0–1)",
+            self._toggle_force_normalize,
+        )
+        _ = norm_act
         menu.addAction("重置视角", self.reset_view)
         menu.exec(event.globalPos())
+
+    def _toggle_force_normalize(self) -> None:
+        self.force_normalize = not self.force_normalize
+        self._get_cfg()["wave_normalize"] = self.force_normalize
+        if hasattr(self, "on_norm_changed") and callable(self.on_norm_changed):
+            self.on_norm_changed(self.force_normalize)
+        self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
@@ -575,88 +664,150 @@ class WaveCanvasWidget(QWidget):
         if abs(hi - lo) < 1e-9:
             lo, hi = hi - 0.5, hi + 0.5
 
-        byname = {it.var.name: it for it in items}
-        series = []
-        win_lo_y: dict[str, tuple[float, float]] = {}
-        cap = max(400, int(xw))
+        k_sub = max(1, min(4, int(self.subplot_count)))
+        gap = 12.0 if k_sub > 1 else 0.0
+        usable_h = max(16.0 * k_sub, yh - gap * (k_sub - 1))
+        sub_h = usable_h / k_sub
+        n_yticks = 5 if sub_h >= 96.0 else 3
 
+        buckets: list[list[WatchItem]] = [[] for _ in range(k_sub)]
         for it in items:
-            t_arr, mn_arr, mx_arr, ls_arr, wlo, whi = decimate_watch_item(
-                it, lo, hi, cap, self.render_style
-            )
-            win_lo_y[it.var.name] = (wlo, whi)
-            label = it.var.name if it.var.count == 1 else f"|{it.var.name}|"
-            series.append((it.var.name, label, it.color, t_arr, mn_arr, mx_arr, ls_arr))
+            sp = 0 if k_sub == 1 else max(0, min(k_sub - 1, int(it.subplot_idx)))
+            buckets[sp].append(it)
 
-        ymin = ymax = None
-        if self.yscale_mode == "锁定Y":
-            ymin, ymax = self.ymin_custom, self.ymax_custom
-            if not (np.isfinite(ymin) and np.isfinite(ymax)):
-                ymin = ymax = None
-            elif ymax <= ymin:
-                ymin, ymax = ymax, ymin
-        if ymin is None:
-            for key, _lbl, _col, _ta, _mn, _mx, _ls in series:
-                it = byname[key]
-                if self.yscale_mode == "全局Y" and it._yinit:
-                    lo_y, hi_y = it._ylo, it._yhi
-                else:
-                    lo_y, hi_y = win_lo_y[key]
-                if ymin is None or lo_y < ymin:
-                    ymin = lo_y
-                if ymax is None or hi_y > ymax:
-                    ymax = hi_y
-        if ymin is None:
-            ymin, ymax = -1.0, 1.0
-        if ymax - ymin < 1e-9:
-            ymin, ymax = ymin - 0.5, ymax + 0.5
-        if self.yscale_mode != "锁定Y":
-            ypad = (ymax - ymin) * 0.08
-            ymin -= ypad
-            ymax += ypad
-
+        cap = max(400, int(xw))
+        sub_specs: list[dict] = []
+        max_lbl_w = 0.0
         axis_font = QFont("JetBrains Mono", 8)
         p.setFont(axis_font)
         fm_ax = QFontMetricsF(axis_font)
-        span = ymax - ymin
-        y_ticks: list[str] = []
-        max_lbl_w = 0.0
-        for i in range(5):
-            yv = ymax - span * i / 4
-            txt = _fmt_y(yv, span)
-            y_ticks.append(txt)
-            w_txt = fm_ax.horizontalAdvance(txt)
-            if w_txt > max_lbl_w:
-                max_lbl_w = w_txt
+
+        for sp_idx, sub_items in enumerate(buckets):
+            series = []
+            win_lo_y: dict[str, tuple[float, float]] = {}
+            norm_bounds: dict[str, tuple[float, float]] = {}
+            for it in sub_items:
+                t_arr, mn_arr, mx_arr, ls_arr, wlo, whi = decimate_watch_item(
+                    it, lo, hi, cap, self.render_style
+                )
+                use_norm = self.force_normalize or it.normalized
+                if use_norm:
+                    mn_arr, mx_arr, ls_arr, raw_b = _normalize_decimated(
+                        it, mn_arr, mx_arr, ls_arr, wlo, whi, self.yscale_mode,
+                    )
+                    win_lo_y[it.var.name] = (0.0, 1.0)
+                    norm_bounds[it.var.name] = raw_b
+                else:
+                    win_lo_y[it.var.name] = (wlo, whi)
+                label = it.var.name if it.var.count == 1 else f"|{it.var.name}|"
+                series.append((it.var.name, label, it.color, t_arr, mn_arr, mx_arr, ls_arr))
+
+            ymin = ymax = None
+            if self.yscale_mode == "锁定Y":
+                ymin, ymax = self.ymin_custom, self.ymax_custom
+                if not (np.isfinite(ymin) and np.isfinite(ymax)):
+                    ymin = ymax = None
+                elif ymax <= ymin:
+                    ymin, ymax = ymax, ymin
+            if ymin is None:
+                for it in sub_items:
+                    if it.var.name in norm_bounds:
+                        lo_y, hi_y = 0.0, 1.0
+                    elif self.yscale_mode == "全局Y" and it._yinit:
+                        lo_y, hi_y = it._ylo, it._yhi
+                    else:
+                        lo_y, hi_y = win_lo_y[it.var.name]
+                    if ymin is None or lo_y < ymin:
+                        ymin = lo_y
+                    if ymax is None or hi_y > ymax:
+                        ymax = hi_y
+            if ymin is None:
+                ymin, ymax = -1.0, 1.0
+            if ymax - ymin < 1e-9:
+                ymin, ymax = ymin - 0.5, ymax + 0.5
+            if self.yscale_mode != "锁定Y":
+                all_norm = bool(sub_items) and (len(norm_bounds) == len(sub_items))
+                ypad = (ymax - ymin) * (0.05 if all_norm else 0.08)
+                ymin -= ypad
+                ymax += ypad
+
+            span = ymax - ymin
+            y_ticks: list[str] = []
+            for ti in range(n_yticks):
+                yv = ymax - span * ti / max(1, n_yticks - 1)
+                txt = _fmt_y(yv, span)
+                y_ticks.append(txt)
+                w_txt = fm_ax.horizontalAdvance(txt)
+                if w_txt > max_lbl_w:
+                    max_lbl_w = w_txt
+            sub_top = top + sp_idx * (sub_h + gap)
+            sub_specs.append({
+                "idx": sp_idx,
+                "items": sub_items,
+                "series": series,
+                "norm_bounds": norm_bounds,
+                "ymin": ymin,
+                "ymax": ymax,
+                "sub_top": sub_top,
+                "sub_h": sub_h,
+                "y_ticks": y_ticks,
+            })
+
         left = max(56, min(116, int(np.ceil(max_lbl_w)) + 14))
         xw = max(10.0, float(w - left - right))
-
         inv_t = xw / max(1e-12, hi - lo)
-        inv_y = yh / max(1e-12, ymax - ymin)
-
-        def Y(y: float) -> float:
-            return top + (ymax - y) * inv_y
-
         self._view = (lo, hi, xw, left, right, top, bot)
+        self._panes = [
+            (sp["idx"], sp["sub_top"], sp["sub_h"], sp["ymin"], sp["ymax"])
+            for sp in sub_specs
+        ]
 
-        p.setPen(QPen(grid_col, 1))
-        for i in range(5):
-            yy = top + yh * i / 4
-            p.drawLine(left, int(yy), w - right, int(yy))
-        for i in range(6):
-            xx = left + xw * i / 5
-            p.drawLine(int(xx), top, int(xx), h - bot)
-        p.drawRect(left, top, int(xw), int(yh))
+        badge_font = QFont(cfg.get("font_family", "Noto Sans CJK SC"), 8)
+        for sp in sub_specs:
+            st = sp["sub_top"]
+            sh = sp["sub_h"]
+            ymin_s = sp["ymin"]
+            ymax_s = sp["ymax"]
+            p.setPen(QPen(grid_col, 1))
+            for ti in range(n_yticks):
+                yy = st + sh * ti / max(1, n_yticks - 1)
+                p.drawLine(QPointF(float(left), yy), QPointF(float(w - right), yy))
+            for xi in range(6):
+                xx = left + xw * xi / 5
+                p.drawLine(QPointF(xx, st), QPointF(xx, st + sh))
+            p.drawRect(QRectF(float(left), st, xw, sh))
 
-        if ymin < 0 < ymax:
-            p.setPen(QPen(grid_col, 1, Qt.DashLine))
-            yz = Y(0.0)
-            p.drawLine(left, int(yz), w - right, int(yz))
+            if ymin_s < 0 < ymax_s:
+                p.setPen(QPen(grid_col, 1, Qt.DashLine))
+                yz = st + (ymax_s - 0.0) * (sh / max(1e-12, ymax_s - ymin_s))
+                p.drawLine(QPointF(float(left), yz), QPointF(float(w - right), yz))
 
+            p.setFont(axis_font)
+            p.setPen(muted_col)
+            for ti, txt in enumerate(sp["y_ticks"]):
+                yy = st + sh * ti / max(1, n_yticks - 1)
+                p.drawText(4, int(yy) - 7, left - 10, 14, Qt.AlignRight | Qt.AlignVCenter, txt)
+
+            if k_sub > 1 or sp["norm_bounds"]:
+                nb_cnt = len(sp["norm_bounds"])
+                tot_cnt = len(sp["items"])
+                if k_sub > 1:
+                    if tot_cnt == 0:
+                        tag = f"图 {sp['idx'] + 1} · 无通道（右键变量可分配）"
+                    elif nb_cnt == tot_cnt:
+                        tag = f"图 {sp['idx'] + 1} · 归一化 0–1"
+                    elif nb_cnt > 0:
+                        tag = f"图 {sp['idx'] + 1} · 含 {nb_cnt} 路归一化"
+                    else:
+                        tag = f"图 {sp['idx'] + 1}"
+                else:
+                    tag = "全通道归一化 0–1" if nb_cnt == tot_cnt else f"含 {nb_cnt} 路归一化 0–1"
+                p.setFont(badge_font)
+                p.setPen(muted_col)
+                p.drawText(QPointF(float(left + 8), st + 14.0), tag)
+
+        p.setFont(axis_font)
         p.setPen(muted_col)
-        for i, txt in enumerate(y_ticks):
-            yy = top + yh * i / 4
-            p.drawText(4, int(yy) - 7, left - 10, 14, Qt.AlignRight | Qt.AlignVCenter, txt)
         t_fmt = "{:.3f}" if (hi - lo) < 1.0 else "{:.2f}"
         for i in range(6):
             tv = lo + (hi - lo) * i / 5
@@ -669,8 +820,19 @@ class WaveCanvasWidget(QWidget):
         rh = max(2, min(4096, int(math.ceil(yh * dpr))))
         lw = rw / dpr
         lh = rh / dpr
-        gl_img = self._gl.render_series(
-            series, self.render_style, lo, inv_t, ymax, inv_y, xw, rw, rh, lw, lh, line_w,
+
+        gl_batches: list[tuple[int, int, list, float, float, float]] = []
+        for sp in sub_specs:
+            if not sp["series"]:
+                continue
+            y_off = sp["sub_top"] - float(top)
+            inv_y_s = sp["sub_h"] / max(1e-12, sp["ymax"] - sp["ymin"])
+            sy0 = max(0, min(rh - 1, int(math.floor(y_off * dpr))))
+            sy1 = max(sy0 + 1, min(rh, int(math.ceil((y_off + sp["sub_h"]) * dpr))))
+            gl_batches.append((sy0, sy1, sp["series"], sp["ymax"], inv_y_s, y_off))
+
+        gl_img = self._gl.render_subplot_batches(
+            gl_batches, self.render_style, lo, inv_t, xw, rw, rh, lw, lh, line_w,
         )
         if gl_img is not None:
             p.drawImage(
@@ -680,62 +842,67 @@ class WaveCanvasWidget(QWidget):
             )
         else:
             x_lim_r = float(w - right - 1)
-            for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
-                if len(t_arr) == 0:
+            for sp in sub_specs:
+                if not sp["series"]:
                     continue
-                p.setPen(QPen(QColor(color), line_w, Qt.SolidLine, Qt.SquareCap))
-                px_arr = np.clip(left + (t_arr - lo) * inv_t, float(left), x_lim_r)
-                y_ls_arr = top + (ymax - ls_arr) * inv_y
-                n_pts = len(px_arr)
-                if self.render_style == "散点":
-                    r = max(1.5, line_w)
-                    d = int(r * 2)
-                    px_l = px_arr.tolist()
-                    yl_l = y_ls_arr.tolist()
-                    for px, yy in zip(px_l, yl_l):
-                        if np.isfinite(yy):
-                            p.drawEllipse(int(px - r), int(yy - r), d, d)
-                elif self.render_style == "折线":
-                    if n_pts == 1:
-                        px, y0 = px_arr[0], y_ls_arr[0]
-                        p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
-                    else:
-                        px_l = px_arr.tolist()
-                        yl_l = y_ls_arr.tolist()
-                        segs = [
-                            QLineF(px_l[i], yl_l[i], px_l[i + 1], yl_l[i + 1])
-                            for i in range(n_pts - 1)
-                        ]
-                        if segs:
-                            p.drawLines(segs)
-                else:  # 阶跃
-                    if n_pts == 1:
-                        px, y0 = px_arr[0], y_ls_arr[0]
-                        p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
-                    else:
-                        y_mn_arr = top + (ymax - mn_arr) * inv_y
-                        y_mx_arr = top + (ymax - mx_arr) * inv_y
-                        px_l = px_arr.tolist()
-                        ymn_l = y_mn_arr.tolist()
-                        ymx_l = y_mx_arr.tolist()
-                        yl_l = y_ls_arr.tolist()
-                        segs = []
-                        x0 = px_l[0]
-                        if abs(ymx_l[0] - ymn_l[0]) > 0.5:
-                            segs.append(QLineF(x0, ymn_l[0], x0, ymx_l[0]))
-                        prev_x = x0
-                        prev_last = yl_l[0]
-                        for px, ymn, ymx, yl in zip(px_l[1:], ymn_l[1:], ymx_l[1:], yl_l[1:]):
-                            if px - prev_x > 0.2:
-                                segs.append(QLineF(prev_x, prev_last, px, prev_last))
-                            lo_y = min(ymn, ymx, prev_last, yl)
-                            hi_y = max(ymn, ymx, prev_last, yl)
-                            if hi_y - lo_y > 0.2:
-                                segs.append(QLineF(px, lo_y, px, hi_y))
-                            prev_x = px
-                            prev_last = yl
-                        if segs:
-                            p.drawLines(segs)
+                st = sp["sub_top"]
+                sh = sp["sub_h"]
+                ymax_s = sp["ymax"]
+                inv_y_s = sh / max(1e-12, ymax_s - sp["ymin"])
+                p.save()
+                p.setClipRect(QRectF(float(left), st, xw, sh))
+                for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in sp["series"]:
+                    if len(t_arr) == 0:
+                        continue
+                    p.setPen(QPen(QColor(color), line_w, Qt.SolidLine, Qt.SquareCap))
+                    px_arr = np.clip(left + (t_arr - lo) * inv_t, float(left), x_lim_r)
+                    y_ls_arr = st + (ymax_s - ls_arr) * inv_y_s
+                    n_pts = len(px_arr)
+                    if self.render_style == "散点":
+                        r = max(1.5, line_w)
+                        d = int(r * 2)
+                        for px, yy in zip(px_arr.tolist(), y_ls_arr.tolist()):
+                            if np.isfinite(yy):
+                                p.drawEllipse(int(px - r), int(yy - r), d, d)
+                    elif self.render_style == "折线":
+                        if n_pts == 1:
+                            px, y0 = px_arr[0], y_ls_arr[0]
+                            p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
+                        else:
+                            px_l = px_arr.tolist()
+                            yl_l = y_ls_arr.tolist()
+                            segs = [QLineF(px_l[i], yl_l[i], px_l[i + 1], yl_l[i + 1]) for i in range(n_pts - 1)]
+                            if segs:
+                                p.drawLines(segs)
+                    else:  # 阶跃
+                        if n_pts == 1:
+                            px, y0 = px_arr[0], y_ls_arr[0]
+                            p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
+                        else:
+                            y_mn_arr = st + (ymax_s - mn_arr) * inv_y_s
+                            y_mx_arr = st + (ymax_s - mx_arr) * inv_y_s
+                            px_l = px_arr.tolist()
+                            ymn_l = y_mn_arr.tolist()
+                            ymx_l = y_mx_arr.tolist()
+                            yl_l = y_ls_arr.tolist()
+                            segs = []
+                            x0 = px_l[0]
+                            if abs(ymx_l[0] - ymn_l[0]) > 0.5:
+                                segs.append(QLineF(x0, ymn_l[0], x0, ymx_l[0]))
+                            prev_x = x0
+                            prev_last = yl_l[0]
+                            for px, ymn, ymx, yl in zip(px_l[1:], ymn_l[1:], ymx_l[1:], yl_l[1:]):
+                                if px - prev_x > 0.2:
+                                    segs.append(QLineF(prev_x, prev_last, px, prev_last))
+                                lo_y = min(ymn, ymx, prev_last, yl)
+                                hi_y = max(ymn, ymx, prev_last, yl)
+                                if hi_y - lo_y > 0.2:
+                                    segs.append(QLineF(px, lo_y, px, hi_y))
+                                prev_x = px
+                                prev_last = yl
+                            if segs:
+                                p.drawLines(segs)
+                p.restore()
         p.restore()
 
         # Pinned middle-click time markers (vertical line + top timestamp + intersection values)
@@ -747,7 +914,7 @@ class WaveCanvasWidget(QWidget):
                     mx = left + (t_m - lo) / span_t * xw
                     pinned_xs.append(mx)
                     self._draw_time_probe(
-                        p, mx, t_m, items, ymin, ymax,
+                        p, mx, t_m, sub_specs,
                         left, right, top, bot, w, h, xw, yh,
                         cfg, fg_col, muted_col, pinned=True,
                     )
@@ -758,7 +925,7 @@ class WaveCanvasWidget(QWidget):
             if not any(abs(hx - px0) <= 5.0 for px0 in pinned_xs):
                 t_cur = lo + (hx - left) / max(1.0, xw) * (hi - lo)
                 self._draw_time_probe(
-                    p, hx, t_cur, items, ymin, ymax,
+                    p, hx, t_cur, sub_specs,
                     left, right, top, bot, w, h, xw, yh,
                     cfg, fg_col, muted_col, pinned=False,
                 )
@@ -774,9 +941,7 @@ class WaveCanvasWidget(QWidget):
         p: QPainter,
         hx: float,
         t_cur: float,
-        items: list[WatchItem],
-        ymin: float,
-        ymax: float,
+        sub_specs: list[dict],
         left: int,
         right: int,
         top: int,
@@ -833,78 +998,95 @@ class WaveCanvasWidget(QWidget):
             p.setPen(fg_col)
         p.drawText(t_rect, Qt.AlignCenter, t_txt)
 
-        # Intersections with visible curves
-        hits: list[tuple[float, float, str]] = []
-        yspan = max(1e-12, ymax - ymin)
-        for it in items:
-            ts = it.times_view()
-            t_start = float(it._arch[0][0]) if it._arch else (float(ts[0]) if len(ts) else None)
-            t_end = float(ts[-1]) if len(ts) else (float(it._arch[-1][0]) if it._arch else None)
-            if t_start is None or t_end is None or t_cur < t_start - 1e-6 or t_cur > t_end + 1e-6:
-                continue
-            yv = sample_at(it, t_cur, self.render_style)
-            if yv is None or not np.isfinite(yv):
-                continue
-            yy = top + (ymax - yv) / yspan * yh
-            if top - 2 <= yy <= h - bot + 2:
-                yy_clamped = max(float(top + 2), min(float(h - bot - 2), yy))
-                hits.append((yy_clamped, yv, it.color))
-
-        if not hits:
-            return
-        hits.sort(key=lambda h_it: h_it[0])
         pill_h = 18.0
         min_gap = 20.0
-        y_min_lbl = float(top + (10.0 if pinned else 28.0))
-        y_max_lbl = float(h - bot - 11.0)
-        if y_max_lbl < y_min_lbl:
-            y_min_lbl = float(top + 10.0)
-            y_max_lbl = float(h - bot - 10.0)
-        lbl_ys = [max(y_min_lbl, min(y_max_lbl, hy)) for hy, _, _ in hits]
-        for idx_h in range(1, len(lbl_ys)):
-            if lbl_ys[idx_h] < lbl_ys[idx_h - 1] + min_gap:
-                lbl_ys[idx_h] = lbl_ys[idx_h - 1] + min_gap
-        if lbl_ys[-1] > y_max_lbl:
-            lbl_ys[-1] = y_max_lbl
-            for idx_h in range(len(lbl_ys) - 2, -1, -1):
-                if lbl_ys[idx_h] > lbl_ys[idx_h + 1] - min_gap:
-                    lbl_ys[idx_h] = max(y_min_lbl, lbl_ys[idx_h + 1] - min_gap)
-
         p.setFont(val_font)
         fm_v = QFontMetricsF(val_font)
-        for (yy, yv, col_hex), ly in zip(hits, lbl_ys):
-            wcol = QColor(col_hex)
-            halo = QColor(wcol)
-            halo.setAlpha(95 if pinned else 75)
-            p.setBrush(halo)
-            p.setPen(Qt.NoPen)
-            p.drawEllipse(QPointF(hx, yy), 7.0 if pinned else 6.5, 7.0 if pinned else 6.5)
 
-            p.setBrush(wcol)
-            p.setPen(QPen(plot_bg_col, 1.8))
-            p.drawEllipse(QPointF(hx, yy), 4.2 if pinned else 4.0, 4.2 if pinned else 4.0)
+        for sp in sub_specs:
+            st = float(sp["sub_top"])
+            sh = float(sp["sub_h"])
+            ymin_s = float(sp["ymin"])
+            ymax_s = float(sp["ymax"])
+            yspan_s = max(1e-12, ymax_s - ymin_s)
+            norm_bounds = sp["norm_bounds"]
 
-            val_txt = _fmt_probe_val(yv, yspan)
-            pw = fm_v.horizontalAdvance(val_txt) + 12.0
-            px_r = hx + 10.0
-            px_l = hx - 10.0 - pw
-            px = px_r if px_r + pw <= w - right - 4 else max(float(left + 4), px_l)
-            pill_rect = QRectF(px, ly - pill_h / 2.0, pw, pill_h)
+            # (screen_y, raw_val, raw_span, color_hex)
+            hits: list[tuple[float, float, float, str]] = []
+            for it in sp["items"]:
+                ts = it.times_view()
+                t_start = float(it._arch[0][0]) if it._arch else (float(ts[0]) if len(ts) else None)
+                t_end = float(ts[-1]) if len(ts) else (float(it._arch[-1][0]) if it._arch else None)
+                if t_start is None or t_end is None or t_cur < t_start - 1e-6 or t_cur > t_end + 1e-6:
+                    continue
+                yv_raw = sample_at(it, t_cur, self.render_style)
+                if yv_raw is None or not np.isfinite(yv_raw):
+                    continue
+                if it.var.name in norm_bounds:
+                    c_lo, c_hi = norm_bounds[it.var.name]
+                    c_span = c_hi - c_lo
+                    yv_plot = (yv_raw - c_lo) / c_span if c_span > 1e-12 else 0.5
+                    disp_span = max(1e-12, c_span)
+                else:
+                    yv_plot = yv_raw
+                    disp_span = yspan_s
+                yy = st + (ymax_s - yv_plot) / yspan_s * sh
+                if st - 2.0 <= yy <= st + sh + 2.0:
+                    yy_clamped = max(st + 2.0, min(st + sh - 2.0, yy))
+                    hits.append((yy_clamped, yv_raw, disp_span, it.color))
 
-            if abs(ly - yy) > 4.0:
-                link_col = QColor(wcol)
-                link_col.setAlpha(165 if pinned else 150)
-                p.setPen(QPen(link_col, 1.0))
-                edge_x = px if px > hx else px + pw
-                p.drawLine(QPointF(hx, yy), QPointF(edge_x, ly))
+            if not hits:
+                continue
+            hits.sort(key=lambda h_it: h_it[0])
+            top_pad = 10.0 if (pinned or sp["idx"] > 0) else 28.0
+            y_min_lbl = st + top_pad
+            y_max_lbl = st + sh - 11.0
+            if y_max_lbl < y_min_lbl:
+                y_min_lbl = st + 10.0
+                y_max_lbl = st + sh - 10.0
+            lbl_ys = [max(y_min_lbl, min(y_max_lbl, hy)) for hy, _, _, _ in hits]
+            for idx_h in range(1, len(lbl_ys)):
+                if lbl_ys[idx_h] < lbl_ys[idx_h - 1] + min_gap:
+                    lbl_ys[idx_h] = lbl_ys[idx_h - 1] + min_gap
+            if lbl_ys[-1] > y_max_lbl:
+                lbl_ys[-1] = y_max_lbl
+                for idx_h in range(len(lbl_ys) - 2, -1, -1):
+                    if lbl_ys[idx_h] > lbl_ys[idx_h + 1] - min_gap:
+                        lbl_ys[idx_h] = max(y_min_lbl, lbl_ys[idx_h + 1] - min_gap)
 
-            edge_col = QColor(wcol)
-            edge_col.setAlpha(150 if pinned else 105)
-            p.setBrush(badge_bg)
-            p.setPen(QPen(edge_col, 1.1 if pinned else 1.0))
-            p.drawRoundedRect(pill_rect, 7.0, 7.0)
-            p.setPen(wcol)
-            p.drawText(pill_rect, Qt.AlignCenter, val_txt)
+            for (yy, yv_raw, disp_span, col_hex), ly in zip(hits, lbl_ys):
+                wcol = QColor(col_hex)
+                halo = QColor(wcol)
+                halo.setAlpha(95 if pinned else 75)
+                p.setBrush(halo)
+                p.setPen(Qt.NoPen)
+                p.drawEllipse(QPointF(hx, yy), 7.0 if pinned else 6.5, 7.0 if pinned else 6.5)
+
+                p.setBrush(wcol)
+                p.setPen(QPen(plot_bg_col, 1.8))
+                p.drawEllipse(QPointF(hx, yy), 4.2 if pinned else 4.0, 4.2 if pinned else 4.0)
+
+                val_txt = _fmt_probe_val(yv_raw, disp_span)
+                pw = fm_v.horizontalAdvance(val_txt) + 12.0
+                px_r = hx + 10.0
+                px_l = hx - 10.0 - pw
+                px = px_r if px_r + pw <= w - right - 4 else max(float(left + 4), px_l)
+                pill_rect = QRectF(px, ly - pill_h / 2.0, pw, pill_h)
+
+                if abs(ly - yy) > 4.0:
+                    link_col = QColor(wcol)
+                    link_col.setAlpha(165 if pinned else 150)
+                    p.setPen(QPen(link_col, 1.0))
+                    edge_x = px if px > hx else px + pw
+                    p.drawLine(QPointF(hx, yy), QPointF(edge_x, ly))
+
+                edge_col = QColor(wcol)
+                edge_col.setAlpha(150 if pinned else 105)
+                p.setBrush(badge_bg)
+                p.setPen(QPen(edge_col, 1.1 if pinned else 1.0))
+                p.drawRoundedRect(pill_rect, 7.0, 7.0)
+                p.setPen(wcol)
+                p.drawText(pill_rect, Qt.AlignCenter, val_txt)
 
     def _draw_grid_only(self, p: QPainter, x0: int, y0: int, x1: int, y1: int, grid_col: QColor) -> None:
         p.setPen(QPen(grid_col, 1))
@@ -933,9 +1115,12 @@ class WaveView(QWidget):
 
     def __init__(self, get_watch: Callable[[], list[WatchItem]], get_cfg: Callable[[], dict],
                  on_fps: Callable[[int], None] | None = None,
-                 on_clear: Callable[[], None] | None = None) -> None:
+                 on_clear: Callable[[], None] | None = None,
+                 on_watch_meta: Callable[[], None] | None = None) -> None:
         super().__init__()
         self._get_cfg = get_cfg
+        self._get_watch = get_watch
+        self._on_watch_meta = on_watch_meta
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -974,6 +1159,19 @@ class WaveView(QWidget):
         self.yscale_combo.currentTextChanged.connect(self._on_yscale)
         bl.addWidget(self.yscale_combo)
 
+        self.subplot_combo = QComboBox()
+        self.subplot_combo.addItems(["1 图", "2 图", "3 图", "4 图"])
+        self.subplot_combo.setCurrentIndex(max(0, min(3, int(cfg.get("wave_subplots", 1)) - 1)))
+        self.subplot_combo.setToolTip("时间轴联动多子图分栏（1–4 图）")
+        self.subplot_combo.currentIndexChanged.connect(self._on_subplot_count)
+        bl.addWidget(self.subplot_combo)
+
+        self.norm_chk = QCheckBox("归一化")
+        self.norm_chk.setChecked(bool(cfg.get("wave_normalize", False)))
+        self.norm_chk.setToolTip("将各通道独立缩放到 0–1 同屏对比波动")
+        self.norm_chk.toggled.connect(self._on_norm_toggled)
+        bl.addWidget(self.norm_chk)
+
         self.ymin_edit = QLineEdit()
         self.ymin_edit.setPlaceholderText("min")
         self.ymin_edit.setFixedWidth(60)
@@ -1003,14 +1201,57 @@ class WaveView(QWidget):
             bl.addWidget(clr_btn)
 
         root.addWidget(bar)
-        self.canvas = WaveCanvasWidget(get_watch, get_cfg, on_fps=on_fps)
+        self.canvas = WaveCanvasWidget(get_watch, get_cfg, on_fps=on_fps, on_watch_meta=on_watch_meta)
         self.canvas.on_win_changed = self._sync_win_spin
+        self.canvas.on_norm_changed = self._sync_norm_chk
         root.addWidget(self.canvas, 1)
+
+    def set_subplot_count(self, count: int) -> None:
+        c = max(1, min(4, int(count)))
+        if self.subplot_combo.currentIndex() != c - 1:
+            self.subplot_combo.setCurrentIndex(c - 1)
+        else:
+            self.canvas.subplot_count = c
+            self._get_cfg()["wave_subplots"] = c
+            self.canvas.update()
 
     def apply_defaults_from_cfg(self) -> None:
         cfg = self._get_cfg()
         self.style_combo.setCurrentText(str(cfg.get("wave_style", "阶跃")))
         self.hz_spin.setValue(int(cfg.get("default_wave_hz", 200)))
+        self.subplot_combo.blockSignals(True)
+        sc = max(1, min(4, int(cfg.get("wave_subplots", 1))))
+        self.subplot_combo.setCurrentIndex(sc - 1)
+        self.subplot_combo.blockSignals(False)
+        self.canvas.subplot_count = sc
+        self.norm_chk.blockSignals(True)
+        nc = bool(cfg.get("wave_normalize", False))
+        self.norm_chk.setChecked(nc)
+        self.norm_chk.blockSignals(False)
+        self.canvas.force_normalize = nc
+        self.canvas.update()
+
+    def _sync_norm_chk(self, checked: bool) -> None:
+        self.norm_chk.blockSignals(True)
+        self.norm_chk.setChecked(bool(checked))
+        self.norm_chk.blockSignals(False)
+
+    def _on_subplot_count(self, idx: int) -> None:
+        count = max(1, min(4, int(idx) + 1))
+        self.canvas.subplot_count = count
+        self._get_cfg()["wave_subplots"] = count
+        # When splitting for the first time while all channels are still in subplot 0, spread evenly
+        items = [it for it in self._get_watch() if not it.var.is_struct]
+        if count > 1 and len(items) >= 2 and all(int(it.subplot_idx) == 0 for it in items):
+            for i, it in enumerate(items):
+                it.subplot_idx = i % count
+            if self._on_watch_meta is not None:
+                self._on_watch_meta()
+        self.canvas.update()
+
+    def _on_norm_toggled(self, checked: bool) -> None:
+        self.canvas.force_normalize = bool(checked)
+        self._get_cfg()["wave_normalize"] = bool(checked)
         self.canvas.update()
 
     def _sync_win_spin(self, secs: float) -> None:
