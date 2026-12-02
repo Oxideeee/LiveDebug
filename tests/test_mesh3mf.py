@@ -1,4 +1,5 @@
 import io
+import tempfile
 import zipfile
 import unittest
 from pathlib import Path
@@ -85,6 +86,43 @@ class Mesh3MFTest(unittest.TestCase):
         span = vn.max(0) - vn.min(0)
         self.assertAlmostEqual(float(span.max()), 1.0, places=5)
         self.assertLessEqual(float(np.abs(vn.mean(0)).max()), 1e-6)
+
+    def test_fast_submodel_and_large_decimate(self):
+        # Verify >256KB component-referenced 3MF takes fast regex path and >40k-tri O(N) decimate works accurately
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "t_fast_sub.3mf"
+            n = 150  # 149*149*2 = 44,402 triangles (>40k subsample estimator threshold) & >256KB XML
+            main = ('<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+                    'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">'
+                    '<resources><object id="1"><components>'
+                    '<component objectid="2" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>'
+                    '</components></object></resources>'
+                    '<build><item objectid="1"/></build></model>')
+            lines = [
+                '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+                '<resources><object id="2"><mesh><vertices>',
+            ]
+            xs, ys = np.meshgrid(np.linspace(0, 10, n), np.linspace(0, 10, n))
+            for x, y in zip(xs.ravel(), ys.ravel()):
+                lines.append(f'<vertex x="{x:.4f}" y="{y:.4f}" z="0"/>')
+            lines.append('</vertices><triangles>')
+            for i in range(n - 1):
+                for j in range(n - 1):
+                    a = i * n + j
+                    lines.append(f'<triangle v1="{a}" v2="{a + 1}" v3="{a + n}"/>')
+                    lines.append(f'<triangle v1="{a + 1}" v2="{a + n + 1}" v3="{a + n}"/>')
+            lines.append('</triangles></mesh></object></resources></model>')
+            sub_xml = "".join(lines)
+            self.assertGreater(len(sub_xml), 260_000)
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("[Content_Types].xml", "<Types/>")
+                z.writestr("3D/3dmodel.model", main)
+                z.writestr("3D/Objects/object_2.model", sub_xml)
+
+            v, t, c = mesh3mf.load_mesh(p, max_tris=2000)
+            self.assertIsNotNone(v)
+            self.assertLessEqual(len(t), 2000 * 1.3)
+            self.assertEqual(len(c), len(t))
 
 
 if __name__ == "__main__":

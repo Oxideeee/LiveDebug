@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
+import multiprocessing as mp
+import os
 import time
 from collections import deque
+from concurrent.futures import Future, ProcessPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -67,12 +71,13 @@ from .core import (
     MODE_R9,
     PALETTE,
     _MODE_ALIASES,
+    _config_path,
     _fnum,
     _fmt_y,
     euler_ryp_to_matrix,
     quat_to_matrix,
 )
-from .mesh3mf import load_mesh
+from .mesh3mf import build_mesh_cache_file, load_mesh, write_mesh_cache
 from .qt_theme import (
     ask_open_file,
     choose_color_qt,
@@ -115,7 +120,7 @@ def _shade(col: str, f: float) -> QColor:
     return QColor(r, g, b)
 
 
-def _prepare_mesh_meta(vs: np.ndarray, tris: np.ndarray, hexc: list[str] | None) -> dict:
+def _prepare_mesh_meta(vs: np.ndarray, tris: np.ndarray, hexc: np.ndarray | list[str] | None) -> dict:
     """Precompute bounding-box corners, unit face normals, RGB array & interleaved VBO data once."""
     vmin = vs.min(axis=0)
     vmax = vs.max(axis=0)
@@ -132,10 +137,13 @@ def _prepare_mesh_meta(vs: np.ndarray, tris: np.ndarray, hexc: list[str] | None)
     norms = (norms / nn[:, None]).astype(np.float32)
 
     if hexc is not None and len(hexc) == len(tris):
-        rgb_u8 = np.array(
-            [[int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)] for h in hexc],
-            dtype=np.uint8,
-        )
+        if isinstance(hexc, np.ndarray):
+            rgb_u8 = np.asarray(hexc, dtype=np.uint8)
+        else:
+            rgb_u8 = np.array(
+                [[int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)] for h in hexc],
+                dtype=np.uint8,
+            )
     else:
         rgb_u8 = np.tile(np.array([[128, 140, 165]], dtype=np.uint8), (len(tris), 1))
     rgb_f = (rgb_u8.astype(np.float32)) / 255.0
@@ -1010,6 +1018,8 @@ class PoseCanvasWidget(QWidget):
             info += f" · 跟随 物体 {fidx + 1}" + (" (含朝向)" if rot_follow else "")
         if paused:
             info += " · 已暂停"
+        if self._pv._mesh_pending:
+            info += f" · 模型加载中 ({len(self._pv._mesh_pending)})…"
         p.setPen(muted)
         p.setFont(QFont(cfg.get("font_family", "Noto Sans CJK SC"), 9))
         p.drawText(18, h - 18, info)
@@ -1067,6 +1077,12 @@ class PoseView(QWidget):
         self._paused = False
         self._mesh_cache: dict = {}
         self._mesh_meta: dict[int, dict] = {}
+        self._mesh_pending: set[tuple] = set()
+        self._mesh_futures: dict[tuple, tuple[str, Path, Future]] = {}
+        self._mesh_pool: ProcessPoolExecutor | None = None
+        self._mesh_poll_timer = QTimer(self)
+        self._mesh_poll_timer.setInterval(30)
+        self._mesh_poll_timer.timeout.connect(self._drain_mesh_queue)
         self.obj_trails: dict[int, deque] = {}
 
         # Full-bleed 3D canvas inside 0-margin layout (drawer floats over right edge for live blur)
@@ -1694,7 +1710,87 @@ class PoseView(QWidget):
             hi_e.setText(f"{c + span:.4g}")
         self.canvas.update()
 
-    def mesh_meta_for(self, tris: np.ndarray, vs: np.ndarray, hexc: list[str] | None) -> dict:
+    @staticmethod
+    def _mesh_cache_path(path: str, mtime_ns: int, size: int, max_tris: int) -> Path:
+        digest = hashlib.sha1(
+            f"v2|{os.path.abspath(path)}|{mtime_ns}|{size}|{max_tris}".encode("utf-8")
+        ).hexdigest()
+        return _config_path().parent / "mesh_cache" / f"{digest}.npz"
+
+    @staticmethod
+    def _read_mesh_disk_cache(cpath: Path):
+        with np.load(cpath, allow_pickle=False) as data:
+            v = data["v"].astype(np.float64)
+            t = data["t"].astype(np.int64)
+            c = data["c"].astype(np.uint8) if "c" in data else None
+        return v, t, c
+
+    @staticmethod
+    def _write_mesh_disk_cache(cpath: Path, v: np.ndarray, t: np.ndarray, c: np.ndarray | None) -> None:
+        write_mesh_cache(cpath, v, t, c)
+
+    @classmethod
+    def _load_and_prepare(cls, path: str, cpath: Path, max_tris: int):
+        if cpath.exists():
+            try:
+                v, t, c = cls._read_mesh_disk_cache(cpath)
+                meta = _prepare_mesh_meta(v, t, c)
+                return (v, t, c), meta, True
+            except Exception:  # noqa: BLE001
+                pass
+        v, t, c = load_mesh(path, max_tris=max_tris)
+        meta = _prepare_mesh_meta(v, t, c)
+        try:
+            write_mesh_cache(cpath, v, t, c)
+        except Exception:  # noqa: BLE001
+            pass
+        return (v, t, c), meta, False
+
+    def _drain_mesh_queue(self) -> None:
+        loaded_any = False
+        done_keys = [k for k, (_p, _cp, fut) in self._mesh_futures.items() if fut.done()]
+        for key in done_keys:
+            path, cpath, fut = self._mesh_futures.pop(key)
+            self._mesh_pending.discard(key)
+            mesh = None
+            err = None
+            try:
+                _cp_out, err = fut.result()
+                if err is None and cpath.exists():
+                    v, t, c = self._read_mesh_disk_cache(cpath)
+                    meta = _prepare_mesh_meta(v, t, c)
+                    mesh = (v, t, c)
+                    self._mesh_meta[id(t)] = meta
+                    self._log(f"加载模型 {Path(path).name}: {len(v)} 顶 / {len(t)} 面", "info")
+                elif err is not None:
+                    self._log(f"模型载入失败 {Path(path).name}: {err}", "error")
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"模型载入失败 {Path(path).name}: {exc}", "error")
+            self._mesh_cache[key] = mesh
+            loaded_any = True
+        if not self._mesh_pending:
+            self._mesh_poll_timer.stop()
+        if loaded_any:
+            self.canvas.update()
+
+    def cleanup(self) -> None:
+        self._mesh_poll_timer.stop()
+        for _p, _cp, fut in self._mesh_futures.values():
+            fut.cancel()
+        self._mesh_futures.clear()
+        self._mesh_pending.clear()
+        if self._mesh_pool is not None:
+            procs = list(getattr(self._mesh_pool, "_processes", {}).values())
+            self._mesh_pool.shutdown(wait=False, cancel_futures=True)
+            for proc in procs:
+                try:
+                    proc.terminate()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._mesh_pool = None
+        self.canvas.cleanup()
+
+    def mesh_meta_for(self, tris: np.ndarray, vs: np.ndarray, hexc: np.ndarray | list[str] | None) -> dict:
         mid = id(tris)
         meta = self._mesh_meta.get(mid)
         if meta is None:
@@ -1706,24 +1802,40 @@ class PoseView(QWidget):
         if not path:
             return None
         try:
-            mt = Path(path).stat().st_mtime
+            st = Path(path).stat()
         except OSError:
             return None
         max_tris = max(500, min(30000, int(max_tris)))
-        key = (path, mt, max_tris)
+        key = (path, st.st_mtime_ns, st.st_size, max_tris)
         if key in self._mesh_cache:
             return self._mesh_cache[key]
-        try:
-            v, t, c = load_mesh(path, max_tris=max_tris)
-            hexc = [f"#{int(r):02x}{int(g):02x}{int(b):02x}" for r, g, b in c] if c is not None else None
-            mesh = (v, t, hexc)
-            self._mesh_meta[id(t)] = _prepare_mesh_meta(v, t, hexc)
-            self._log(f"载入模型 {Path(path).name}: {len(v)} 顶 / {len(t)} 面", "info")
-        except Exception as exc:  # noqa: BLE001
-            self._log(f"模型载入失败 {Path(path).name}: {exc}", "error")
-            mesh = None
-        self._mesh_cache[key] = mesh
-        return mesh
+
+        cpath = self._mesh_cache_path(path, st.st_mtime_ns, st.st_size, max_tris)
+        # Disk cache hits (~1-2ms) and small models (<=512KB) load synchronously for instant display;
+        # heavy multi-MB 3MF/STL meshes run in spawned worker processes (0 GIL impact on UI/GL).
+        if cpath.exists() or st.st_size <= 512_000:
+            try:
+                mesh, meta, _ = self._load_and_prepare(path, cpath, max_tris)
+                self._mesh_meta[id(mesh[1])] = meta
+                self._log(f"载入模型 {Path(path).name}: {len(mesh[0])} 顶 / {len(mesh[1])} 面", "info")
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"模型载入失败 {Path(path).name}: {exc}", "error")
+                mesh = None
+            self._mesh_cache[key] = mesh
+            return mesh
+
+        if key not in self._mesh_pending:
+            self._mesh_pending.add(key)
+            if self._mesh_pool is None:
+                self._mesh_pool = ProcessPoolExecutor(
+                    max_workers=min(3, max(1, (os.cpu_count() or 2) // 2)),
+                    mp_context=mp.get_context("spawn"),
+                )
+            fut = self._mesh_pool.submit(build_mesh_cache_file, path, str(cpath), max_tris)
+            self._mesh_futures[key] = (path, cpath, fut)
+            if not self._mesh_poll_timer.isActive():
+                self._mesh_poll_timer.start()
+        return None
 
     def _solve_obj(self, d: dict):
         pos = np.zeros(3)

@@ -1343,7 +1343,7 @@ class LiveDebugMainWindow(QWidget):
                 pass
             self.backend = None
         self.wave_view.canvas.cleanup()
-        self.pose_view.canvas.cleanup()
+        self.pose_view.cleanup()
         self.pose_view.store_current()
         self.cfg["pose_objects"] = self.pose_view.pose_objs[:10]
         if self.pose_view.pose_objs:

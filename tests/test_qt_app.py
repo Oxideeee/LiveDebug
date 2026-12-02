@@ -468,8 +468,81 @@ class TestQtAppIntegration(unittest.TestCase):
                     f"closer blue mesh should occlude farther red mesh, got {sample_c.name()}",
                 )
             finally:
-                pv.canvas.cleanup()
+                pv.cleanup()
                 pv.close()
+
+    def test_pose_large_mesh_async_load_and_disk_cache(self) -> None:
+        from pathlib import Path
+        from PySide6.QtTest import QTest
+        from live_debug.qt_pose import PoseView
+
+        # Write a binary STL > 512 KB (>10,500 tris) to trigger non-blocking spawned worker + .npz cache
+        n_tris = 10_500
+        buf = bytearray(80 + 4 + n_tris * 50)
+        struct.pack_into("<I", buf, 80, n_tris)
+        off = 84
+        for i in range(n_tris):
+            dx = (i % 100) * 0.01
+            dy = (i // 100) * 0.01
+            struct.pack_into(
+                "<12fH", buf, off,
+                0.0, 0.0, 1.0,
+                dx, dy, 0.0,
+                dx + 0.008, dy, 0.0,
+                dx, dy + 0.008, 0.0,
+                0,
+            )
+            off += 50
+
+        with tempfile.TemporaryDirectory() as td:
+            stl_path = Path(td) / "big_grid.stl"
+            stl_path.write_bytes(buf)
+            self.assertGreater(stl_path.stat().st_size, 512_000)
+
+            cfg = dict(DARK_THEME)
+            pv1 = PoseView(
+                get_symbol_names=lambda: [],
+                get_latest_var=lambda _n: None,
+                get_cfg=lambda: cfg,
+                remember_dir=lambda _p, _k="model": None,
+                last_dir=lambda _k="model": "",
+                log_fn=lambda _m, _l="info": None,
+            )
+            try:
+                t0 = time.perf_counter()
+                res0 = pv1.mesh_for(str(stl_path), max_tris=2000)
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertIsNone(res0)
+                self.assertLess(dt_ms, 200.0)
+                self.assertEqual(len(pv1._mesh_pending), 1)
+
+                t_wait = time.perf_counter()
+                while pv1._mesh_pending and (time.perf_counter() - t_wait) < 15.0:
+                    QTest.qWait(30)
+                self.assertEqual(len(pv1._mesh_pending), 0)
+                loaded = pv1.mesh_for(str(stl_path), max_tris=2000)
+                self.assertIsNotNone(loaded)
+                self.assertLessEqual(len(loaded[1]), 2000 * 1.3)
+            finally:
+                pv1.cleanup()
+                pv1.close()
+
+            # Fresh PoseView must hit persisted .npz disk cache synchronously
+            pv2 = PoseView(
+                get_symbol_names=lambda: [],
+                get_latest_var=lambda _n: None,
+                get_cfg=lambda: cfg,
+                remember_dir=lambda _p, _k="model": None,
+                last_dir=lambda _k="model": "",
+                log_fn=lambda _m, _l="info": None,
+            )
+            try:
+                cached = pv2.mesh_for(str(stl_path), max_tris=2000)
+                self.assertIsNotNone(cached)
+                self.assertEqual(len(pv2._mesh_pending), 0)
+            finally:
+                pv2.cleanup()
+                pv2.close()
 
 
 if __name__ == "__main__":
