@@ -1,0 +1,1193 @@
+"""Material Design 3 (M3) QSS theme builder, frosted-glass gradients, QPalette & menus."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+    QRegion,
+)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QPushButton,
+    QTreeView,
+    QVBoxLayout,
+    QWidget,
+)
+
+# Material Design 3 harmonic 80/40 swatches
+PRESET_COLORS = [
+    "#FFFFFF", "#E2E2E9", "#8E9099", "#44474F", "#1D2026", "#111318",
+    "#F2B8B5", "#E46962", "#FFB787", "#FDD663", "#81C995", "#34A853",
+    "#7BDFF2", "#A8C7FA", "#4D7CFE", "#2B5BB5", "#D0BCFF", "#F48FB1",
+    "#FF897D", "#F9AB00", "#A8DAB5", "#4FD8EB", "#8AB4F8", "#9AA0A6",
+]
+
+_ASSETS = Path(__file__).resolve().parent.parent / "assets"
+_FROSTED_GRAB_DEPTH = 0
+_BACKDROP_PIX_CACHE: dict[tuple, QPixmap] = {}
+
+
+def is_frosted_grab() -> bool:
+    """Return True while paint_frosted_glass is capturing a backdrop snapshot."""
+    return _FROSTED_GRAB_DEPTH > 0
+
+
+def _backdrop_state_sig(backdrop: QWidget | None) -> tuple:
+    """Return a cheap generation signature of a canvas or stacked stage."""
+    if backdrop is None:
+        return (0,)
+    gen = getattr(backdrop, "_paint_gen", None)
+    if isinstance(gen, int):
+        return (gen,)
+    cur_fn = getattr(backdrop, "currentWidget", None)
+    if callable(cur_fn):
+        cur = cur_fn()
+        if cur is not None:
+            c = getattr(cur, "canvas", None)
+            cgen = getattr(c, "_paint_gen", 0) if c is not None else 0
+            drw = getattr(cur, "drawer", None)
+            dx = (drw.x(), drw.width()) if (drw is not None and drw.isVisible()) else (-1, 0)
+            return (id(cur), cgen, dx)
+    return (0,)
+
+
+def _fast_copy_canvas_backdrop(backdrop: QWidget, src: QRect) -> QPixmap | None:
+    """Copy a backdrop crop directly from an already-rendered canvas _frame_pix (avoids QWidget.grab)."""
+    canvas = backdrop if hasattr(backdrop, "_frame_pix") else None
+    mapped_src = src
+    if canvas is None:
+        cur_fn = getattr(backdrop, "currentWidget", None)
+        if not callable(cur_fn):
+            return None
+        cur = cur_fn()
+        c = getattr(cur, "canvas", None) if cur is not None else None
+        if c is None or getattr(c, "_frame_pix", None) is None:
+            return None
+        drw = getattr(cur, "drawer", None)
+        if drw is not None and drw.isVisible() and src.intersects(drw.geometry()):
+            return None
+        tbtn = getattr(cur, "toggle_btn", None)
+        if tbtn is not None and tbtn.isVisible() and src.intersects(tbtn.geometry()):
+            return None
+        mapped_src = src.translated(-c.pos())
+        if not c.rect().contains(mapped_src):
+            return None
+        canvas = c
+    fpix = getattr(canvas, "_frame_pix", None)
+    if fpix is None or not canvas.rect().contains(mapped_src):
+        return None
+    fdpr = float(fpix.devicePixelRatio()) or 1.0
+    psrc = QRect(
+        max(0, int(round(mapped_src.x() * fdpr))),
+        max(0, int(round(mapped_src.y() * fdpr))),
+        max(1, int(round(mapped_src.width() * fdpr))),
+        max(1, int(round(mapped_src.height() * fdpr))),
+    ).intersected(fpix.rect())
+    if psrc.width() < 2 or psrc.height() < 2:
+        return None
+    out = fpix.copy(psrc)
+    out.setDevicePixelRatio(fdpr)
+    return out
+
+
+def hex_to_rgba(hex_col: str, alpha: int = 232) -> str:
+    """Convert #RRGGBB into CSS rgba(r, g, b, a)."""
+    c = QColor(hex_col)
+    if not c.isValid():
+        c = QColor("#191E2B")
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
+
+
+def _blend_hex(c1: str, c2: str, t: float) -> QColor:
+    a, b = QColor(c1), QColor(c2)
+    if not a.isValid():
+        a = QColor("#264170")
+    if not b.isValid():
+        b = QColor("#2A2E39")
+    return QColor(
+        int(a.red() * (1 - t) + b.red() * t),
+        int(a.green() * (1 - t) + b.green() * t),
+        int(a.blue() * (1 - t) + b.blue() * t),
+    )
+
+
+def _rgba_str(c: QColor, alpha: int) -> str:
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
+
+
+def frosted_gradient_css(cfg: dict, radius: int = 16, alpha: int = 165) -> str:
+    """Theme-tinted translucent gradient -> sheer frosted transparency CSS fill (no gray stop)."""
+    is_dark = cfg.get("theme", "dark") == "dark"
+    tint_src = cfg.get("primary_container") or cfg.get("accent") or "#264170"
+    base_src = cfg.get("side_bg") or ("#191E2B" if is_dark else "#D6DCE9")
+
+    c0 = _blend_hex(tint_src, base_src, 0.25 if is_dark else 0.20)
+    c1 = _blend_hex(tint_src, base_src, 0.62 if is_dark else 0.55)
+    c2 = QColor(base_src)
+    if not c2.isValid():
+        c2 = QColor("#191E2B" if is_dark else "#D6DCE9")
+
+    a0 = max(60, min(255, alpha))
+    a1 = max(35, int(a0 * 0.56))
+    a2 = max(24, int(a0 * 0.24))
+
+    hi_border = "rgba(255, 255, 255, 52)" if is_dark else "rgba(255, 255, 255, 195)"
+    return (
+        f"background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+        f"stop:0 {_rgba_str(c0, a0)}, "
+        f"stop:0.52 {_rgba_str(c1, a1)}, "
+        f"stop:1 {_rgba_str(c2, a2)}); "
+        f"border: 1px solid {hi_border}; "
+        f"border-radius: {radius}px;"
+    )
+
+
+def hud_surface_style(_cfg: dict) -> str:
+    """Keep HUD shell transparent so paintEvent renders live blurred frosted glass."""
+    return "QFrame#hudCard { background: transparent; border: none; }"
+
+
+def drawer_surface_style(_cfg: dict) -> str:
+    """Keep 3D drawer shell transparent so paintEvent renders live blurred frosted glass."""
+    return "QFrame#poseDrawer { background: transparent; border: none; }"
+
+
+def _frosted_blur_image(pix: QPixmap, passes: int = 2, div: int = 6) -> QImage:
+    """Fast downsampled separable blur approximating Gaussian frosted glass."""
+    w, h = pix.width(), pix.height()
+    bw = max(10, w // div)
+    bh = max(10, h // div)
+    small = (
+        pix.scaled(bw, bh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        .toImage()
+        .convertToFormat(QImage.Format_RGBA8888)
+    )
+    bpl = small.bytesPerLine()
+    raw = np.frombuffer(small.constBits(), dtype=np.uint8, count=bh * bpl)
+    arr = raw.reshape(bh, bpl)[:, : bw * 4].reshape(bh, bw, 4).astype(np.float32)
+
+    for _ in range(max(1, passes)):
+        px = np.pad(arr, ((0, 0), (2, 2), (0, 0)), mode="edge")
+        arr = (
+            px[:, :-4] + px[:, 1:-3] + px[:, 2:-2] + px[:, 3:-1] + px[:, 4:]
+        ) * 0.2
+        py = np.pad(arr, ((2, 2), (0, 0), (0, 0)), mode="edge")
+        arr = (
+            py[:-4, :] + py[1:-3, :] + py[2:-2, :] + py[3:-1, :] + py[4:, :]
+        ) * 0.2
+
+    out = np.ascontiguousarray(np.clip(arr, 0.0, 255.0).astype(np.uint8))
+    return QImage(out.data, bw, bh, bw * 4, QImage.Format_RGBA8888).copy()
+
+
+def _glass_clip_path(w: float, h: float, radius: float, round_right: bool) -> QPainterPath:
+    path = QPainterPath()
+    if round_right:
+        path.addRoundedRect(QRectF(0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0)), radius, radius)
+        return path
+    r = min(radius, max(2.0, min(w, h) * 0.45))
+    x0, y0, x1, y1 = 0.5, 0.5, max(1.5, w - 0.5), max(1.5, h - 0.5)
+    path.moveTo(x1, y0)
+    path.lineTo(x0 + r, y0)
+    path.quadTo(x0, y0, x0, y0 + r)
+    path.lineTo(x0, y1 - r)
+    path.quadTo(x0, y1, x0 + r, y1)
+    path.lineTo(x1, y1)
+    path.closeSubpath()
+    return path
+
+
+def paint_frosted_glass(
+    widget: QWidget,
+    painter: QPainter,
+    backdrop: QWidget | None,
+    cfg: dict,
+    radius: float = 16.0,
+    round_right: bool = True,
+    popup: bool = False,
+    use_cache: bool = False,
+) -> None:
+    """Render live blurred backdrop + theme-tinted gradient fading into blurry transparency."""
+    w, h = float(widget.width()), float(widget.height())
+    if w < 4.0 or h < 4.0 or getattr(widget, "_in_frosted_grab", False):
+        return
+
+    is_dark = cfg.get("theme", "dark") == "dark"
+    clip = _glass_clip_path(w, h, radius, round_right)
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.setClipPath(clip)
+
+    # 1. Translucent glass backing (stronger for dropdown popups so underlying text never overlaps)
+    fallback_col = QColor(cfg.get("side_bg", "#191E2B" if is_dark else "#D5DBE8"))
+    if popup:
+        fallback_col.setAlpha(212 if is_dark else 224)
+    else:
+        fallback_col.setAlpha(118 if is_dark else 138)
+    painter.fillRect(QRectF(0.0, 0.0, w, h), fallback_col)
+
+    # 2. Capture and blur the exact canvas/panel region directly underneath via grab(src)
+    if (
+        backdrop is not None
+        and backdrop.isVisible()
+        and not getattr(backdrop, "_in_frosted_grab", False)
+    ):
+        tl = backdrop.mapFromGlobal(widget.mapToGlobal(QPoint(0, 0)))
+        src = QRect(tl, widget.size()).intersected(backdrop.rect())
+        if src.width() > 6 and src.height() > 6:
+            global _FROSTED_GRAB_DEPTH
+            b_sig = _backdrop_state_sig(backdrop)
+            cached = getattr(widget, "_frosted_cache_data", None) if use_cache else None
+            cache_key = (
+                id(backdrop), tl.x(), tl.y(), src.x(), src.y(),
+                src.width(), src.height(), is_dark, cfg.get("theme_id", ""), b_sig,
+            )
+            if cached is not None and cached[0] == cache_key:
+                blurred = cached[1]
+            else:
+                pix = _fast_copy_canvas_backdrop(backdrop, src)
+                if pix is None:
+                    setattr(backdrop, "_in_frosted_grab", True)
+                    setattr(widget, "_in_frosted_grab", True)
+                    _FROSTED_GRAB_DEPTH += 1
+                    try:
+                        pix = backdrop.grab(src)
+                    finally:
+                        _FROSTED_GRAB_DEPTH = max(0, _FROSTED_GRAB_DEPTH - 1)
+                        setattr(widget, "_in_frosted_grab", False)
+                        setattr(backdrop, "_in_frosted_grab", False)
+                blurred = _frosted_blur_image(
+                    pix,
+                    passes=4 if popup else 2,
+                    div=9 if popup else 6,
+                )
+                if use_cache:
+                    setattr(widget, "_frosted_cache_data", (cache_key, blurred))
+            dst = QRectF(
+                float(src.x() - tl.x()),
+                float(src.y() - tl.y()),
+                float(src.width()),
+                float(src.height()),
+            )
+            painter.drawImage(dst, blurred)
+
+    # 3. Gradient tinted wash: theme color tint -> translucent frosted veil (denser for popups)
+    tint_src = cfg.get("primary_container") or cfg.get("accent") or ("#264170" if is_dark else "#BACDF7")
+    base_src = cfg.get("side_bg") or ("#191E2B" if is_dark else "#D6DCE9")
+    c0 = _blend_hex(tint_src, base_src, 0.22 if is_dark else 0.16)
+    c1 = _blend_hex(tint_src, base_src, 0.58 if is_dark else 0.50)
+    c2 = QColor(base_src)
+    if not c2.isValid():
+        c2 = QColor("#191E2B" if is_dark else "#D6DCE9")
+
+    if popup:
+        c0.setAlpha(204 if is_dark else 216)
+        c1.setAlpha(188 if is_dark else 202)
+        c2.setAlpha(172 if is_dark else 186)
+    else:
+        c0.setAlpha(132 if is_dark else 148)
+        c1.setAlpha(68 if is_dark else 84)
+        c2.setAlpha(20 if is_dark else 30)
+
+    grad = QLinearGradient(0.0, 0.0, w, h)
+    grad.setColorAt(0.0, c0)
+    grad.setColorAt(0.48, c1)
+    grad.setColorAt(1.0, c2)
+    painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
+    painter.restore()
+
+    # 4. Crisp specular glass edge border
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    b0 = QColor(255, 255, 255, (78 if popup else 62) if is_dark else (225 if popup else 205))
+    b1 = QColor(255, 255, 255, (32 if popup else 20) if is_dark else (130 if popup else 105))
+    bgrad = QLinearGradient(0.0, 0.0, w, h)
+    bgrad.setColorAt(0.0, b0)
+    bgrad.setColorAt(1.0, b1)
+    painter.setBrush(Qt.NoBrush)
+    painter.setPen(QPen(bgrad, 1.0))
+    painter.drawPath(clip)
+    painter.restore()
+
+
+def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
+    """Paint subtle low-delta blurred ambient gradient on Wave/Pose plot canvas (cached QPixmap)."""
+    w_i, h_i = int(round(rect.width())), int(round(rect.height()))
+    if w_i <= 0 or h_i <= 0:
+        return
+    is_dark = cfg.get("theme", "dark") == "dark"
+    plot_bg = cfg.get("plot_bg", "#131722" if is_dark else "#E4E8F1")
+    win_bg = cfg.get("win_bg", "#10131A" if is_dark else "#DDE2EE")
+    tint = cfg.get("primary_container") or cfg.get("accent") or ("#264170" if is_dark else "#BACDF7")
+    accent = cfg.get("accent") or tint
+    dev = painter.device()
+    dpr = float(dev.devicePixelRatioF()) if dev is not None and hasattr(dev, "devicePixelRatioF") else 1.0
+    key = (w_i, h_i, round(dpr, 2), is_dark, plot_bg, win_bg, tint, accent)
+    cached = _BACKDROP_PIX_CACHE.get(key)
+    if cached is not None:
+        painter.drawPixmap(QRectF(rect.x(), rect.y(), float(w_i), float(h_i)), cached, QRectF(0.0, 0.0, float(cached.width()), float(cached.height())))
+        return
+
+    pw, ph = max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr)))
+    pix = QPixmap(pw, ph)
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.transparent)
+    gp = QPainter(pix)
+    gp.setRenderHint(QPainter.Antialiasing, False)
+
+    w, h = float(w_i), float(h_i)
+    c_tl = _blend_hex(plot_bg, win_bg, 0.35)
+    c_mid = QColor(plot_bg)
+    c_br = _blend_hex(plot_bg, tint, 0.08 if is_dark else 0.10)
+
+    base_grad = QLinearGradient(0.0, 0.0, w, h)
+    base_grad.setColorAt(0.0, c_tl)
+    base_grad.setColorAt(0.55, c_mid)
+    base_grad.setColorAt(1.0, c_br)
+    gp.fillRect(QRectF(0.0, 0.0, w, h), base_grad)
+
+    # Wide diffuse radial blooms (gentle ~8% veil so grid lines & curves remain crisp)
+    span = max(w, h, 100.0)
+    b1 = _blend_hex(tint, accent, 0.30)
+    b1.setAlpha(24 if is_dark else 20)
+    g1 = QRadialGradient(w * 0.16, h * 0.18, span * 0.68)
+    g1.setColorAt(0.0, b1)
+    g1.setColorAt(1.0, QColor(b1.red(), b1.green(), b1.blue(), 0))
+    gp.fillRect(QRectF(0.0, 0.0, w, h), g1)
+
+    b2 = _blend_hex(accent, tint, 0.45)
+    b2.setAlpha(16 if is_dark else 15)
+    g2 = QRadialGradient(w * 0.84, h * 0.82, span * 0.62)
+    g2.setColorAt(0.0, b2)
+    g2.setColorAt(1.0, QColor(b2.red(), b2.green(), b2.blue(), 0))
+    gp.fillRect(QRectF(0.0, 0.0, w, h), g2)
+    gp.end()
+
+    if len(_BACKDROP_PIX_CACHE) >= 8:
+        _BACKDROP_PIX_CACHE.clear()
+    _BACKDROP_PIX_CACHE[key] = pix
+    painter.drawPixmap(QRectF(rect.x(), rect.y(), float(w_i), float(h_i)), pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+
+
+def make_pause_icon(color_hex: str) -> QIcon:
+    """Create a crisp theme-colored two-vertical-bars pause vector icon."""
+    c = QColor(color_hex)
+    if not c.isValid():
+        c = QColor("#E2E6F2")
+    icon = QIcon()
+    for mode, alpha in ((QIcon.Normal, 255), (QIcon.Disabled, 96)):
+        col = QColor(c)
+        col.setAlpha(alpha)
+        pix = QPixmap(24, 24)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(5.5, 4.5, 4.2, 15.0), 1.6, 1.6)
+        p.drawRoundedRect(QRectF(14.3, 4.5, 4.2, 15.0), 1.6, 1.6)
+        p.end()
+        icon.addPixmap(pix, mode, QIcon.Off)
+    return icon
+
+
+def _app_theme_cfg() -> dict:
+    app = QApplication.instance()
+    if app is not None:
+        cfg = app.property("_current_theme_cfg")
+        if isinstance(cfg, dict) and cfg:
+            return cfg
+    return {"theme": "dark", "side_bg": "#191E2B", "accent": "#8AB4F8", "primary_container": "#264170"}
+
+
+class _ComboGlassFilter(QObject):
+    """Paints a cached multi-layer blurred frosted glass background on QComboBoxPrivateContainer."""
+
+    def __init__(self, cont: QWidget, combo: QComboBox) -> None:
+        super().__init__(combo)
+        self._cont = cont
+        self._combo = combo
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if obj is not self._cont:
+            return False
+        t = event.type()
+        if t in (QEvent.Show, QEvent.Hide):
+            setattr(self._cont, "_frosted_cache_data", None)
+            return False
+        if t == QEvent.Paint:
+            p = QPainter(self._cont)
+            backdrop = self._combo.window() if self._combo is not None else None
+            paint_frosted_glass(
+                self._cont,
+                p,
+                backdrop=backdrop,
+                cfg=_app_theme_cfg(),
+                radius=12.0,
+                round_right=True,
+                popup=True,
+                use_cache=True,
+            )
+            return True
+        return False
+
+
+_GLASS_REFS: list[QObject] = []
+
+
+def _polish_combo_popup(cb: QComboBox) -> None:
+    """Attach frosted-blur backdrop and transparent viewport to QComboBox popup container."""
+    view = cb.view()
+    if view is None:
+        return
+    view.setFrameShape(QFrame.NoFrame)
+    view.setAutoFillBackground(False)
+    vp = view.viewport()
+    if vp is not None:
+        vp.setAutoFillBackground(False)
+        vp.setStyleSheet("background: transparent; border: none;")
+    cont = view.parentWidget()
+    if cont is not None and cont.inherits("QComboBoxPrivateContainer"):
+        cont.setObjectName("comboPopupFrame")
+        cont.setAutoFillBackground(False)
+        if not cont.testAttribute(Qt.WA_WState_Created):
+            cont.setAttribute(Qt.WA_TranslucentBackground, True)
+        cont.setStyleSheet("#comboPopupFrame { background: transparent; border: none; padding: 0px; }")
+        if cont.property("_glass_filter_installed") is not True:
+            gf = _ComboGlassFilter(cont, cb)
+            _GLASS_REFS.append(gf)
+            cb.destroyed.connect(lambda _o=None, ref=gf: _GLASS_REFS.remove(ref) if ref in _GLASS_REFS else None)
+            setattr(cb, "_combo_glass_filter", gf)
+            cont.setProperty("_glass_filter_installed", True)
+            cont.installEventFilter(gf)
+
+
+def _prepare_menu_translucent(menu: QMenu) -> None:
+    """Safely enable ARGB translucency on QMenu ONLY before native window creation."""
+    if menu.isVisible() or menu.testAttribute(Qt.WA_WState_Created):
+        return
+    flags = menu.windowFlags()
+    if not (flags & Qt.NoDropShadowWindowHint):
+        menu.setWindowFlags(flags | Qt.NoDropShadowWindowHint)
+    menu.setAutoFillBackground(False)
+    menu.setAttribute(Qt.WA_TranslucentBackground, True)
+
+
+class FrostedMenu(QMenu):
+    """QMenu painting a cached frosted-blur glass layer behind transparent action rows."""
+
+    def __init__(self, title_or_parent=None, parent: QWidget | None = None) -> None:
+        if isinstance(title_or_parent, str):
+            super().__init__(title_or_parent, parent)
+            host = parent.window() if parent is not None else None
+        else:
+            super().__init__(title_or_parent)
+            host = title_or_parent.window() if title_or_parent is not None else None
+        self.setObjectName("frostedMenu")
+        self._menu_cfg: dict = {}
+        self._backdrop_widget: QWidget | None = host
+        self._frosted_cache_data = None
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._frosted_cache_data = None
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._frosted_cache_data = None
+        super().hideEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        cfg = self._menu_cfg or _app_theme_cfg()
+        backdrop = self._backdrop_widget or (self.parentWidget().window() if self.parentWidget() else None)
+        paint_frosted_glass(
+            self,
+            p,
+            backdrop=backdrop,
+            cfg=cfg,
+            radius=12.0,
+            round_right=True,
+            popup=True,
+            use_cache=True,
+        )
+        p.end()
+        super().paintEvent(event)
+
+
+class PopupPolishFilter(QObject):
+    """App-wide Polish-time filter keeping QMenu & QComboBox popups clean without stuck grabs."""
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Polish:
+            if isinstance(obj, QMenu):
+                _prepare_menu_translucent(obj)
+            elif isinstance(obj, QComboBox):
+                _polish_combo_popup(obj)
+        return False
+
+
+def ensure_popup_filter(app: QApplication | None, cfg: dict | None = None) -> None:
+    """Install PopupPolishFilter idempotently on QApplication before building UI."""
+    if app is None:
+        return
+    if cfg is not None:
+        app.setProperty("_current_theme_cfg", dict(cfg))
+    if app.property("_popup_filter_installed") is not True:
+        flt = PopupPolishFilter(app)
+        app.setProperty("_popup_filter_obj", flt)
+        app.setProperty("_popup_filter_installed", True)
+        app.installEventFilter(flt)
+
+
+def apply_qt_palette(app: QApplication, cfg: dict) -> None:
+    """Apply M3 colors to QApplication QPalette and ensure clean ARGB popup styling."""
+    ensure_popup_filter(app, cfg)
+    is_dark = cfg.get("theme", "dark") == "dark"
+    p_cont = cfg.get("primary_container", "#264170" if is_dark else "#BACDF7")
+    on_p_cont = cfg.get("on_primary_container", "#DCE8FF" if is_dark else "#082254")
+    pal = QPalette()
+    pal.setColor(QPalette.Window, QColor(cfg["win_bg"]))
+    pal.setColor(QPalette.WindowText, QColor(cfg["fg"]))
+    pal.setColor(QPalette.Base, QColor(cfg["side_bg"]))
+    pal.setColor(QPalette.AlternateBase, QColor(cfg["win_bg"]))
+    pal.setColor(QPalette.Text, QColor(cfg["fg"]))
+    pal.setColor(QPalette.Button, QColor(cfg["btn_bg"]))
+    pal.setColor(QPalette.ButtonText, QColor(cfg["fg"]))
+    pal.setColor(QPalette.ToolTipBase, QColor(cfg["entry_bg"]))
+    pal.setColor(QPalette.ToolTipText, QColor(cfg["fg"]))
+    pal.setColor(QPalette.Highlight, QColor(p_cont))
+    pal.setColor(QPalette.HighlightedText, QColor(on_p_cont))
+    pal.setColor(QPalette.PlaceholderText, QColor(cfg["muted"]))
+    app.setPalette(pal)
+
+
+def make_themed_menu(parent: QWidget, cfg: dict) -> QMenu:
+    """Create a FrostedMenu anchored to top-level window with multi-layer blur & ARGB corners."""
+    host = parent.window() if parent is not None else None
+    menu = FrostedMenu(host)
+    style_menu(menu, cfg)
+    return menu
+
+
+def add_themed_submenu(parent_menu: QMenu, title: str, cfg: dict | None = None) -> QMenu:
+    """Add a frosted submenu child inheriting the top-level window backdrop."""
+    host = parent_menu._backdrop_widget if isinstance(parent_menu, FrostedMenu) else (
+        parent_menu.parentWidget().window() if parent_menu.parentWidget() else None
+    )
+    sub = FrostedMenu(title, parent_menu)
+    sub._backdrop_widget = host
+    parent_menu.addMenu(sub)
+    if cfg is not None:
+        style_menu(sub, cfg)
+    return sub
+
+
+def style_menu(menu: QMenu, cfg: dict) -> None:
+    """Apply theme colors & ARGB translucency on QMenu / FrostedMenu."""
+    _prepare_menu_translucent(menu)
+    if isinstance(menu, FrostedMenu):
+        menu._menu_cfg = dict(cfg)
+    is_dark = cfg.get("theme", "dark") == "dark"
+    bg = cfg.get("entry_bg", "#23293A" if is_dark else "#CFD6E6")
+    fg = cfg.get("fg", "#E6EAF4" if is_dark else "#181C26")
+    bd = cfg.get("border", "#3E4761" if is_dark else "#A8B2C8")
+    p_cont = cfg.get("primary_container", "#264170" if is_dark else "#BACDF7")
+    on_p_cont = cfg.get("on_primary_container", "#DCE8FF" if is_dark else "#082254")
+    pal = menu.palette()
+    pal.setColor(QPalette.Window, QColor(bg))
+    pal.setColor(QPalette.Base, QColor(bg))
+    pal.setColor(QPalette.WindowText, QColor(fg))
+    pal.setColor(QPalette.Text, QColor(fg))
+    pal.setColor(QPalette.Highlight, QColor(p_cont))
+    pal.setColor(QPalette.HighlightedText, QColor(on_p_cont))
+    menu.setPalette(pal)
+    if isinstance(menu, FrostedMenu):
+        menu.setStyleSheet(
+            f"QMenu#frostedMenu {{ background-color: transparent; color: {fg}; border: none; "
+            f"border-radius: 12px; padding: 6px; }}"
+            f"QMenu#frostedMenu::item {{ padding: 7px 16px; border-radius: 9px; "
+            f"background-color: transparent; color: {fg}; }}"
+            f"QMenu#frostedMenu::item:selected {{ background-color: {p_cont}; color: {on_p_cont}; }}"
+            f"QMenu#frostedMenu::separator {{ height: 1px; background-color: {bd}; margin: 4px 8px; }}"
+        )
+    else:
+        menu.setStyleSheet(
+            f"QMenu {{ background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+            f"border-radius: 12px; padding: 6px; }}"
+            f"QMenu::item {{ padding: 7px 16px; border-radius: 9px; background-color: transparent; color: {fg}; }}"
+            f"QMenu::item:selected {{ background-color: {p_cont}; color: {on_p_cont}; }}"
+            f"QMenu::separator {{ height: 1px; background-color: {bd}; margin: 4px 8px; }}"
+        )
+
+
+def build_qss(cfg: dict) -> str:
+    """Build global Material Design 3 Qt Style Sheet from cfg dictionary."""
+    fam = cfg.get("font_family", "Noto Sans CJK SC")
+    sz = int(cfg.get("font_size", 10))
+    log_sz = int(cfg.get("log_size", 9))
+    is_dark = cfg.get("theme", "dark") == "dark"
+
+    win_bg = cfg["win_bg"]
+    fg = cfg["fg"]
+    eb = cfg["entry_bg"]
+    pb = cfg["plot_bg"]
+    btn = cfg["btn_bg"]
+    bactive = cfg["btn_active"]
+    accent = cfg["accent"]
+    primary = cfg["primary"]
+    pactive = cfg["primary_active"]
+    on_primary = cfg.get("on_primary", "#062B66" if is_dark else "#FFFFFF")
+    p_cont = cfg.get("primary_container", "#264170" if is_dark else "#BACDF7")
+    on_p_cont = cfg.get("on_primary_container", "#DCE8FF" if is_dark else "#082254")
+    head = cfg["head_bg"]
+    side = cfg["side_bg"]
+    tab = cfg["tab_bg"]
+    sel = cfg["sel_bg"]
+    status = cfg["status_bg"]
+    hover = cfg["hover"]
+    muted = cfg["muted"]
+    border = cfg["border"]
+    ok = cfg["ok"]
+
+    up_svg = (_ASSETS / f"spin_up_{'dark' if is_dark else 'light'}.svg").as_posix()
+    dn_svg = (_ASSETS / f"spin_down_{'dark' if is_dark else 'light'}.svg").as_posix()
+
+    return f"""
+    * {{
+        font-family: "{fam}", "Noto Sans CJK SC", "Roboto", sans-serif;
+        font-size: {sz}pt;
+        color: {fg};
+    }}
+    QMainWindow, QDialog, QFileDialog, QWidget#root {{
+        background-color: {win_bg};
+    }}
+    QFrame#topbar {{
+        background-color: {head};
+        border-bottom: 1px solid {hex_to_rgba(border, 120)};
+    }}
+    QFrame#statusbar {{
+        background-color: {status};
+        border-top: 1px solid {hex_to_rgba(border, 120)};
+    }}
+    QFrame#popover, QFrame#drawer, QFrame#card {{
+        background-color: {side};
+        border: 1px solid {hex_to_rgba(border, 140)};
+        border-radius: 16px;
+    }}
+    QFrame#segWrap {{
+        background-color: {eb};
+        border: 1px solid {hex_to_rgba(border, 160)};
+        border-radius: 15px;
+    }}
+    QLabel {{
+        background: transparent;
+        border: none;
+    }}
+    QLabel#brand {{
+        font-size: {sz + 1}pt;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+        color: {fg};
+    }}
+    QLabel#section {{
+        font-size: {sz + 1}pt;
+        font-weight: 600;
+        color: {fg};
+    }}
+    QLabel#muted {{
+        color: {muted};
+        font-size: {max(8, sz - 1)}pt;
+    }}
+    QPushButton, QToolButton {{
+        background-color: {btn};
+        border: 1px solid {hex_to_rgba(border, 120)};
+        border-radius: 14px;
+        padding: 5px 14px;
+        font-weight: 500;
+        color: {fg};
+    }}
+    QPushButton:hover, QToolButton:hover {{
+        background-color: {bactive};
+    }}
+    QPushButton:disabled, QToolButton:disabled {{
+        background-color: {eb};
+        color: {hex_to_rgba(fg, 96)};
+        border-color: transparent;
+    }}
+    QToolButton {{
+        border-radius: 12px;
+        padding: 5px 9px;
+    }}
+    QPushButton#pill {{
+        background-color: {eb};
+        border: 1px solid {hex_to_rgba(border, 175)};
+        border-radius: 14px;
+        padding: 5px 14px;
+        color: {fg};
+        font-weight: 500;
+    }}
+    QPushButton#pill:hover {{
+        background-color: {hover};
+        border-color: {accent};
+    }}
+    QPushButton#dockHandle {{
+        background-color: {p_cont};
+        border: 1px solid {hex_to_rgba(accent, 140)};
+        border-radius: 14px;
+        padding: 6px 14px;
+        color: {on_p_cont};
+        font-weight: 600;
+    }}
+    QPushButton#dockHandle:hover {{
+        background-color: {primary};
+        color: {on_primary};
+    }}
+    QPushButton#primary {{
+        background-color: {primary};
+        border: 1px solid transparent;
+        border-radius: 14px;
+        padding: 5px 16px;
+        color: {on_primary};
+        font-weight: 600;
+    }}
+    QPushButton:default, QPushButton#primary:default {{
+        border-radius: 14px;
+    }}
+    QPushButton#primary:hover {{
+        background-color: {pactive};
+    }}
+    QPushButton#primary:disabled {{
+        background-color: {eb};
+        color: {hex_to_rgba(fg, 96)};
+    }}
+    QPushButton#tonalFab {{
+        background-color: {p_cont};
+        border: none;
+        border-radius: 11px;
+        color: {on_p_cont};
+        font-weight: 700;
+        padding: 0px;
+    }}
+    QPushButton#tonalFab:hover {{
+        background-color: {primary};
+        color: {on_primary};
+    }}
+    QPushButton#connected {{
+        background-color: {hex_to_rgba(ok, 45)};
+        border: 1px solid {hex_to_rgba(ok, 150)};
+        border-radius: 14px;
+        padding: 5px 14px;
+        color: {ok};
+        font-weight: 600;
+    }}
+    QPushButton#connected:hover {{
+        background-color: {hex_to_rgba(ok, 70)};
+    }}
+    QPushButton#ghost {{
+        background-color: transparent;
+        border: none;
+        color: {muted};
+        padding: 4px 10px;
+        border-radius: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#ghost:hover {{
+        background-color: {hover};
+        color: {fg};
+    }}
+    QPushButton#segBtn {{
+        background-color: transparent;
+        border: none;
+        border-radius: 13px;
+        padding: 5px 14px;
+        color: {muted};
+        font-weight: 600;
+    }}
+    QPushButton#segBtn:hover {{
+        background-color: {hover};
+        color: {fg};
+    }}
+    QPushButton#segBtn[active="true"] {{
+        background-color: {p_cont};
+        color: {on_p_cont};
+    }}
+    QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+        background-color: {eb};
+        border: 1px solid {hex_to_rgba(border, 160)};
+        border-radius: 11px;
+        padding: 5px 10px;
+        selection-background-color: {sel};
+        selection-color: {on_p_cont};
+    }}
+    QSpinBox, QDoubleSpinBox {{
+        padding-right: 26px;
+    }}
+    QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+        border: 1.5px solid {accent};
+    }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        subcontrol-origin: border;
+        subcontrol-position: top right;
+        width: 22px;
+        margin: 2px 3px 1px 0px;
+        border-radius: 6px;
+        background-color: {btn};
+        border: 1px solid {hex_to_rgba(border, 120)};
+    }}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        subcontrol-origin: border;
+        subcontrol-position: bottom right;
+        width: 22px;
+        margin: 1px 3px 2px 0px;
+        border-radius: 6px;
+        background-color: {btn};
+        border: 1px solid {hex_to_rgba(border, 120)};
+    }}
+    QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+    QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
+        background-color: {p_cont};
+        border-color: {accent};
+    }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+        image: url("{up_svg}");
+        width: 10px;
+        height: 10px;
+    }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+        image: url("{dn_svg}");
+        width: 10px;
+        height: 10px;
+    }}
+    QComboBox::drop-down {{
+        border: none;
+        width: 24px;
+        border-top-right-radius: 12px;
+        border-bottom-right-radius: 12px;
+    }}
+    QComboBox::down-arrow {{
+        image: url("{dn_svg}");
+        width: 11px;
+        height: 11px;
+    }}
+    QFrame#comboPopupFrame {{
+        background-color: transparent;
+        border: none;
+        padding: 0px;
+    }}
+    QComboBox QAbstractItemView {{
+        background-color: transparent;
+        border: none;
+        selection-background-color: {p_cont};
+        selection-color: {on_p_cont};
+        outline: none;
+        padding: 5px;
+    }}
+    QComboBox QAbstractItemView::item {{
+        padding: 5px 10px;
+        border-radius: 8px;
+        min-height: 22px;
+        background-color: transparent;
+        color: {fg};
+    }}
+    QComboBox QAbstractItemView::item:selected,
+    QComboBox QAbstractItemView::item:hover {{
+        background-color: {p_cont};
+        color: {on_p_cont};
+    }}
+    QMenu {{
+        background-color: {eb};
+        color: {fg};
+        border: 1px solid {border};
+        border-radius: 12px;
+        padding: 6px;
+    }}
+    QMenu::item {{
+        padding: 6px 14px;
+        border-radius: 8px;
+        background-color: transparent;
+        color: {fg};
+    }}
+    QMenu::item:selected {{
+        background-color: {p_cont};
+        color: {on_p_cont};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background-color: {border};
+        margin: 4px 8px;
+    }}
+    QCheckBox {{
+        spacing: 8px;
+        background: transparent;
+    }}
+    QCheckBox::indicator {{
+        width: 16px;
+        height: 16px;
+        border-radius: 5px;
+        border: 1.5px solid {muted};
+        background-color: transparent;
+    }}
+    QCheckBox::indicator:hover {{
+        border-color: {accent};
+    }}
+    QCheckBox::indicator:checked {{
+        background-color: {primary};
+        border-color: {primary};
+    }}
+    QTabWidget::pane {{
+        border: 1px solid {hex_to_rgba(border, 130)};
+        border-radius: 14px;
+        background-color: {side};
+        top: -1px;
+    }}
+    QTabBar::tab {{
+        background: transparent;
+        color: {muted};
+        padding: 8px 16px;
+        border-radius: 12px;
+        font-weight: 600;
+    }}
+    QTabBar::tab:selected {{
+        background-color: {p_cont};
+        color: {on_p_cont};
+    }}
+    QListView, QTreeView, QTreeWidget, QTableWidget, QTableView {{
+        background-color: {side};
+        alternate-background-color: {win_bg};
+        border: 1px solid {hex_to_rgba(border, 130)};
+        border-radius: 12px;
+        outline: none;
+    }}
+    QListView::item, QTreeView::item, QTreeWidget::item, QTableWidget::item, QTableView::item {{
+        padding: 5px 8px;
+        border-radius: 8px;
+    }}
+    QListView::item:selected, QTreeView::item:selected,
+    QTreeWidget::item:selected, QTableWidget::item:selected, QTableView::item:selected {{
+        background-color: {p_cont};
+        color: {on_p_cont};
+    }}
+    QListView::item:hover, QTreeView::item:hover,
+    QTreeWidget::item:hover, QTableWidget::item:hover, QTableView::item:hover {{
+        background-color: {hover};
+    }}
+    QHeaderView::section {{
+        background-color: {tab};
+        color: {muted};
+        border: none;
+        border-bottom: 1px solid {hex_to_rgba(border, 140)};
+        padding: 6px 10px;
+        font-weight: 600;
+    }}
+    QSplitter::handle {{
+        background-color: {hex_to_rgba(border, 100)};
+    }}
+    QPlainTextEdit#logBox {{
+        background-color: {pb};
+        border: none;
+        border-radius: 10px;
+        font-family: "JetBrains Mono", "Ubuntu Mono", "Noto Sans Mono CJK SC", monospace;
+        font-size: {log_sz}pt;
+    }}
+    QMenu {{
+        background-color: {eb};
+        color: {fg};
+        border: 1px solid {border};
+        border-radius: 12px;
+        padding: 6px;
+    }}
+    QMenu::item {{
+        padding: 7px 16px;
+        border-radius: 9px;
+        background-color: transparent;
+        color: {fg};
+    }}
+    QMenu::item:selected {{
+        background-color: {p_cont};
+        color: {on_p_cont};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background-color: {border};
+        margin: 4px 8px;
+    }}
+    QScrollArea, QScrollArea > QWidget > QWidget {{
+        background: transparent;
+        border: none;
+    }}
+    QScrollBar:vertical {{
+        background: transparent;
+        width: 7px;
+        margin: 4px 2px;
+    }}
+    QScrollBar::handle:vertical {{
+        background: {hex_to_rgba(border, 180)};
+        border-radius: 3px;
+        min-height: 24px;
+    }}
+    QScrollBar::handle:vertical:hover {{
+        background: {muted};
+    }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+        height: 0px;
+    }}
+    QScrollBar:horizontal {{
+        background: transparent;
+        height: 7px;
+        margin: 2px 4px;
+    }}
+    QScrollBar::handle:horizontal {{
+        background: {hex_to_rgba(border, 180)};
+        border-radius: 3px;
+        min-width: 24px;
+    }}
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+        width: 0px;
+    }}
+    """
+
+
+def _configure_file_dialog(dlg: QFileDialog) -> None:
+    dlg.setOption(QFileDialog.DontUseNativeDialog, True)
+    dlg.resize(860, 520)
+    tv = dlg.findChild(QTreeView, "treeView")
+    if tv is not None:
+        hdr = tv.header()
+        hdr.resizeSection(0, 310)
+        hdr.resizeSection(1, 90)
+        hdr.resizeSection(2, 110)
+
+
+def ask_open_file(parent: QWidget | None, title: str, directory: str,
+                  name_filter: str) -> str:
+    """Open an M3-themed non-native file chooser so file list matches app theme."""
+    dlg = QFileDialog(parent, title, directory, name_filter)
+    dlg.setFileMode(QFileDialog.ExistingFile)
+    dlg.setAcceptMode(QFileDialog.AcceptOpen)
+    _configure_file_dialog(dlg)
+    if dlg.exec() == QDialog.Accepted:
+        files = dlg.selectedFiles()
+        return files[0] if files else ""
+    return ""
+
+
+def ask_save_file(parent: QWidget | None, title: str, initial_path: str,
+                  name_filter: str) -> str:
+    """Open an M3-themed non-native save file chooser."""
+    dlg = QFileDialog(parent, title, initial_path, name_filter)
+    dlg.setFileMode(QFileDialog.AnyFile)
+    dlg.setAcceptMode(QFileDialog.AcceptSave)
+    _configure_file_dialog(dlg)
+    if dlg.exec() == QDialog.Accepted:
+        files = dlg.selectedFiles()
+        return files[0] if files else ""
+    return ""
+
+
+class ColorPickerDialog(QDialog):
+    """Material Design 3 swatch + hex input color picker dialog."""
+
+    def __init__(self, parent: QWidget | None, initial: str = "#8AB4F8",
+                 title: str = "选择颜色") -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setFixedWidth(316)
+        self.selected: str | None = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+
+        lbl = QLabel("颜色预设 / #RRGGBB")
+        lbl.setObjectName("muted")
+        lay.addWidget(lbl)
+
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        for i, col in enumerate(PRESET_COLORS):
+            btn = QPushButton()
+            btn.setFixedSize(36, 26)
+            btn.setAutoDefault(False)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet(
+                f"background-color: {col}; border: 1px solid rgba(255,255,255,48); border-radius: 13px; padding: 0px;"
+            )
+            btn.clicked.connect(lambda _=False, c=col: self.hex_edit.setText(c))
+            grid.addWidget(btn, i // 6, i % 6)
+        lay.addLayout(grid)
+
+        row = QHBoxLayout()
+        self.preview = QFrame()
+        self.preview.setFixedSize(34, 30)
+        self.hex_edit = QLineEdit(initial or "#8AB4F8")
+        self.hex_edit.textChanged.connect(self._sync_preview)
+        row.addWidget(self.preview)
+        row.addWidget(self.hex_edit, 1)
+        lay.addLayout(row)
+        self._sync_preview(self.hex_edit.text())
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = QPushButton("取消")
+        cancel_btn.setObjectName("ghost")
+        cancel_btn.setAutoDefault(False)
+        cancel_btn.clicked.connect(self.reject)
+        ok_btn = QPushButton("确定")
+        ok_btn.setObjectName("primary")
+        ok_btn.setAutoDefault(False)
+        ok_btn.clicked.connect(self._accept_color)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(ok_btn)
+        lay.addLayout(btns)
+
+    def _sync_preview(self, txt: str) -> None:
+        c = QColor(txt.strip())
+        if c.isValid() and txt.strip().startswith("#") and len(txt.strip()) == 7:
+            self.preview.setStyleSheet(
+                f"background-color: {c.name()}; border-radius: 10px; border: 1px solid #666;"
+            )
+
+    def _accept_color(self) -> None:
+        txt = self.hex_edit.text().strip()
+        if len(txt) == 7 and txt.startswith("#"):
+            try:
+                int(txt[1:], 16)
+                self.selected = txt
+                self.accept()
+            except ValueError:
+                return
+
+
+def choose_color_qt(parent: QWidget | None, initial: str = "#8AB4F8",
+                    title: str = "选择颜色") -> str | None:
+    """Open modal color picker and return chosen #RRGGBB or None."""
+    dlg = ColorPickerDialog(parent, initial=initial, title=title)
+    if dlg.exec() == QDialog.Accepted:
+        return dlg.selected
+    return None

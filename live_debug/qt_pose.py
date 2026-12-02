@@ -1,0 +1,1723 @@
+"""Full-screen PySide6 3D pose view with multi-object rendering and collapsible config drawer."""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPointF,
+    QRectF,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+)
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QImage,
+    QMatrix3x3,
+    QMatrix4x4,
+    QOffscreenSurface,
+    QOpenGLContext,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QSurfaceFormat,
+    QVector2D,
+    QVector3D,
+    QVector4D,
+)
+from PySide6.QtOpenGL import (
+    QOpenGLBuffer,
+    QOpenGLFramebufferObject,
+    QOpenGLFramebufferObjectFormat,
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+    QOpenGLVertexArrayObject,
+)
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .core import (
+    MODE_E1,
+    MODE_E3,
+    MODE_M4,
+    MODE_Q1,
+    MODE_Q4,
+    MODE_R9,
+    PALETTE,
+    _MODE_ALIASES,
+    _fnum,
+    _fmt_y,
+    euler_ryp_to_matrix,
+    quat_to_matrix,
+)
+from .mesh3mf import load_mesh
+from .qt_theme import (
+    ask_open_file,
+    choose_color_qt,
+    drawer_surface_style,
+    frosted_gradient_css,
+    hex_to_rgba,
+    is_frosted_grab,
+    paint_canvas_backdrop,
+    paint_frosted_glass,
+)
+
+
+def default_pose_obj() -> dict:
+    return {
+        "mode": MODE_Q1, "q": "", "qw": "", "qx": "", "qy": "", "qz": "",
+        "e": "", "roll": "", "yaw": "", "pitch": "", "r9": "", "m4": "",
+        "px": "", "py": "", "pz": "", "size": "0.5",
+        "model": "正方体", "fill": "实心", "file": "", "max_tris": "8000",
+        "color": "", "trail": "1", "trail_color": "",
+    }
+
+
+def norm_pose_obj(o) -> dict:
+    d = default_pose_obj()
+    if isinstance(o, dict):
+        for k in d:
+            if isinstance(o.get(k), str):
+                d[k] = o[k]
+    d["mode"] = _MODE_ALIASES.get(d["mode"], d["mode"])
+    return d
+
+
+def _shade(col: str, f: float) -> QColor:
+    c = QColor(col)
+    if not c.isValid():
+        c = QColor("#38bdf8")
+    r = max(0, min(255, int(c.red() * f)))
+    g = max(0, min(255, int(c.green() * f)))
+    b = max(0, min(255, int(c.blue() * f)))
+    return QColor(r, g, b)
+
+
+def _prepare_mesh_meta(vs: np.ndarray, tris: np.ndarray, hexc: list[str] | None) -> dict:
+    """Precompute bounding-box corners, unit face normals, RGB array & interleaved VBO data once."""
+    vmin = vs.min(axis=0)
+    vmax = vs.max(axis=0)
+    bounds8 = np.array(
+        [[x, y, z] for x in (vmin[0], vmax[0]) for y in (vmin[1], vmax[1]) for z in (vmin[2], vmax[2])],
+        dtype=np.float64,
+    )
+    a = vs[tris[:, 0]]
+    b = vs[tris[:, 1]]
+    c = vs[tris[:, 2]]
+    norms = np.cross(b - a, c - a)
+    nn = np.linalg.norm(norms, axis=1)
+    nn[nn < 1e-12] = 1.0
+    norms = (norms / nn[:, None]).astype(np.float32)
+
+    if hexc is not None and len(hexc) == len(tris):
+        rgb_u8 = np.array(
+            [[int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)] for h in hexc],
+            dtype=np.uint8,
+        )
+    else:
+        rgb_u8 = np.tile(np.array([[128, 140, 165]], dtype=np.uint8), (len(tris), 1))
+    rgb_f = (rgb_u8.astype(np.float32)) / 255.0
+
+    v_tri = vs[tris].astype(np.float32)
+    n_tri = np.repeat(norms[:, None, :], 3, axis=1)
+    c_tri = np.repeat(rgb_f[:, None, :], 3, axis=1)
+    tri_buf = np.ascontiguousarray(np.concatenate((v_tri, n_tri, c_tri), axis=2).reshape(-1, 9))
+    return {
+        "bounds8": bounds8,
+        "norms": norms,
+        "rgb_u8": rgb_u8,
+        "tri_buf": tri_buf,
+        "edge_buf": None,
+        "n_tris": int(len(tris)),
+    }
+
+
+def _mesh_edge_buf(vs: np.ndarray, tris: np.ndarray, meta: dict) -> np.ndarray:
+    buf = meta.get("edge_buf")
+    if buf is not None:
+        return buf
+    e01 = tris[:, [0, 1]]
+    e12 = tris[:, [1, 2]]
+    e20 = tris[:, [2, 0]]
+    edges = np.sort(np.vstack((e01, e12, e20)), axis=1)
+    uniq = np.unique(edges, axis=0)
+    buf = np.ascontiguousarray(vs[uniq].astype(np.float32).reshape(-1, 3))
+    meta["edge_buf"] = buf
+    return buf
+
+
+class _GLMeshRenderer:
+    """Offscreen 4x-MSAA OpenGL 3.3 Core VBO renderer for high-FPS 3D mesh visualization."""
+
+    _VS = """#version 330 core
+    layout(location = 0) in vec3 a_pos;
+    layout(location = 1) in vec3 a_norm;
+    layout(location = 2) in vec3 a_col;
+    uniform mat4 u_mvp;
+    uniform mat3 u_obj_rot;
+    uniform vec3 u_view_ny;
+    uniform vec3 u_light;
+    uniform vec4 u_ovr_rgba;
+    uniform vec2 u_flags;
+    out vec3 v_col;
+    void main() {
+        gl_Position = u_mvp * vec4(a_pos, 1.0);
+        if (u_flags.x > 0.5) {
+            v_col = u_ovr_rgba.rgb;
+        } else {
+            vec3 wn = normalize(u_obj_rot * a_norm);
+            float view_ny = dot(u_view_ny, a_norm);
+            float sh = 0.50 + 0.44 * abs(dot(wn, u_light)) + 0.08 * max(0.0, -view_ny);
+            vec3 base = (u_ovr_rgba.a > 0.5) ? u_ovr_rgba.rgb : a_col;
+            v_col = clamp(base * sh, 0.0, 1.0);
+        }
+    }"""
+
+    _FS = """#version 330 core
+    in vec3 v_col;
+    out vec4 frag;
+    void main() {
+        frag = vec4(v_col, 1.0);
+    }"""
+
+    def __init__(self) -> None:
+        self._ready: bool | None = None
+        self._ctx: QOpenGLContext | None = None
+        self._surf: QOffscreenSurface | None = None
+        self._prog: QOpenGLShaderProgram | None = None
+        self._fbo: QOpenGLFramebufferObject | None = None
+        self._fbo_w = 0
+        self._fbo_h = 0
+        self._vaos: dict[int, dict] = {}
+        self._locs: dict[str, int] = {}
+        self._light_vec = QVector3D(0.35, -0.55, 0.75).normalized()
+
+    def _ensure_init(self) -> bool:
+        if self._ready is not None:
+            return self._ready
+        try:
+            fmt = QSurfaceFormat()
+            fmt.setVersion(3, 3)
+            fmt.setProfile(QSurfaceFormat.CoreProfile)
+            ctx = QOpenGLContext()
+            ctx.setFormat(fmt)
+            if not ctx.create():
+                self._ready = False
+                return False
+            surf = QOffscreenSurface()
+            surf.setFormat(ctx.format())
+            surf.create()
+            if not surf.isValid() or not ctx.makeCurrent(surf):
+                self._ready = False
+                return False
+            try:
+                prog = QOpenGLShaderProgram()
+                if (
+                    not prog.addShaderFromSourceCode(QOpenGLShader.Vertex, self._VS)
+                    or not prog.addShaderFromSourceCode(QOpenGLShader.Fragment, self._FS)
+                    or not prog.link()
+                ):
+                    self._ready = False
+                    return False
+                fbo = self._make_fbo(256, 256)
+                if fbo is None or not fbo.isValid():
+                    self._ready = False
+                    return False
+                self._ctx = ctx
+                self._surf = surf
+                self._prog = prog
+                self._fbo = fbo
+                self._fbo_w, self._fbo_h = 256, 256
+                self._locs = {
+                    n: prog.uniformLocation(n)
+                    for n in ("u_mvp", "u_obj_rot", "u_view_ny", "u_light", "u_ovr_rgba", "u_flags")
+                }
+                self._ready = True
+                return True
+            finally:
+                ctx.doneCurrent()
+        except Exception:  # noqa: BLE001
+            self._ready = False
+            return False
+
+    def _make_fbo(self, w: int, h: int) -> QOpenGLFramebufferObject | None:
+        fmt = QOpenGLFramebufferObjectFormat()
+        fmt.setAttachment(QOpenGLFramebufferObject.Depth)
+        fmt.setSamples(4)
+        fbo = QOpenGLFramebufferObject(w, h, fmt)
+        if not fbo.isValid():
+            fmt.setSamples(0)
+            fbo = QOpenGLFramebufferObject(w, h, fmt)
+        return fbo
+
+    def _get_gpu_entry(self, key: int, vs: np.ndarray, tris: np.ndarray, meta: dict, wireframe: bool) -> dict:
+        entry = self._vaos.get(key)
+        if entry is None:
+            if len(self._vaos) > 12:
+                self._clear_vaos()
+            tri_buf: np.ndarray = meta["tri_buf"]
+            vao = QOpenGLVertexArrayObject()
+            vao.create()
+            vao.bind()
+            vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
+            vbo.create()
+            vbo.bind()
+            vbo.allocate(tri_buf.tobytes(), tri_buf.nbytes)
+            assert self._prog is not None
+            self._prog.enableAttributeArray(0)
+            self._prog.setAttributeBuffer(0, 0x1406, 0, 3, 36)
+            self._prog.enableAttributeArray(1)
+            self._prog.setAttributeBuffer(1, 0x1406, 12, 3, 36)
+            self._prog.enableAttributeArray(2)
+            self._prog.setAttributeBuffer(2, 0x1406, 24, 3, 36)
+            vao.release()
+            entry = {
+                "tri_vao": vao,
+                "tri_vbo": vbo,
+                "tri_cnt": int(len(tri_buf)),
+                "edge_vao": None,
+                "edge_vbo": None,
+                "edge_cnt": 0,
+            }
+            self._vaos[key] = entry
+        if wireframe and entry["edge_vao"] is None:
+            ebuf = _mesh_edge_buf(vs, tris, meta)
+            e_vao = QOpenGLVertexArrayObject()
+            e_vao.create()
+            e_vao.bind()
+            e_vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
+            e_vbo.create()
+            e_vbo.bind()
+            e_vbo.allocate(ebuf.tobytes(), ebuf.nbytes)
+            assert self._prog is not None
+            self._prog.enableAttributeArray(0)
+            self._prog.setAttributeBuffer(0, 0x1406, 0, 3, 12)
+            self._prog.disableAttributeArray(1)
+            self._prog.disableAttributeArray(2)
+            e_vao.release()
+            entry["edge_vao"] = e_vao
+            entry["edge_vbo"] = e_vbo
+            entry["edge_cnt"] = int(len(ebuf))
+        return entry
+
+    def _clear_vaos(self) -> None:
+        for entry in self._vaos.values():
+            for k in ("tri_vbo", "tri_vao", "edge_vbo", "edge_vao"):
+                obj = entry.get(k)
+                if obj is not None:
+                    obj.destroy()
+        self._vaos.clear()
+
+    def render_mesh(
+        self,
+        mesh_key: int,
+        vs: np.ndarray,
+        tris: np.ndarray,
+        meta: dict,
+        mvp_mat: np.ndarray,
+        obj_rot: np.ndarray,
+        view_ny_row: np.ndarray,
+        rw: int,
+        rh: int,
+        wireframe: bool,
+        use_override: bool,
+        override_rgb: tuple[float, float, float],
+    ) -> QImage | None:
+        if not self._ensure_init():
+            return None
+        assert self._ctx is not None and self._surf is not None and self._prog is not None
+        if not self._ctx.makeCurrent(self._surf):
+            return None
+        try:
+            need_w = max(64, ((rw + 63) // 64) * 64)
+            need_h = max(64, ((rh + 63) // 64) * 64)
+            if (
+                self._fbo is None
+                or rw > self._fbo_w
+                or rh > self._fbo_h
+                or self._fbo_w > need_w + 256
+                or self._fbo_h > need_h + 256
+            ):
+                self._fbo = self._make_fbo(need_w, need_h)
+                if self._fbo is None or not self._fbo.isValid():
+                    return None
+                self._fbo_w, self._fbo_h = need_w, need_h
+
+            self._fbo.bind()
+            gl = self._ctx.functions()
+            gl.glViewport(0, 0, rw, rh)
+            gl.glEnable(0x0C11)  # GL_SCISSOR_TEST
+            gl.glScissor(0, 0, rw, rh)
+            gl.glEnable(0x0B71)  # GL_DEPTH_TEST
+            gl.glDisable(0x0B44)  # GL_CULL_FACE
+            gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+            gl.glClear(0x4000 | 0x0100)  # COLOR | DEPTH
+
+            self._prog.bind()
+            entry = self._get_gpu_entry(mesh_key, vs, tris, meta, wireframe)
+            locs = self._locs
+            self._prog.setUniformValue(locs["u_mvp"], QMatrix4x4(mvp_mat.astype(np.float32).ravel().tolist()))
+            self._prog.setUniformValue(locs["u_obj_rot"], QMatrix3x3(obj_rot.astype(np.float32).ravel().tolist()))
+            self._prog.setUniformValue(locs["u_view_ny"], QVector3D(float(view_ny_row[0]), float(view_ny_row[1]), float(view_ny_row[2])))
+            self._prog.setUniformValue(locs["u_light"], self._light_vec)
+            self._prog.setUniformValue(locs["u_ovr_rgba"], QVector4D(override_rgb[0], override_rgb[1], override_rgb[2], 1.0 if use_override else 0.0))
+            self._prog.setUniformValue(locs["u_flags"], QVector2D(1.0 if wireframe else 0.0, 0.0))
+
+            if wireframe and entry["edge_vao"] is not None:
+                entry["edge_vao"].bind()
+                gl.glDrawArrays(0x0001, 0, entry["edge_cnt"])  # GL_LINES
+                entry["edge_vao"].release()
+            else:
+                entry["tri_vao"].bind()
+                gl.glDrawArrays(0x0004, 0, entry["tri_cnt"])  # GL_TRIANGLES
+                entry["tri_vao"].release()
+
+            self._prog.release()
+            gl.glDisable(0x0C11)
+            img = self._fbo.toImage(False)
+            self._fbo.release()
+            return img
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            self._ctx.doneCurrent()
+
+    def cleanup(self) -> None:
+        if self._ctx is not None and self._surf is not None and self._ctx.makeCurrent(self._surf):
+            try:
+                self._clear_vaos()
+                self._fbo = None
+                self._prog = None
+            finally:
+                self._ctx.doneCurrent()
+        self._ready = False
+
+
+class PoseCanvasWidget(QWidget):
+    """QPainter 3D orthographic projection canvas (left-drag rotate, right-drag pan, wheel zoom)."""
+
+    def __init__(self, pose_view: "PoseView", on_fps: Callable[[int], None] | None = None) -> None:
+        super().__init__()
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setFocusPolicy(Qt.ClickFocus)
+        self._pv = pose_view
+        self._on_fps = on_fps
+        self.az = -60.0
+        self.el = 25.0
+        self.panx = 0.0
+        self.pany = 0.0
+        self._drag_rot: tuple[float, float] | None = None
+        self._drag_pan: tuple[float, float] | None = None
+        self.pose_cost = 0.0
+        self._frame_pix: QPixmap | None = None
+        self._frame_key: tuple[int, int, float] = (0, 0, 1.0)
+        self._paint_gen: int = 0
+        self._fps_t0 = time.monotonic()
+        self._fps_n = 0
+        self._gl = _GLMeshRenderer()
+
+    def cleanup(self) -> None:
+        self._gl.cleanup()
+
+    def _tick_fps(self) -> None:
+        self._fps_n += 1
+        t2 = time.monotonic()
+        if t2 - self._fps_t0 >= 0.5:
+            fps = int(self._fps_n / (t2 - self._fps_t0))
+            self._fps_n = 0
+            self._fps_t0 = t2
+            if self._on_fps is not None:
+                self._on_fps(fps)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        pos = event.position()
+        if event.button() == Qt.LeftButton:
+            self._drag_rot = (pos.x(), pos.y())
+            self.setCursor(Qt.ClosedHandCursor)
+        elif event.button() == Qt.RightButton:
+            self._drag_pan = (pos.x(), pos.y())
+            self.setCursor(Qt.SizeAllCursor)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._drag_rot = None
+        elif event.button() == Qt.RightButton:
+            self._drag_pan = None
+        self.unsetCursor()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        pos = event.position()
+        if self._drag_rot is not None:
+            x0, y0 = self._drag_rot
+            self.az = (self.az + (pos.x() - x0) * 0.6) % 360.0
+            self.el = max(-89.0, min(89.0, self.el + (pos.y() - y0) * 0.6))
+            self._drag_rot = (pos.x(), pos.y())
+            self.update()
+        elif self._drag_pan is not None:
+            x0, y0 = self._drag_pan
+            self.panx += pos.x() - x0
+            self.pany += pos.y() - y0
+            self._drag_pan = (pos.x(), pos.y())
+            self.update()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        dy = event.angleDelta().y()
+        if dy == 0:
+            return
+        self._pv.zoom_world(0.85 if dy > 0 else 1.15)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        w, h = self.width(), self.height()
+        dpr = float(self.devicePixelRatioF()) if hasattr(self, "devicePixelRatioF") else 1.0
+        pw, ph = max(1, int(round(w * dpr))), max(1, int(round(h * dpr)))
+        f_key = (pw, ph, round(dpr, 2))
+        if is_frosted_grab() and self._frame_pix is not None and self._frame_key == f_key:
+            sp = QPainter(self)
+            sp.drawPixmap(0, 0, self._frame_pix)
+            return
+
+        t0 = time.monotonic()
+        if self._frame_pix is None or self._frame_key != f_key:
+            self._frame_pix = QPixmap(pw, ph)
+            self._frame_pix.setDevicePixelRatio(dpr)
+            self._frame_key = f_key
+
+        cfg = self._pv.get_cfg()
+        p = QPainter(self._frame_pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
+        if w < 60 or h < 60:
+            p.end()
+            sp = QPainter(self)
+            sp.drawPixmap(0, 0, self._frame_pix)
+            return
+
+        fg = QColor(cfg.get("plot_fg", "#ededf0"))
+        muted = QColor(cfg.get("muted", "#8a8a98"))
+        gridc = QColor(cfg.get("grid", "#20202a"))
+
+        self._pv.store_current()
+        items = self._pv.solve_all_objects()
+        sel = max(0, min(self._pv.pose_sel, len(items) - 1))
+
+        lim_x, lim_y, lim_z = self._pv.axis_limits()
+        bounds_mid = np.array([
+            (lim_x[0] + lim_x[1]) / 2.0,
+            (lim_y[0] + lim_y[1]) / 2.0,
+            (lim_z[0] + lim_z[1]) / 2.0,
+        ])
+        span = max(lim_x[1] - lim_x[0], lim_y[1] - lim_y[0], lim_z[1] - lim_z[0]) or 1.0
+        scale = 0.36 * min(w, h) / span
+
+        fidx = self._pv.follow_idx
+        following = (0 <= fidx < len(items))
+        cam_center = np.asarray(items[fidx][2], dtype=float) if following else bounds_mid
+        rot_follow = bool(following and self._pv.follow_rot and items[fidx][3] is not None)
+        R_cam = items[fidx][3] if rot_follow else np.eye(3)
+        R_view = R_cam.T
+        tick_step = span / 5.0
+        # Main world coordinate axes stay fixed at bounds_mid (do not translate with followed object)
+        ax_mid = bounds_mid
+
+        az, el = math.radians(self.az), math.radians(self.el)
+        ca, sa = math.cos(az), math.sin(az)
+        ce, se = math.cos(el), math.sin(el)
+
+        def proj_dir(vec):
+            v = R_view @ vec if rot_follow else vec
+            x1 = v[0] * ca - v[1] * sa
+            y1 = v[0] * sa + v[1] * ca
+            z1 = v[2]
+            y2 = y1 * ce - z1 * se
+            z2 = y1 * se + z1 * ce
+            return x1, y2, z2
+
+        def proj(pt):
+            return proj_dir(pt - cam_center)
+
+        cx = w / 2.0 + self.panx
+        cy = h / 2.0 + self.pany
+
+        def sx(pt) -> tuple[float, float]:
+            x1, _y2, z2 = proj(pt)
+            return cx + x1 * scale, cy - z2 * scale
+
+        def line3d(a, b, col: QColor, width: float = 1.0) -> None:
+            ax, ay = sx(a)
+            bx, by = sx(b)
+            p.setPen(QPen(col, width))
+            p.drawLine(QPointF(ax, ay), QPointF(bx, by))
+
+        axcol = (QColor("#ef4444"), QColor("#22c55e"), QColor("#38bdf8"))
+        ax_ext = span * 1.2
+        p.setFont(QFont("JetBrains Mono", 9, QFont.Bold))
+        for i in range(3):
+            lo = np.array(ax_mid)
+            hi = np.array(ax_mid)
+            lo[i] = ax_mid[i] - ax_ext
+            hi[i] = ax_mid[i] + ax_ext
+            line3d(lo, hi, gridc, 1.0)
+            lab = np.array(ax_mid)
+            lab[i] = ax_mid[i] + ax_ext + span * 0.03
+            lx, ly = sx(lab)
+            p.setPen(axcol[i])
+            p.drawText(QPointF(lx - 4, ly + 4), "XYZ"[i])
+
+        # Axis ticks on fixed main world axes (screen-space perpendicular handles any camera R_cam)
+        e_ax = (np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]))
+        p.setFont(QFont("JetBrains Mono", 7))
+        p0_scr = np.array(sx(ax_mid))
+        for i in range(3):
+            p1_scr = np.array(sx(ax_mid + e_ax[i]))
+            ax_vec = p1_scr - p0_scr
+            ax_len = float(np.linalg.norm(ax_vec))
+            if ax_len < 1e-6:
+                continue
+            ps = np.array([-ax_vec[1] / ax_len, ax_vec[0] / ax_len])
+            for k in range(-2, 3):
+                tv = ax_mid[i] + tick_step * k
+                pt = np.array(ax_mid)
+                pt[i] = tv
+                x0, y0 = sx(pt)
+                p.setPen(QPen(gridc, 1.0))
+                p.drawLine(
+                    QPointF(x0 - ps[0] * 3.0, y0 - ps[1] * 3.0),
+                    QPointF(x0 + ps[0] * 3.0, y0 + ps[1] * 3.0),
+                )
+                p.setPen(muted)
+                p.drawText(QPointF(x0 + ps[0] * 7.0, y0 + ps[1] * 7.0 + 3.0), _fmt_y(tv, span))
+
+        # Trails (frozen while paused so rotating camera preserves trajectory)
+        now_t = time.monotonic()
+        paused = bool(self._pv._paused)
+        for idx, d, pos, _R, _wait in items:
+            try:
+                tsec = min(60.0, max(0.1, float(str(d.get("trail", "1")) or "1")))
+            except ValueError:
+                tsec = 1.0
+            tr = self._pv.obj_trails.setdefault(idx, deque())
+            if not paused:
+                tr.append((now_t, np.asarray(pos, dtype=float).copy()))
+                while tr and now_t - tr[0][0] > tsec:
+                    tr.popleft()
+            if len(tr) >= 2:
+                tc = QColor(d.get("trail_color") or PALETTE[idx % len(PALETTE)])
+                p.setPen(QPen(tc, 1.4))
+                pts = [QPointF(*sx(np.asarray(pp, dtype=float))) for _, pp in tr]
+                for j in range(len(pts) - 1):
+                    p.drawLine(pts[j], pts[j + 1])
+
+        light = np.array([0.35, -0.55, 0.75])
+        light = light / np.linalg.norm(light)
+
+        def draw_object(d: dict, pos: np.ndarray, R: np.ndarray, default_col: str) -> None:
+            col = d.get("color") or default_col
+            try:
+                size = abs(float(str(d.get("size", "0.5")) or "0.5"))
+            except ValueError:
+                size = 0.5
+            size = max(0.02, min(size, span * 4.0))
+            half = size / 2.0
+            model = d.get("model", "正方体")
+            fill = d.get("fill", "实心")
+
+            if model == "正方体":
+                cs = {
+                    k: pos + R @ (np.array(k, dtype=float) * half)
+                    for k in ((x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1))
+                }
+                if fill == "实心":
+                    faces = [
+                        [(-1, -1, -1), (-1, 1, -1), (-1, 1, 1), (-1, -1, 1)],
+                        [(1, -1, -1), (1, -1, 1), (1, 1, 1), (1, 1, -1)],
+                        [(-1, -1, -1), (-1, -1, 1), (1, -1, 1), (1, -1, -1)],
+                        [(-1, 1, -1), (1, 1, -1), (1, 1, 1), (-1, 1, 1)],
+                        [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1)],
+                        [(-1, -1, 1), (-1, 1, 1), (1, 1, 1), (1, -1, 1)],
+                    ]
+                    faces.sort(key=lambda f: sum(proj(cs[k])[1] for k in f) / 4.0, reverse=True)
+                    for f in faces:
+                        p0, p1, p2 = cs[f[0]], cs[f[1]], cs[f[2]]
+                        n = np.cross(p1 - p0, p2 - p0)
+                        nn = float(np.linalg.norm(n))
+                        if nn > 1e-12:
+                            n = n / nn
+                        lf = 0.55 + 0.45 * abs(float(n @ light))
+                        poly = QPolygonF([QPointF(*sx(cs[k])) for k in f])
+                        p.setBrush(_shade(col, lf))
+                        p.setPen(QPen(_shade(col, 0.45), 1.0))
+                        p.drawPolygon(poly)
+                else:
+                    keys = list(cs.keys())
+                    for a in keys:
+                        for b in keys:
+                            if a < b and sum(1 for ii in range(3) if a[ii] != b[ii]) == 1:
+                                line3d(cs[a], cs[b], QColor(col), 1.3)
+            elif model == "文件":
+                try:
+                    mt = int(float(str(d.get("max_tris", "8000")) or "8000"))
+                except ValueError:
+                    mt = 8000
+                mesh = self._pv.mesh_for(str(d.get("file", "")), mt)
+                if mesh is not None:
+                    vs, tris, hexc = mesh
+                    meta = self._pv.mesh_meta_for(tris, vs, hexc)
+                    custom_col = d.get("color", "")
+                    ovr_q = QColor(custom_col or col)
+                    if not ovr_q.isValid():
+                        ovr_q = QColor(col)
+                    ovr_rgb = (ovr_q.redF(), ovr_q.greenF(), ovr_q.blueF())
+                    use_ovr = bool(custom_col) or (hexc is None)
+                    wire = (fill != "实心")
+
+                    T_cam = R_view if rot_follow else np.eye(3)
+                    R_ae = np.array([
+                        [ca, -sa, 0.0],
+                        [ce * sa, ce * ca, -se],
+                        [se * sa, se * ca, ce],
+                    ], dtype=np.float64)
+                    M_model = R_ae @ T_cam @ (R * size)
+                    t_model = R_ae @ T_cam @ (pos - cam_center)
+
+                    corners = meta["bounds8"]
+                    c_cam = corners @ M_model.T + t_model
+                    cpx = cx + c_cam[:, 0] * scale
+                    cpy = cy - c_cam[:, 2] * scale
+                    margin = 8.0
+                    ix0 = max(0, int(math.floor(float(cpx.min()) - margin)))
+                    iy0 = max(0, int(math.floor(float(cpy.min()) - margin)))
+                    ix1 = min(w, int(math.ceil(float(cpx.max()) + margin)))
+                    iy1 = min(h, int(math.ceil(float(cpy.max()) + margin)))
+                    bw, bh = ix1 - ix0, iy1 - iy0
+
+                    rendered_gpu = False
+                    if bw >= 2 and bh >= 2:
+                        rw = max(2, min(4096, int(math.ceil(bw * dpr))))
+                        rh = max(2, min(4096, int(math.ceil(bh * dpr))))
+                        lw = rw / dpr
+                        lh = rh / dpr
+                        y2c = c_cam[:, 1]
+                        d_mid = 0.5 * (float(y2c.min()) + float(y2c.max()))
+                        d_half = max(1e-4, 0.55 * (float(y2c.max()) - float(y2c.min())))
+                        mvp = np.array([
+                            [(2.0 * scale / lw) * M_model[0, 0], (2.0 * scale / lw) * M_model[0, 1], (2.0 * scale / lw) * M_model[0, 2], 2.0 * (cx + t_model[0] * scale - ix0) / lw - 1.0],
+                            [(-2.0 * scale / lh) * M_model[2, 0], (-2.0 * scale / lh) * M_model[2, 1], (-2.0 * scale / lh) * M_model[2, 2], 2.0 * (cy - t_model[2] * scale - iy0) / lh - 1.0],
+                            [M_model[1, 0] / d_half, M_model[1, 1] / d_half, M_model[1, 2] / d_half, (t_model[1] - d_mid) / d_half],
+                            [0.0, 0.0, 0.0, 1.0],
+                        ], dtype=np.float32)
+                        view_ny_row = (R_ae @ T_cam @ R)[1, :]
+                        img = self._gl.render_mesh(
+                            id(tris), vs, tris, meta, mvp, R, view_ny_row,
+                            rw, rh, wire, use_ovr, ovr_rgb,
+                        )
+                        if img is not None:
+                            p.drawImage(
+                                QRectF(float(ix0), float(iy0), lw, lh),
+                                img,
+                                QRectF(0.0, 0.0, float(rw), float(rh)),
+                            )
+                            rendered_gpu = True
+
+                    if not rendered_gpu and bw >= 2 and bh >= 2:
+                        # Fast vectorized CPU fallback when OpenGL is unavailable
+                        v_cam = vs @ M_model.T + t_model
+                        px_arr = cx + v_cam[:, 0] * scale
+                        py_arr = cy - v_cam[:, 2] * scale
+                        y2 = v_cam[:, 1]
+                        ax_, ay_ = px_arr[tris[:, 0]], py_arr[tris[:, 0]]
+                        bx_, by_ = px_arr[tris[:, 1]], py_arr[tris[:, 1]]
+                        cx_, cy_ = px_arr[tris[:, 2]], py_arr[tris[:, 2]]
+                        area2 = (bx_ - ax_) * (cy_ - ay_) - (by_ - ay_) * (cx_ - ax_)
+                        keep = area2 < 0
+                        if not keep.any():
+                            keep = np.ones_like(keep, dtype=bool)
+                        order = np.argsort(y2[tris].mean(axis=1))[::-1]
+                        order = order[keep[order]]
+                        wn = meta["norms"] @ R.T
+                        sh = 0.55 + 0.45 * np.abs(wn @ light)
+                        if not use_ovr:
+                            shaded = np.clip(meta["rgb_u8"].astype(np.float32) * sh[:, None], 0.0, 255.0).astype(np.uint8)
+                        else:
+                            base_u8 = np.array([ovr_q.red(), ovr_q.green(), ovr_q.blue()], dtype=np.float32)
+                            shaded = np.clip(base_u8[None, :] * sh[:, None], 0.0, 255.0).astype(np.uint8)
+                        p.save()
+                        p.setRenderHint(QPainter.Antialiasing, False)
+                        p.setPen(Qt.NoPen)
+                        for k in order:
+                            i0, i1, i2 = tris[k]
+                            r_, g_, b_ = int(shaded[k, 0]), int(shaded[k, 1]), int(shaded[k, 2])
+                            p.setBrush(QColor(r_, g_, b_))
+                            p.drawPolygon(QPolygonF([
+                                QPointF(px_arr[i0], py_arr[i0]),
+                                QPointF(px_arr[i1], py_arr[i1]),
+                                QPointF(px_arr[i2], py_arr[i2]),
+                            ]))
+                        p.restore()
+            elif model == "球":
+                X, Y = sx(pos)
+                center_cam_y = proj(pos)[1]
+                r = max(3.0, scale * half)
+                base_col = QColor(col)
+
+                # Local 3D great circles transformed by body rotation R and camera proj()
+                n_seg = 40
+                ang = np.linspace(0.0, 2.0 * math.pi, n_seg, endpoint=False)
+                ca_arr, sa_arr = np.cos(ang), np.sin(ang)
+
+                def _draw_circle3d(local_pts: np.ndarray, front_pen: QPen, back_pen: QPen | None) -> None:
+                    world_pts = pos + local_pts @ R.T
+                    sx_pts = [sx(wp) for wp in world_pts]
+                    dy_pts = [proj(wp)[1] - center_cam_y for wp in world_pts]
+                    for i in range(n_seg):
+                        j = (i + 1) % n_seg
+                        dmid = 0.5 * (dy_pts[i] + dy_pts[j])
+                        if dmid <= 0.02 * half:
+                            p.setPen(front_pen)
+                        elif back_pen is not None:
+                            p.setPen(back_pen)
+                        else:
+                            continue
+                        p.drawLine(QPointF(*sx_pts[i]), QPointF(*sx_pts[j]))
+
+                if fill == "实心":
+                    # True 3D per-pixel normal shading with symmetric fixed-world studio light
+                    lx, ly, lz = proj_dir(light)
+                    V = np.array([0.0, -1.0, 0.0], dtype=np.float32)
+                    L1 = np.array([lx, ly, lz], dtype=np.float32)
+                    L2 = -L1
+                    H1 = L1 + V
+                    h1n = float(np.linalg.norm(H1))
+                    if h1n > 1e-6:
+                        H1 /= h1n
+                    H2 = L2 + V
+                    h2n = float(np.linalg.norm(H2))
+                    if h2n > 1e-6:
+                        H2 /= h2n
+
+                    img_sz = max(16, min(168, int(round(r * 2.0)) + 4))
+                    coords = np.linspace(-1.0, 1.0, img_sz, dtype=np.float32)
+                    ug, vg = np.meshgrid(coords, -coords)
+                    d2 = ug * ug + vg * vg
+                    inside = d2 <= 1.0
+                    nz_cam_y = -np.sqrt(np.maximum(0.0, 1.0 - d2))
+
+                    # Outward 3D normal in camera basis (x1 right, y2 into screen, z2 up)
+                    dot1 = ug * L1[0] + nz_cam_y * L1[1] + vg * L1[2]
+                    diff = (
+                        0.36
+                        + 0.16 * (-nz_cam_y)
+                        + 0.48 * np.maximum(0.0, dot1)
+                        + 0.44 * np.maximum(0.0, -dot1)
+                    )
+                    ndh1 = np.maximum(0.0, ug * H1[0] + nz_cam_y * H1[1] + vg * H1[2])
+                    ndh2 = np.maximum(0.0, ug * H2[0] + nz_cam_y * H2[1] + vg * H2[2])
+                    spec = 0.42 * (ndh1 ** 28) + 0.36 * (ndh2 ** 28)
+
+                    rgb = np.array([base_col.red(), base_col.green(), base_col.blue()], dtype=np.float32)
+                    col_img = rgb[None, None, :] * diff[:, :, None] + spec[:, :, None] * 255.0
+                    dist_px = (1.0 - np.sqrt(np.maximum(0.0, d2))) * (img_sz * 0.5)
+                    alpha = np.where(inside | (dist_px > -0.7), np.clip(dist_px + 0.65, 0.0, 1.0) * 255.0, 0.0)
+
+                    rgba = np.empty((img_sz, img_sz, 4), dtype=np.uint8)
+                    rgba[:, :, :3] = np.clip(col_img, 0.0, 255.0).astype(np.uint8)
+                    rgba[:, :, 3] = np.clip(alpha, 0.0, 255.0).astype(np.uint8)
+                    qimg = QImage(rgba.data, img_sz, img_sz, img_sz * 4, QImage.Format_RGBA8888)
+                    p.drawImage(QRectF(X - r, Y - r, 2.0 * r, 2.0 * r), qimg)
+
+                    # Subtle R-rotated front-hemisphere seam lines so pose rotation is clear
+                    seam_col = _shade(col, 1.32)
+                    seam_col.setAlpha(90)
+                    seam_pen = QPen(seam_col, 1.0)
+                    zeros = np.zeros_like(ang)
+                    for local_pts in (
+                        np.column_stack((ca_arr * half, sa_arr * half, zeros)),
+                        np.column_stack((ca_arr * half, zeros, sa_arr * half)),
+                        np.column_stack((zeros, ca_arr * half, sa_arr * half)),
+                    ):
+                        _draw_circle3d(local_pts, seam_pen, None)
+                else:
+                    # 3D wireframe globe: horizon silhouette + R-rotated great circles & latitudes
+                    p.setBrush(Qt.NoBrush)
+                    sil_col = QColor(base_col)
+                    sil_col.setAlpha(115)
+                    p.setPen(QPen(sil_col, 1.0))
+                    p.drawEllipse(QPointF(X, Y), r, r)
+
+                    front_main = QColor(base_col)
+                    front_main.setAlpha(235)
+                    back_main = QColor(base_col)
+                    back_main.setAlpha(65)
+                    front_pen = QPen(front_main, 1.35)
+                    back_pen = QPen(back_main, 0.9)
+
+                    zeros = np.zeros_like(ang)
+                    for local_pts in (
+                        np.column_stack((ca_arr * half, sa_arr * half, zeros)),
+                        np.column_stack((ca_arr * half, zeros, sa_arr * half)),
+                        np.column_stack((zeros, ca_arr * half, sa_arr * half)),
+                    ):
+                        _draw_circle3d(local_pts, front_pen, back_pen)
+
+                    lat_front = QColor(base_col)
+                    lat_front.setAlpha(155)
+                    lat_back = QColor(base_col)
+                    lat_back.setAlpha(45)
+                    lat_fpen = QPen(lat_front, 1.0)
+                    lat_bpen = QPen(lat_back, 0.75)
+                    z_off = 0.55 * half
+                    r_lat = math.sqrt(max(0.0, 1.0 - 0.55 * 0.55)) * half
+                    for sign in (-1.0, 1.0):
+                        z_arr = np.full_like(ang, sign * z_off)
+                        _draw_circle3d(
+                            np.column_stack((ca_arr * r_lat, sa_arr * r_lat, z_arr)),
+                            lat_fpen,
+                            lat_bpen,
+                        )
+
+            alen = max(half * 1.7, span * 0.06)
+            for axis in range(3):
+                line3d(pos, pos + R[:, axis] * alen, axcol[axis], 2.2)
+
+        order = sorted(range(len(items)), key=lambda k: proj(items[k][2])[1], reverse=True)
+        for k in order:
+            idx, d, pos, R, wait = items[k]
+            if R is not None:
+                rm = R
+            elif not wait:
+                rm = np.eye(3)
+            else:
+                continue
+            draw_object(d, pos, rm, PALETTE[idx % len(PALETTE)])
+
+        _idx, _d, _pos, _R, _wait = items[sel]
+        self._pv.pose_R = _R
+        self._pv.pose_pos = _pos
+        if _R is not None:
+            info = f"对象 {sel + 1} · {_d.get('model', '正方体')} · {_d.get('mode', '')}"
+        elif _wait:
+            info = f"对象 {sel + 1} · 等待: {_wait}"
+        else:
+            info = f"对象 {sel + 1} · 右键变量可绑定位姿"
+        if following:
+            info += f" · 跟随 物体 {fidx + 1}" + (" (含朝向)" if rot_follow else "")
+        if paused:
+            info += " · 已暂停"
+        p.setPen(muted)
+        p.setFont(QFont(cfg.get("font_family", "Noto Sans CJK SC"), 9))
+        p.drawText(18, h - 18, info)
+        p.end()
+        self._paint_gen += 1
+        sp = QPainter(self)
+        sp.drawPixmap(0, 0, self._frame_pix)
+        self.pose_cost = time.monotonic() - t0
+        self._tick_fps()
+
+
+class FrostedDrawerFrame(QFrame):
+    """Floating right-docked drawer rendering live blurred backdrop + tinted glass."""
+
+    def __init__(self, parent: QWidget, canvas: QWidget, get_cfg: Callable[[], dict]) -> None:
+        super().__init__(parent)
+        self._canvas = canvas
+        self._get_cfg = get_cfg
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        paint_frosted_glass(
+            self,
+            p,
+            backdrop=self._canvas,
+            cfg=self._get_cfg(),
+            radius=16.0,
+            round_right=False,
+            use_cache=True,
+        )
+
+
+class PoseView(QWidget):
+    """Full-screen 3D pose view with a collapsible floating frosted-glass config drawer."""
+
+    def __init__(self, get_cfg: Callable[[], dict],
+                 get_latest_var: Callable[[str], list | None],
+                 get_symbol_names: Callable[[], list[str]],
+                 remember_dir: Callable[[str, str], None],
+                 last_dir: Callable[[str], str],
+                 log_fn: Callable[[str, str], None],
+                 on_fps: Callable[[int], None] | None = None) -> None:
+        super().__init__()
+        self.get_cfg = get_cfg
+        self._get_latest_var = get_latest_var
+        self._get_symbol_names = get_symbol_names
+        self._remember_dir = remember_dir
+        self._last_dir = last_dir
+        self._log = log_fn
+
+        self.pose_R = None
+        self.pose_pos = None
+        self.pose_sel = 0
+        self._loading = False
+        self._paused = False
+        self._mesh_cache: dict = {}
+        self._mesh_meta: dict[int, dict] = {}
+        self.obj_trails: dict[int, deque] = {}
+
+        # Full-bleed 3D canvas inside 0-margin layout (drawer floats over right edge for live blur)
+        self.canvas = PoseCanvasWidget(self, on_fps=on_fps)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self.canvas)
+        self._drawer_w = 0
+        self._drawer_open = False
+        self._drawer_anim: QVariantAnimation | None = None
+
+        cfg = get_cfg()
+        saved = cfg.get("pose_objects")
+        if isinstance(saved, list) and saved:
+            self.pose_objs = [norm_pose_obj(o) for o in saved[:10]]
+        else:
+            self.pose_objs = [default_pose_obj()]
+        try:
+            fidx = int(cfg.get("pose_follow_idx", -1))
+        except (TypeError, ValueError):
+            fidx = -1
+        self.follow_idx = fidx if 0 <= fidx < len(self.pose_objs) else -1
+        self.follow_rot = bool(cfg.get("pose_follow_rot", False))
+
+        # Collapsible animated right config drawer (tinted blurry frosted glass overlay)
+        self.drawer = FrostedDrawerFrame(self, self.canvas, get_cfg)
+        self.drawer.setObjectName("poseDrawer")
+        self.drawer.setVisible(False)
+        self._build_drawer()
+
+        # Toggle pill floating top-right (docks flush onto poseDrawer when expanded)
+        self.toggle_btn = QPushButton("⚙ 姿态", self)
+        self.toggle_btn.setObjectName("dockHandle")
+        self.toggle_btn.setFocusPolicy(Qt.NoFocus)
+        self.toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.toggle_btn.clicked.connect(self._toggle_drawer)
+
+        self._obj_load(0)
+        self.apply_theme()
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = bool(paused)
+        self.canvas.update()
+
+    def shift_trails(self, dt: float) -> None:
+        if dt <= 0.0:
+            return
+        for tr in self.obj_trails.values():
+            for i in range(len(tr)):
+                t_old, p_old = tr[i]
+                tr[i] = (t_old + dt, p_old)
+
+    def apply_theme(self) -> None:
+        """Apply theme-matched tinted frosted glass gradient to drawer and dock handle."""
+        cfg = self.get_cfg()
+        self.drawer.setStyleSheet(drawer_surface_style(cfg))
+        self.drawer.update()
+        self._sync_toggle_btn_style()
+        self.canvas.update()
+
+    def _sync_toggle_btn_style(self) -> None:
+        cfg = self.get_cfg()
+        is_dark = cfg.get("theme", "dark") == "dark"
+        base_css = frosted_gradient_css(cfg, radius=14, alpha=180)
+        fg = cfg.get("fg", "#E2E6F2" if is_dark else "#1C2333")
+        accent = cfg.get("accent", "#6EA8FE" if is_dark else "#2B5FD9")
+        hover_bg = hex_to_rgba(accent, 0.30 if is_dark else 0.24)
+        docked = self._drawer_open and self.drawer.isVisible() and self._drawer_w > 0
+        extra_dock = (
+            "border-top-right-radius: 0px; border-bottom-right-radius: 0px; border-right: none;"
+            if docked
+            else ""
+        )
+        self.toggle_btn.setStyleSheet(
+            f"QPushButton#dockHandle {{ "
+            f"{base_css} color: {fg}; {extra_dock} padding: 6px 14px; font-weight: 600; }}"
+            f"QPushButton#dockHandle:hover {{ background: {hover_bg}; }}"
+        )
+
+    def _set_drawer_width(self, dw: int) -> None:
+        self._drawer_w = max(0, int(dw))
+        if self._drawer_w > 0:
+            self.drawer.setGeometry(max(0, self.width() - self._drawer_w), 0, self._drawer_w, self.height())
+            self.drawer.raise_()
+        else:
+            self.drawer.setGeometry(self.width(), 0, 0, self.height())
+        self._reposition_toggle_btn()
+
+    def _reposition_toggle_btn(self) -> None:
+        self.toggle_btn.adjustSize()
+        bw = max(self.toggle_btn.width(), self.toggle_btn.sizeHint().width())
+        dw = self._drawer_w if self.drawer.isVisible() else 0
+        if dw > 0:
+            x = max(8, self.drawer.x() - bw + 1)
+        else:
+            x = max(8, self.width() - bw - 14)
+        self.toggle_btn.move(x, 14)
+        self.toggle_btn.raise_()
+        self._sync_toggle_btn_style()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.canvas.setGeometry(self.rect())
+        if self.drawer.isVisible() and self._drawer_w > 0:
+            self.drawer.setGeometry(max(0, self.width() - self._drawer_w), 0, self._drawer_w, self.height())
+            self.drawer.raise_()
+        self._reposition_toggle_btn()
+
+    def _toggle_drawer(self) -> None:
+        self._drawer_open = not self._drawer_open
+        target_w = 408 if self._drawer_open else 0
+        self.toggle_btn.setText("收起 ▸" if self._drawer_open else "⚙ 姿态")
+        if self._drawer_open:
+            self.drawer.setVisible(True)
+
+        if not self.get_cfg().get("animations", True):
+            self._set_drawer_width(target_w)
+            self.drawer.setVisible(self._drawer_open)
+            self._reposition_toggle_btn()
+            QTimer.singleShot(0, self._reposition_toggle_btn)
+            return
+
+        if self._drawer_anim is not None:
+            self._drawer_anim.stop()
+        cur_w = self._drawer_w
+        anim = QVariantAnimation(self)
+        anim.setDuration(200)
+        anim.setStartValue(cur_w)
+        anim.setEndValue(target_w)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.valueChanged.connect(lambda val: self._set_drawer_width(int(val)))
+
+        def on_done() -> None:
+            if not self._drawer_open:
+                self.drawer.setVisible(False)
+            self._reposition_toggle_btn()
+            QTimer.singleShot(0, self._reposition_toggle_btn)
+
+        anim.finished.connect(on_done)
+        self._drawer_anim = anim
+        anim.start()
+
+    def _build_drawer(self) -> None:
+        outer = QVBoxLayout(self.drawer)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        lbl = QLabel("3D 姿态配置")
+        lbl.setObjectName("section")
+        hdr.addWidget(lbl)
+        hdr.addStretch(1)
+        outer.addLayout(hdr)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.viewport().setStyleSheet("background: transparent;")
+        inner = QWidget()
+        inner.setStyleSheet("background: transparent;")
+        form = QFormLayout(inner)
+        form.setContentsMargins(2, 4, 6, 4)
+        form.setSpacing(8)
+
+        # Object selector row
+        obj_row = QHBoxLayout()
+        self.obj_cb = QComboBox()
+        self.obj_cb.currentIndexChanged.connect(self._on_obj_select)
+        add_b = QPushButton("+")
+        add_b.setFixedSize(28, 28)
+        add_b.setStyleSheet("padding: 0px; border-radius: 13px;")
+        add_b.clicked.connect(self._obj_add)
+        del_b = QPushButton("-")
+        del_b.setFixedSize(28, 28)
+        del_b.setStyleSheet("padding: 0px; border-radius: 13px;")
+        del_b.clicked.connect(self._obj_del)
+        obj_row.addWidget(self.obj_cb, 1)
+        obj_row.addWidget(add_b)
+        obj_row.addWidget(del_b)
+        form.addRow("对象", obj_row)
+
+        # Camera follow target + optional axis orientation lock selector
+        follow_row = QHBoxLayout()
+        self.follow_cb = QComboBox()
+        self.follow_cb.currentIndexChanged.connect(self._on_follow_select)
+        self.follow_rot_chk = QCheckBox("跟随朝向")
+        self.follow_rot_chk.setToolTip("勾选后相机视角同时跟随所选物体坐标轴旋转")
+        self.follow_rot_chk.setChecked(self.follow_rot)
+        self.follow_rot_chk.toggled.connect(self._on_follow_rot_toggled)
+        follow_row.addWidget(self.follow_cb, 1)
+        follow_row.addWidget(self.follow_rot_chk)
+        form.addRow("视角跟随", follow_row)
+
+        # Model + fill
+        mod_row = QHBoxLayout()
+        self.model_cb = QComboBox()
+        self.model_cb.addItems(["正方体", "球", "无", "文件"])
+        self.model_cb.currentTextChanged.connect(self._on_model_changed)
+        self.fill_cb = QComboBox()
+        self.fill_cb.addItems(["实心", "边框"])
+        self.fill_cb.currentTextChanged.connect(lambda _: self.redraw_now())
+        mod_row.addWidget(self.model_cb, 1)
+        mod_row.addWidget(self.fill_cb)
+        form.addRow("几何", mod_row)
+
+        # Mesh file row
+        self.file_widget = QWidget()
+        fw_l = QHBoxLayout(self.file_widget)
+        fw_l.setContentsMargins(0, 0, 0, 0)
+        self.file_path = ""
+        self.file_lbl = QLabel("未选")
+        self.file_lbl.setObjectName("muted")
+        pick_b = QPushButton("浏览…")
+        pick_b.clicked.connect(self._pick_mesh_file)
+        self.tris_spin = QSpinBox()
+        self.tris_spin.setRange(500, 30000)
+        self.tris_spin.setSingleStep(1000)
+        self.tris_spin.setValue(8000)
+        self.tris_spin.valueChanged.connect(lambda _: self.redraw_now())
+        fw_l.addWidget(self.file_lbl, 1)
+        fw_l.addWidget(pick_b)
+        fw_l.addWidget(self.tris_spin)
+        form.addRow("网格", self.file_widget)
+
+        # Pose mode
+        self.mode_cb = QComboBox()
+        self.mode_cb.addItems([MODE_Q1, MODE_Q4, MODE_E1, MODE_E3, MODE_R9, MODE_M4])
+        self.mode_cb.currentTextChanged.connect(self._on_mode_changed)
+        form.addRow("姿态源", self.mode_cb)
+
+        # Variable bindings (editable combos)
+        self.q_cb = self._mk_var_cb()
+        self.qw_cb = self._mk_var_cb()
+        self.qx_cb = self._mk_var_cb()
+        self.qy_cb = self._mk_var_cb()
+        self.qz_cb = self._mk_var_cb()
+        self.e_cb = self._mk_var_cb()
+        self.roll_cb = self._mk_var_cb()
+        self.yaw_cb = self._mk_var_cb()
+        self.pitch_cb = self._mk_var_cb()
+        self.r9_cb = self._mk_var_cb()
+        self.m4_cb = self._mk_var_cb()
+        self.px_cb = self._mk_var_cb()
+        self.py_cb = self._mk_var_cb()
+        self.pz_cb = self._mk_var_cb()
+
+        self._form = form
+        form.addRow("wxyz", self.q_cb)
+        self._q4_w = self._wrap_grid([("W", self.qw_cb), ("X", self.qx_cb), ("Y", self.qy_cb), ("Z", self.qz_cb)])
+        form.addRow("WXYZ", self._q4_w)
+        form.addRow("RYP", self.e_cb)
+        self._e3_w = self._wrap_grid([("R", self.roll_cb), ("Y", self.yaw_cb), ("P", self.pitch_cb)])
+        form.addRow("R·Y·P", self._e3_w)
+        form.addRow("R 3×3", self.r9_cb)
+        form.addRow("HTM 4×4", self.m4_cb)
+
+        pos_w = self._wrap_grid([("X", self.px_cb), ("Y", self.py_cb), ("Z", self.pz_cb)])
+        form.addRow("坐标", pos_w)
+
+        # Size + trail
+        st_row = QHBoxLayout()
+        self.size_spin = QDoubleSpinBox()
+        self.size_spin.setRange(0.02, 100.0)
+        self.size_spin.setSingleStep(0.1)
+        self.size_spin.setValue(0.5)
+        self.size_spin.valueChanged.connect(lambda _: self.redraw_now())
+        self.trail_spin = QDoubleSpinBox()
+        self.trail_spin.setRange(0.1, 60.0)
+        self.trail_spin.setSingleStep(0.5)
+        self.trail_spin.setValue(1.0)
+        self.trail_spin.setSuffix(" s")
+        self.trail_spin.valueChanged.connect(lambda _: self.redraw_now())
+        st_row.addWidget(QLabel("尺寸"))
+        st_row.addWidget(self.size_spin, 1)
+        st_row.addWidget(QLabel("轨迹"))
+        st_row.addWidget(self.trail_spin, 1)
+        form.addRow("比例", st_row)
+
+        # Colors
+        col_row = QHBoxLayout()
+        self.obj_col_btn = QPushButton("主体")
+        self.obj_col_btn.clicked.connect(self._pick_obj_color)
+        self.obj_col_btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.obj_col_btn.customContextMenuRequested.connect(self._clear_obj_color)
+        self.trail_col_btn = QPushButton("轨迹")
+        self.trail_col_btn.clicked.connect(self._pick_trail_color)
+        self.trail_col_btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.trail_col_btn.customContextMenuRequested.connect(self._clear_trail_color)
+        col_row.addWidget(self.obj_col_btn, 1)
+        col_row.addWidget(self.trail_col_btn, 1)
+        form.addRow("着色", col_row)
+
+        # World bounds
+        self.xlo = QLineEdit("-1.4")
+        self.xhi = QLineEdit("1.4")
+        self.ylo = QLineEdit("-0.7")
+        self.yhi = QLineEdit("0.7")
+        self.zlo = QLineEdit("-0.7")
+        self.zhi = QLineEdit("0.7")
+        for ed in (self.xlo, self.xhi, self.ylo, self.yhi, self.zlo, self.zhi):
+            ed.setFixedWidth(56)
+            ed.returnPressed.connect(self.canvas.update)
+        form.addRow("X 域", self._pair_row(self.xlo, self.xhi))
+        form.addRow("Y 域", self._pair_row(self.ylo, self.yhi))
+        form.addRow("Z 域", self._pair_row(self.zlo, self.zhi))
+
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
+        self._refresh_obj_cb()
+
+    def _mk_var_cb(self) -> QComboBox:
+        cb = QComboBox()
+        cb.setEditable(True)
+        cb.setInsertPolicy(QComboBox.NoInsert)
+        cb.currentTextChanged.connect(lambda _: self.redraw_now())
+        return cb
+
+    def _wrap_grid(self, pairs: list[tuple[str, QWidget]]) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        for lbl, widget in pairs:
+            r = QHBoxLayout()
+            r.setSpacing(6)
+            tl = QLabel(lbl)
+            tl.setFixedWidth(16)
+            tl.setObjectName("muted")
+            r.addWidget(tl)
+            r.addWidget(widget, 1)
+            lay.addLayout(r)
+        return w
+
+    def _pair_row(self, a: QWidget, b: QWidget) -> QWidget:
+        w = QWidget()
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(a)
+        lay.addWidget(QLabel("~"))
+        lay.addWidget(b)
+        lay.addStretch(1)
+        return w
+
+    def refresh_symbol_choices(self) -> None:
+        names = sorted(set(self._get_symbol_names()))
+        for cb in (
+            self.q_cb, self.qw_cb, self.qx_cb, self.qy_cb, self.qz_cb,
+            self.e_cb, self.roll_cb, self.yaw_cb, self.pitch_cb,
+            self.r9_cb, self.m4_cb, self.px_cb, self.py_cb, self.pz_cb,
+        ):
+            cur = cb.currentText()
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItems(names)
+            cb.setCurrentText(cur)
+            cb.blockSignals(False)
+
+    def bind_variable(self, kind: str, var_name: str) -> None:
+        """Bind a symbol from right-click context menu onto the selected object."""
+        if kind.startswith("q_"):
+            self.mode_cb.setCurrentText(MODE_Q4 if kind != "q_single" else MODE_Q1)
+        elif kind.startswith("e_"):
+            self.mode_cb.setCurrentText(MODE_E3 if kind != "e_single" else MODE_E1)
+        elif kind == "r9":
+            self.mode_cb.setCurrentText(MODE_R9)
+        elif kind == "m4":
+            self.mode_cb.setCurrentText(MODE_M4)
+
+        slot = {
+            "pos_x": self.px_cb, "pos_y": self.py_cb, "pos_z": self.pz_cb,
+            "q_single": self.q_cb, "q_w": self.qw_cb, "q_x": self.qx_cb,
+            "q_y": self.qy_cb, "q_z": self.qz_cb,
+            "r9": self.r9_cb, "m4": self.m4_cb,
+            "e_single": self.e_cb, "e_roll": self.roll_cb,
+            "e_yaw": self.yaw_cb, "e_pitch": self.pitch_cb,
+        }[kind]
+        slot.setCurrentText(var_name)
+        self._log(f"3D 位姿 ← {var_name} ({kind})", "info")
+        self.redraw_now()
+
+    def _on_mode_changed(self, mode: str) -> None:
+        mapping = {
+            MODE_Q1: self.q_cb,
+            MODE_Q4: self._q4_w,
+            MODE_E1: self.e_cb,
+            MODE_E3: self._e3_w,
+            MODE_R9: self.r9_cb,
+            MODE_M4: self.m4_cb,
+        }
+        for m, w in mapping.items():
+            vis = (m == mode)
+            w.setVisible(vis)
+            lbl = self._form.labelForField(w)
+            if lbl is not None:
+                lbl.setVisible(vis)
+        self.redraw_now()
+
+    def _sync_file_visibility(self) -> None:
+        vis = (self.model_cb.currentText() == "文件")
+        self.file_widget.setVisible(vis)
+        lbl = self._form.labelForField(self.file_widget)
+        if lbl is not None:
+            lbl.setVisible(vis)
+
+    def _on_model_changed(self, model: str) -> None:
+        if not self._loading and model == "文件" and not self.file_path:
+            self._pick_mesh_file()
+        self._sync_file_visibility()
+        self.redraw_now()
+
+    def _pick_mesh_file(self) -> None:
+        path = ask_open_file(
+            self, "选择 3MF / STL", self._last_dir("model"),
+            "3MF / STL (*.3mf *.stl);;所有文件 (*)",
+        )
+        if not path:
+            return
+        self._remember_dir(path, "model")
+        self.file_path = path
+        self.file_lbl.setText(Path(path).name)
+        self.model_cb.setCurrentText("文件")
+        self._log(f"模型文件 → {path}", "info")
+        self.redraw_now()
+
+    def _refresh_obj_cb(self) -> None:
+        self.obj_cb.blockSignals(True)
+        self.obj_cb.clear()
+        self.obj_cb.addItems([f"物体 {i + 1}" for i in range(len(self.pose_objs))])
+        self.pose_sel = max(0, min(self.pose_sel, len(self.pose_objs) - 1))
+        self.obj_cb.setCurrentIndex(self.pose_sel)
+        self.obj_cb.blockSignals(False)
+        self._refresh_follow_cb()
+
+    def _refresh_follow_cb(self) -> None:
+        self.follow_cb.blockSignals(True)
+        self.follow_cb.clear()
+        self.follow_cb.addItem("无 (固定中心)", -1)
+        for i in range(len(self.pose_objs)):
+            self.follow_cb.addItem(f"物体 {i + 1}", i)
+        if not (0 <= self.follow_idx < len(self.pose_objs)):
+            self.follow_idx = -1
+        self.follow_cb.setCurrentIndex(0 if self.follow_idx < 0 else self.follow_idx + 1)
+        self.follow_cb.blockSignals(False)
+        self.follow_rot_chk.setEnabled(0 <= self.follow_idx < len(self.pose_objs))
+
+    def _on_follow_select(self, combo_idx: int) -> None:
+        data = self.follow_cb.itemData(combo_idx)
+        fidx = int(data) if data is not None else -1
+        self.follow_idx = fidx if 0 <= fidx < len(self.pose_objs) else -1
+        self.follow_rot_chk.setEnabled(0 <= self.follow_idx < len(self.pose_objs))
+        self.canvas.panx = 0.0
+        self.canvas.pany = 0.0
+        self.get_cfg()["pose_follow_idx"] = self.follow_idx
+        self.canvas.update()
+
+    def _on_follow_rot_toggled(self, checked: bool) -> None:
+        self.follow_rot = bool(checked)
+        self.get_cfg()["pose_follow_rot"] = self.follow_rot
+        self.canvas.update()
+
+    def _on_obj_select(self, idx: int) -> None:
+        if idx < 0:
+            return
+        self.store_current()
+        self.pose_sel = max(0, min(idx, len(self.pose_objs) - 1))
+        self._obj_load(self.pose_sel)
+        self.redraw_now()
+
+    def _obj_add(self) -> None:
+        if len(self.pose_objs) >= 10:
+            self._log("最多支持 10 个 3D 物体", "warn")
+            return
+        self.store_current()
+        self.pose_objs.append(default_pose_obj())
+        self.obj_trails.clear()
+        self.pose_sel = len(self.pose_objs) - 1
+        self._refresh_obj_cb()
+        self._obj_load(self.pose_sel)
+        self.redraw_now()
+
+    def _obj_del(self) -> None:
+        if len(self.pose_objs) <= 1:
+            self.pose_objs[0] = default_pose_obj()
+            self.pose_sel = 0
+            self.follow_idx = -1
+        else:
+            del_idx = self.pose_sel
+            self.pose_objs.pop(del_idx)
+            self.obj_trails.clear()
+            if self.follow_idx == del_idx:
+                self.follow_idx = -1
+            elif self.follow_idx > del_idx:
+                self.follow_idx -= 1
+            self.pose_sel = max(0, min(self.pose_sel, len(self.pose_objs) - 1))
+        self.get_cfg()["pose_follow_idx"] = self.follow_idx
+        self._refresh_obj_cb()
+        self._obj_load(self.pose_sel)
+        self.redraw_now()
+
+    def _current_dict(self) -> dict:
+        cur = self.pose_objs[self.pose_sel] if 0 <= self.pose_sel < len(self.pose_objs) else {}
+        return {
+            "mode": self.mode_cb.currentText(),
+            "q": self.q_cb.currentText(), "qw": self.qw_cb.currentText(),
+            "qx": self.qx_cb.currentText(), "qy": self.qy_cb.currentText(),
+            "qz": self.qz_cb.currentText(), "e": self.e_cb.currentText(),
+            "roll": self.roll_cb.currentText(), "yaw": self.yaw_cb.currentText(),
+            "pitch": self.pitch_cb.currentText(), "r9": self.r9_cb.currentText(),
+            "m4": self.m4_cb.currentText(), "px": self.px_cb.currentText(),
+            "py": self.py_cb.currentText(), "pz": self.pz_cb.currentText(),
+            "size": f"{self.size_spin.value():g}",
+            "model": self.model_cb.currentText(), "fill": self.fill_cb.currentText(),
+            "file": self.file_path, "max_tris": str(self.tris_spin.value()),
+            "color": cur.get("color", ""),
+            "trail": f"{self.trail_spin.value():g}",
+            "trail_color": cur.get("trail_color", ""),
+        }
+
+    def store_current(self) -> None:
+        if 0 <= self.pose_sel < len(self.pose_objs) and not self._loading:
+            self.pose_objs[self.pose_sel] = self._current_dict()
+
+    def _obj_load(self, idx: int) -> None:
+        if not (0 <= idx < len(self.pose_objs)):
+            return
+        o = self.pose_objs[idx]
+        self._loading = True
+        try:
+            self.file_path = o.get("file", "")
+            self.file_lbl.setText(Path(self.file_path).name if self.file_path else "未选")
+            self.mode_cb.setCurrentText(o.get("mode", MODE_Q1))
+            self.q_cb.setCurrentText(o.get("q", ""))
+            self.qw_cb.setCurrentText(o.get("qw", ""))
+            self.qx_cb.setCurrentText(o.get("qx", ""))
+            self.qy_cb.setCurrentText(o.get("qy", ""))
+            self.qz_cb.setCurrentText(o.get("qz", ""))
+            self.e_cb.setCurrentText(o.get("e", ""))
+            self.roll_cb.setCurrentText(o.get("roll", ""))
+            self.yaw_cb.setCurrentText(o.get("yaw", ""))
+            self.pitch_cb.setCurrentText(o.get("pitch", ""))
+            self.r9_cb.setCurrentText(o.get("r9", ""))
+            self.m4_cb.setCurrentText(o.get("m4", ""))
+            self.px_cb.setCurrentText(o.get("px", ""))
+            self.py_cb.setCurrentText(o.get("py", ""))
+            self.pz_cb.setCurrentText(o.get("pz", ""))
+            self.size_spin.setValue(max(0.02, _fnum(o.get("size", "0.5"), 0.5)))
+            self.model_cb.setCurrentText(o.get("model", "正方体"))
+            self.fill_cb.setCurrentText(o.get("fill", "实心"))
+            self.tris_spin.setValue(max(500, min(30000, int(_fnum(o.get("max_tris", "8000"), 8000)))))
+            self.trail_spin.setValue(min(60.0, max(0.1, _fnum(o.get("trail", "1"), 1.0))))
+            self._refresh_color_btns()
+        finally:
+            self._loading = False
+        self._on_mode_changed(self.mode_cb.currentText())
+        self._sync_file_visibility()
+
+    def _refresh_color_btns(self) -> None:
+        o = self.pose_objs[self.pose_sel] if 0 <= self.pose_sel < len(self.pose_objs) else {}
+        for btn, key, label in (
+            (self.obj_col_btn, "color", "物体颜色"),
+            (self.trail_col_btn, "trail_color", "轨迹颜色"),
+        ):
+            c = o.get(key, "")
+            if c:
+                btn.setText(f"● {c}")
+                btn.setStyleSheet(f"border-left: 4px solid {c};")
+            else:
+                btn.setText(f"{label} (自动)")
+                btn.setStyleSheet("")
+
+    def _pick_obj_color(self) -> None:
+        if not (0 <= self.pose_sel < len(self.pose_objs)):
+            return
+        cur = self.pose_objs[self.pose_sel].get("color") or PALETTE[self.pose_sel % len(PALETTE)]
+        col = choose_color_qt(self, cur, f"物体 {self.pose_sel + 1} 颜色")
+        if col and 0 <= self.pose_sel < len(self.pose_objs):
+            self.pose_objs[self.pose_sel]["color"] = col
+            self._refresh_color_btns()
+            self.redraw_now()
+
+    def _clear_obj_color(self) -> None:
+        if 0 <= self.pose_sel < len(self.pose_objs):
+            self.pose_objs[self.pose_sel]["color"] = ""
+            self._refresh_color_btns()
+            self.redraw_now()
+
+    def _pick_trail_color(self) -> None:
+        if not (0 <= self.pose_sel < len(self.pose_objs)):
+            return
+        cur = self.pose_objs[self.pose_sel].get("trail_color") or PALETTE[self.pose_sel % len(PALETTE)]
+        col = choose_color_qt(self, cur, f"物体 {self.pose_sel + 1} 轨迹颜色")
+        if col and 0 <= self.pose_sel < len(self.pose_objs):
+            self.pose_objs[self.pose_sel]["trail_color"] = col
+            self._refresh_color_btns()
+            self.redraw_now()
+
+    def _clear_trail_color(self) -> None:
+        if 0 <= self.pose_sel < len(self.pose_objs):
+            self.pose_objs[self.pose_sel]["trail_color"] = ""
+            self._refresh_color_btns()
+            self.redraw_now()
+
+    def axis_limits(self) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+        out = []
+        for lo_e, hi_e in ((self.xlo, self.xhi), (self.ylo, self.yhi), (self.zlo, self.zhi)):
+            lo = _fnum(lo_e.text(), -1.4)
+            hi = _fnum(hi_e.text(), 1.4)
+            if hi <= lo:
+                hi = lo + 0.1
+            out.append((lo, hi))
+        return out[0], out[1], out[2]
+
+    def zoom_world(self, factor: float) -> None:
+        for lo_e, hi_e in ((self.xlo, self.xhi), (self.ylo, self.yhi), (self.zlo, self.zhi)):
+            lo = _fnum(lo_e.text(), -1.4)
+            hi = _fnum(hi_e.text(), 1.4)
+            if hi <= lo:
+                hi = lo + 0.1
+            c = (lo + hi) / 2.0
+            span = (hi - lo) * factor / 2.0
+            lo_e.setText(f"{c - span:.4g}")
+            hi_e.setText(f"{c + span:.4g}")
+        self.canvas.update()
+
+    def mesh_meta_for(self, tris: np.ndarray, vs: np.ndarray, hexc: list[str] | None) -> dict:
+        mid = id(tris)
+        meta = self._mesh_meta.get(mid)
+        if meta is None:
+            meta = _prepare_mesh_meta(vs, tris, hexc)
+            self._mesh_meta[mid] = meta
+        return meta
+
+    def mesh_for(self, path: str, max_tris: int = 8000):
+        if not path:
+            return None
+        try:
+            mt = Path(path).stat().st_mtime
+        except OSError:
+            return None
+        max_tris = max(500, min(30000, int(max_tris)))
+        key = (path, mt, max_tris)
+        if key in self._mesh_cache:
+            return self._mesh_cache[key]
+        try:
+            v, t, c = load_mesh(path, max_tris=max_tris)
+            hexc = [f"#{int(r):02x}{int(g):02x}{int(b):02x}" for r, g, b in c] if c is not None else None
+            mesh = (v, t, hexc)
+            self._mesh_meta[id(t)] = _prepare_mesh_meta(v, t, hexc)
+            self._log(f"载入模型 {Path(path).name}: {len(v)} 顶 / {len(t)} 面", "info")
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"模型载入失败 {Path(path).name}: {exc}", "error")
+            mesh = None
+        self._mesh_cache[key] = mesh
+        return mesh
+
+    def _solve_obj(self, d: dict):
+        pos = np.zeros(3)
+        for i, key in enumerate(("px", "py", "pz")):
+            name = str(d.get(key, "")).strip()
+            v = self._get_latest_var(name) if name else None
+            if v is not None and len(v) >= 1:
+                try:
+                    pos[i] = float(v[0])
+                except (TypeError, ValueError):
+                    pass
+        mode = d.get("mode", MODE_Q1)
+        R = None
+        wait = ""
+        if mode == MODE_Q1:
+            name = str(d.get("q", "")).strip()
+            v = self._get_latest_var(name) if name else None
+            if v is not None and len(v) >= 4 and np.linalg.norm(v[:4]) > 1e-6:
+                R = quat_to_matrix(v[:4])
+            elif name:
+                wait = name
+        elif mode == MODE_Q4:
+            names = [str(d.get(k, "")).strip() for k in ("qw", "qx", "qy", "qz")]
+            if any(names):
+                vals = [self._get_latest_var(n) if n else [0.0] for n in names]
+                if all(v is not None and len(v) >= 1 for v in vals):
+                    q = [float(v[0]) for v in vals]
+                    if np.linalg.norm(q) > 1e-6:
+                        R = quat_to_matrix(q)
+                wait = ", ".join(n for n in names if n)
+        elif mode == MODE_E1:
+            name = str(d.get("e", "")).strip()
+            v = self._get_latest_var(name) if name else None
+            if v is not None and len(v) >= 3:
+                R = euler_ryp_to_matrix(v[:3])
+            elif name:
+                wait = name
+        elif mode == MODE_E3:
+            names = [str(d.get(k, "")).strip() for k in ("roll", "yaw", "pitch")]
+            if any(names):
+                vals = [self._get_latest_var(n) if n else [0.0] for n in names]
+                if all(v is not None and len(v) >= 1 for v in vals):
+                    R = euler_ryp_to_matrix([float(v[0]) for v in vals])
+                wait = ", ".join(n for n in names if n)
+        elif mode == MODE_R9:
+            name = str(d.get("r9", "")).strip()
+            v = self._get_latest_var(name) if name else None
+            if v is not None and len(v) >= 9:
+                R = np.array([[float(v[0]), float(v[1]), float(v[2])],
+                              [float(v[3]), float(v[4]), float(v[5])],
+                              [float(v[6]), float(v[7]), float(v[8])]], dtype=float)
+            elif name:
+                wait = name
+        elif mode == MODE_M4:
+            name = str(d.get("m4", "")).strip()
+            v = self._get_latest_var(name) if name else None
+            if v is not None and len(v) >= 16:
+                R = np.array([[float(v[0]), float(v[1]), float(v[2])],
+                              [float(v[4]), float(v[5]), float(v[6])],
+                              [float(v[8]), float(v[9]), float(v[10])]], dtype=float)
+                for i, key in enumerate(("px", "py", "pz")):
+                    if not str(d.get(key, "")).strip():
+                        pos[i] = float(v[3 + 4 * i])
+            elif name:
+                wait = name
+        if R is None and any(str(d.get(k, "")).strip() for k in ("px", "py", "pz")):
+            R = np.eye(3)
+            wait = ""
+        return pos, R, wait
+
+    def solve_all_objects(self) -> list:
+        items = []
+        for idx, o in enumerate(self.pose_objs[:10]):
+            d = self._current_dict() if idx == self.pose_sel else o
+            pos, R, wait = self._solve_obj(d)
+            items.append((idx, d, pos, R, wait))
+        if not items:
+            items = [(0, default_pose_obj(), np.zeros(3), None, "")]
+        return items
+
+    def redraw_now(self) -> None:
+        self.store_current()
+        self.canvas.update()

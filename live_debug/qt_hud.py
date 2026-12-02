@@ -1,0 +1,894 @@
+"""Compact frosted-glass M3 HUD watch overlay with multi-level independent sub-unit observation."""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+    Qt,
+    Signal,
+)
+from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+from PySide6.QtGui import QColor, QPainter
+
+from .backend import Var, format_values
+from .core import WatchItem, children_of, expandable, type_label
+from .elfsyms import format_bytes
+from .qt_theme import (
+    add_themed_submenu,
+    choose_color_qt,
+    hex_to_rgba,
+    hud_surface_style,
+    make_themed_menu,
+    paint_frosted_glass,
+    style_menu,
+)
+
+
+def populate_pose_submenu(menu: QMenu, on_bind: Callable[[str], None], cfg: dict | None = None) -> None:
+    """Attach concise 3D pose binding submenu to a QMenu with frosted theme styling."""
+    pose_m = add_themed_submenu(menu, "绑定 3D 位姿", cfg)
+    pos_m = add_themed_submenu(pose_m, "位置", cfg)
+    pos_m.addAction("X", lambda: on_bind("pos_x"))
+    pos_m.addAction("Y", lambda: on_bind("pos_y"))
+    pos_m.addAction("Z", lambda: on_bind("pos_z"))
+
+    att_m = add_themed_submenu(pose_m, "姿态", cfg)
+    q_m = add_themed_submenu(att_m, "四元数", cfg)
+    q_m.addAction("wxyz", lambda: on_bind("q_single"))
+    q_m.addAction("W", lambda: on_bind("q_w"))
+    q_m.addAction("X", lambda: on_bind("q_x"))
+    q_m.addAction("Y", lambda: on_bind("q_y"))
+    q_m.addAction("Z", lambda: on_bind("q_z"))
+
+    e_m = add_themed_submenu(att_m, "欧拉角", cfg)
+    e_m.addAction("RYP", lambda: on_bind("e_single"))
+    e_m.addAction("Roll", lambda: on_bind("e_roll"))
+    e_m.addAction("Yaw", lambda: on_bind("e_yaw"))
+    e_m.addAction("Pitch", lambda: on_bind("e_pitch"))
+
+    att_m.addAction("旋转矩阵 3×3", lambda: on_bind("r9"))
+    att_m.addAction("齐次矩阵 4×4", lambda: on_bind("m4"))
+
+
+def _short_leaf_name(full_name: str) -> str:
+    if "." in full_name:
+        return full_name.rsplit(".", 1)[-1]
+    if "[" in full_name:
+        return "[" + full_name.rsplit("[", 1)[-1]
+    return full_name
+
+
+class WatchRowWidget(QFrame):
+    """Single compact HUD variable row supporting multi-level expansion & sub-unit wave observation."""
+
+    def __init__(
+        self,
+        var: Var,
+        color: str,
+        depth: int,
+        is_root: bool,
+        get_cfg: Callable[[], dict],
+        on_write: Callable[[Var, str], None],
+        on_color: Callable[[str], None],
+        on_remove: Callable[[str], None],
+        on_toggle_vis: Callable[[str], None],
+        on_toggle_sub_obs: Callable[[Var], None],
+        on_toggle_expand: Callable[[Var, "WatchRowWidget"], None],
+        on_bind_pose: Callable[[str, Var], None],
+        on_row_drag: Callable[[str, str, QPoint, QPoint], None] | None = None,
+    ) -> None:
+        super().__init__()
+        self.var = var
+        self._color = color
+        self._depth = depth
+        self._is_root = is_root
+        self._get_cfg = get_cfg
+        self._on_write = on_write
+        self._on_color = on_color
+        self._on_remove = on_remove
+        self._on_toggle_vis = on_toggle_vis
+        self._on_toggle_sub_obs = on_toggle_sub_obs
+        self._on_toggle_expand = on_toggle_expand
+        self._on_bind_pose = on_bind_pose
+        self._on_row_drag = on_row_drag
+        self._expanded = False
+        self._visible = True
+        self._sub_observed = False
+        self._editing = False
+        self._row_press_gpos: QPoint | None = None
+        self._row_dragging = False
+
+        self.setFixedHeight(32)
+        self.setToolTip(f"{var.name}  |  {type_label(var)}  |  0x{var.addr:08X} ({var.size} B)")
+        self._apply_row_style()
+
+        lay = QHBoxLayout(self)
+        left_pad = 7 + min(depth, 5) * 11
+        lay.setContentsMargins(left_pad, 3, 7, 3)
+        lay.setSpacing(5)
+
+        self.bar = QPushButton()
+        self.bar.setFixedSize(5, 16)
+        self.bar.setCursor(Qt.PointingHandCursor)
+        self.bar.clicked.connect(self._on_bar_click)
+        lay.addWidget(self.bar)
+
+        if expandable(var):
+            self.exp_btn = QPushButton("▸")
+            self.exp_btn.setObjectName("ghost")
+            self.exp_btn.setFixedSize(18, 18)
+            self.exp_btn.setStyleSheet("padding: 0px; font-size: 9pt; border-radius: 9px;")
+            self.exp_btn.setCursor(Qt.PointingHandCursor)
+            self.exp_btn.clicked.connect(lambda: self._on_toggle_expand(self.var, self))
+            lay.addWidget(self.exp_btn)
+        else:
+            self.exp_btn = None
+
+        display_name = _short_leaf_name(var.name) if depth > 0 else var.name
+        self.name_lbl = QLabel(display_name)
+        self.name_lbl.setMinimumWidth(0)
+        self.name_lbl.setStyleSheet(
+            "font-weight: 600; font-size: 9.5pt;" if depth == 0 else "font-size: 9pt;"
+        )
+        lay.addWidget(self.name_lbl, 1)
+
+        self.val_lbl = QLabel("—")
+        self.val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.val_lbl.setMaximumWidth(104)
+        self.val_lbl.setStyleSheet(
+            "font-family: 'JetBrains Mono', 'Ubuntu Mono', 'Noto Sans Mono CJK SC', monospace;"
+            "font-weight: 600; font-size: 9pt;"
+        )
+        lay.addWidget(self.val_lbl)
+
+        if is_root:
+            self.vis_btn = QPushButton("◉")
+            self.vis_btn.setObjectName("ghost")
+            self.vis_btn.setFixedSize(20, 20)
+            self.vis_btn.setStyleSheet("padding: 0px; font-size: 9pt; border-radius: 10px;")
+            self.vis_btn.setToolTip("显示/隐藏波形")
+            self.vis_btn.clicked.connect(lambda: self._on_toggle_vis(self.var.name))
+            self.vis_btn.setVisible(False)
+            lay.addWidget(self.vis_btn)
+
+            self.del_btn = QPushButton("✕")
+            self.del_btn.setObjectName("ghost")
+            self.del_btn.setFixedSize(20, 20)
+            self.del_btn.setStyleSheet("padding: 0px; font-size: 9pt; border-radius: 10px;")
+            self.del_btn.setToolTip("移除")
+            self.del_btn.clicked.connect(lambda: self._on_remove(self.var.name))
+            self.del_btn.setVisible(False)
+            lay.addWidget(self.del_btn)
+            self.obs_btn = None
+        else:
+            self.vis_btn = None
+            self.del_btn = None
+            if not var.is_struct:
+                self.obs_btn = QPushButton("○")
+                self.obs_btn.setObjectName("ghost")
+                self.obs_btn.setFixedSize(20, 20)
+                self.obs_btn.setCursor(Qt.PointingHandCursor)
+                self.obs_btn.setStyleSheet("padding: 0px; font-size: 9.5pt; border-radius: 10px;")
+                self.obs_btn.setToolTip("单独开启/关闭该单元波形观测")
+                self.obs_btn.clicked.connect(lambda: self._on_toggle_sub_obs(self.var))
+                lay.addWidget(self.obs_btn)
+            else:
+                self.obs_btn = None
+
+        self._refresh_bar()
+
+    def _on_bar_click(self) -> None:
+        if self._is_root or self._sub_observed:
+            self._on_color(self.var.name)
+
+    def _apply_row_style(self) -> None:
+        cfg = self._get_cfg()
+        is_dark = cfg.get("theme", "dark") == "dark"
+        a = (102 if self._depth == 0 else 62) if is_dark else (128 if self._depth == 0 else 86)
+        eb = hex_to_rgba(cfg.get("entry_bg", "#23293A"), a)
+        hv = hex_to_rgba(cfg.get("hover", "#2E364B"), min(220, a + 65))
+        bd = hex_to_rgba(cfg.get("border", "#3E4761"), 78 if is_dark else 95)
+        self.setStyleSheet(
+            f"WatchRowWidget {{ background-color: {eb}; border: 1px solid {bd}; border-radius: 11px; }}"
+            f"WatchRowWidget:hover {{ background-color: {hv}; }}"
+        )
+
+    def _refresh_bar(self) -> None:
+        cfg = self._get_cfg()
+        if self._is_root:
+            col = self._color if self._visible else cfg.get("muted", "#8792AA")
+        else:
+            col = self._color if self._sub_observed else hex_to_rgba(cfg.get("muted", "#8792AA"), 90)
+        self.bar.setEnabled(self._is_root or self._sub_observed)
+        self.bar.setStyleSheet(
+            f"background-color: {col}; border: none; border-radius: 2px; padding: 0px;"
+        )
+
+    def set_color(self, color: str) -> None:
+        self._color = color
+        if self.obs_btn is not None and self._sub_observed:
+            self.obs_btn.setStyleSheet(
+                f"padding: 0px; font-size: 9.5pt; border-radius: 10px; color: {color};"
+            )
+        self._refresh_bar()
+
+    def set_wave_visible(self, vis: bool) -> None:
+        self._visible = vis
+        if self.vis_btn is not None:
+            self.vis_btn.setText("◉" if vis else "○")
+        self._refresh_bar()
+
+    def set_sub_observed(self, obs: bool, color: str | None = None) -> None:
+        self._sub_observed = obs
+        if color:
+            self._color = color
+        if self.obs_btn is not None:
+            self.obs_btn.setText("◉" if obs else "○")
+            col_css = f"color: {self._color};" if obs else ""
+            self.obs_btn.setStyleSheet(
+                f"padding: 0px; font-size: 9.5pt; border-radius: 10px; {col_css}"
+            )
+        self._refresh_bar()
+
+    def set_expanded(self, exp: bool) -> None:
+        self._expanded = exp
+        if self.exp_btn is not None:
+            self.exp_btn.setText("▾" if exp else "▸")
+
+    def set_value_text(self, text: str) -> None:
+        if not self._editing:
+            fm = self.val_lbl.fontMetrics()
+            elided = fm.elidedText(text, Qt.ElideRight, 100)
+            self.val_lbl.setText(elided)
+
+    def enterEvent(self, _event) -> None:  # noqa: N802
+        if self.vis_btn is not None:
+            self.vis_btn.setVisible(True)
+        if self.del_btn is not None:
+            self.del_btn.setVisible(True)
+
+    def leaveEvent(self, _event) -> None:  # noqa: N802
+        if self.vis_btn is not None:
+            self.vis_btn.setVisible(False)
+        if self.del_btn is not None:
+            self.del_btn.setVisible(False)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._is_root and not self._editing and self._on_row_drag is not None:
+            self._row_press_gpos = event.globalPosition().toPoint()
+            self._row_dragging = False
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._row_press_gpos is not None and self._on_row_drag is not None and not self._editing:
+            cur = event.globalPosition().toPoint()
+            if not self._row_dragging:
+                if (cur - self._row_press_gpos).manhattanLength() >= 8:
+                    self._row_dragging = True
+                    self.setCursor(Qt.ClosedHandCursor)
+                    self._on_row_drag("start", self.var.name, cur, self._row_press_gpos)
+            if self._row_dragging:
+                self._on_row_drag("move", self.var.name, cur, self._row_press_gpos)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._row_press_gpos is not None:
+            was_drag = self._row_dragging
+            start_g = self._row_press_gpos
+            self._row_press_gpos = None
+            self._row_dragging = False
+            if was_drag and self._on_row_drag is not None:
+                self.unsetCursor()
+                self._on_row_drag("end", self.var.name, event.globalPosition().toPoint(), start_g)
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._row_press_gpos = None
+            self._row_dragging = False
+            self.start_inline_edit()
+
+    def start_inline_edit(self) -> None:
+        if self.var.is_struct or self._editing:
+            return
+        self._editing = True
+        ed = QLineEdit(self)
+        cur = self.val_lbl.text().strip()
+        if cur == "—":
+            cur = ""
+        ed.setText(cur.strip("[]"))
+        ed.selectAll()
+        g = self.val_lbl.geometry()
+        ed.setGeometry(max(g.x() - 32, 32), 3, max(g.width() + 32, 92), self.height() - 6)
+        ed.show()
+        ed.setFocus()
+
+        done = {"v": False}
+
+        def finish(commit: bool) -> None:
+            if done["v"]:
+                return
+            done["v"] = True
+            txt = ed.text()
+            self._editing = False
+            ed.deleteLater()
+            if commit and txt.strip():
+                self._on_write(self.var, txt)
+
+        ed.returnPressed.connect(lambda: finish(True))
+        ed.editingFinished.connect(lambda: finish(True))
+        orig_kp = ed.keyPressEvent
+
+        def on_key(ev) -> None:
+            if ev.key() == Qt.Key_Escape:
+                finish(False)
+                return
+            orig_kp(ev)
+
+        ed.keyPressEvent = on_key  # type: ignore[method-assign]
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        cfg = self._get_cfg()
+        menu = make_themed_menu(self, cfg)
+        if not self.var.is_struct:
+            menu.addAction("改写数值", self.start_inline_edit)
+        if self._is_root:
+            menu.addAction("通道颜色", lambda: self._on_color(self.var.name))
+            menu.addAction("隐藏曲线" if self._visible else "显示曲线",
+                           lambda: self._on_toggle_vis(self.var.name))
+        elif not self.var.is_struct:
+            menu.addAction("取消波形观测" if self._sub_observed else "开启波形观测",
+                           lambda: self._on_toggle_sub_obs(self.var))
+            if self._sub_observed:
+                menu.addAction("通道颜色", lambda: self._on_color(self.var.name))
+        populate_pose_submenu(menu, lambda kind: self._on_bind_pose(kind, self.var), cfg=cfg)
+        if self._is_root:
+            menu.addSeparator()
+            menu.addAction("移除", lambda: self._on_remove(self.var.name))
+        menu.exec(event.globalPos())
+
+
+class HudWatchOverlay(QFrame):
+    """Compact tinted frosted-glass M3 HUD watch overlay without header jitter."""
+
+    open_palette_requested = Signal()
+    clear_plots_requested = Signal()
+    open_history_requested = Signal()
+    export_csv_requested = Signal()
+
+    EXPANDED_WIDTH = 276
+    COLLAPSED_WIDTH = 138
+
+    def __init__(
+        self,
+        parent: QWidget,
+        get_cfg: Callable[[], dict],
+        on_write: Callable[[Var, str], None],
+        on_color: Callable[[str, str], None],
+        on_remove: Callable[[str], None],
+        on_toggle_vis: Callable[[str], None],
+        on_toggle_sub_obs: Callable[[Var], None],
+        on_bind_pose: Callable[[str, Var], None],
+        on_children_changed: Callable[[dict[str, Var]], None],
+        on_reorder: Callable[[list[str]], None] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("hudCard")
+        self._get_cfg = get_cfg
+        self._on_write = on_write
+        self._on_color_cb = on_color
+        self._on_remove = on_remove
+        self._on_toggle_vis = on_toggle_vis
+        self._on_toggle_sub_obs = on_toggle_sub_obs
+        self._on_bind_pose = on_bind_pose
+        self._on_children_changed = on_children_changed
+        self._on_reorder = on_reorder
+
+        self._collapsed = False
+        self._root_rows: dict[str, WatchRowWidget] = {}
+        self._direct_children: dict[str, list[WatchRowWidget]] = {}
+        self._child_vars: dict[str, Var] = {}
+        self._all_child_by_name: dict[str, WatchRowWidget] = {}
+        self._sub_watches: dict[str, WatchItem] = {}
+        self._anim: QParallelAnimationGroup | None = None
+        cfg0 = get_cfg()
+        hx0, hy0 = int(cfg0.get("hud_x", -1)), int(cfg0.get("hud_y", -1))
+        self._custom_pos: tuple[int, int] | None = (hx0, hy0) if (hx0 >= 0 and hy0 >= 0) else None
+        self._drag_offset: QPoint | None = None
+        self._drag_row_name: str | None = None
+
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(22)
+        shadow.setOffset(0, 6)
+        shadow.setColor(QColor(0, 0, 0, 95))
+        self.setGraphicsEffect(shadow)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 8, 10, 8)
+        outer.setSpacing(6)
+
+        # Draggable header bar (prevents "变量" text jitter during animation & lets user drag capsule)
+        self.hdr_bar = QWidget()
+        self.hdr_bar.setStyleSheet("background: transparent;")
+        self.hdr_bar.setCursor(Qt.OpenHandCursor)
+        self.hdr_bar.setToolTip("按住拖动可移动变量胶囊（双击恢复左上默认位置）")
+        hdr = QHBoxLayout(self.hdr_bar)
+        hdr.setContentsMargins(2, 0, 0, 0)
+        hdr.setSpacing(5)
+        self.drag_grip = QLabel("⋮⋮")
+        self.drag_grip.setObjectName("muted")
+        self.drag_grip.setFixedWidth(12)
+        self.drag_grip.setStyleSheet("font-size: 9pt; letter-spacing: -1px;")
+        hdr.addWidget(self.drag_grip)
+        self.title_lbl = QLabel("变量")
+        self.title_lbl.setFixedWidth(36)
+        self.title_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.title_lbl.setStyleSheet("font-weight: 700;")
+        hdr.addWidget(self.title_lbl)
+        hdr.addStretch(1)
+
+        self.add_btn = QPushButton("+")
+        self.add_btn.setObjectName("tonalFab")
+        self.add_btn.setCursor(Qt.PointingHandCursor)
+        self.add_btn.setFixedSize(24, 24)
+        self.add_btn.setStyleSheet("padding: 0px; font-weight: 700; font-size: 12pt; border-radius: 12px;")
+        self.add_btn.setToolTip("添加变量 (Ctrl+K)")
+        self.add_btn.clicked.connect(self.open_palette_requested.emit)
+        hdr.addWidget(self.add_btn)
+
+        self.fold_btn = QPushButton("▾")
+        self.fold_btn.setObjectName("ghost")
+        self.fold_btn.setCursor(Qt.PointingHandCursor)
+        self.fold_btn.setFixedSize(24, 24)
+        self.fold_btn.setStyleSheet("padding: 0px; border-radius: 12px;")
+        self.fold_btn.setToolTip("折叠/展开")
+        self.fold_btn.clicked.connect(self.toggle_collapse)
+        hdr.addWidget(self.fold_btn)
+        outer.addWidget(self.hdr_bar)
+
+        # Body
+        self.body = QWidget()
+        self.body.setStyleSheet("background: transparent;")
+        bl = QVBoxLayout(self.body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(4)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.scroll.viewport().setStyleSheet("background: transparent;")
+        self.scroll.viewport().installEventFilter(self)
+        self.list_host = QWidget()
+        self.list_host.setStyleSheet("background: transparent;")
+        self.list_lay = QVBoxLayout(self.list_host)
+        self.list_lay.setContentsMargins(0, 0, 0, 0)
+        self.list_lay.setSpacing(4)
+        self.empty_lbl = QLabel("无变量 (Ctrl+K)")
+        self.empty_lbl.setObjectName("muted")
+        self.empty_lbl.setAlignment(Qt.AlignCenter)
+        self.empty_lbl.setContentsMargins(4, 10, 4, 10)
+        self.list_lay.addWidget(self.empty_lbl)
+        self.list_lay.addStretch(1)
+        self.scroll.setWidget(self.list_host)
+        bl.addWidget(self.scroll, 1)
+
+        self.foot_bar = QWidget()
+        self.foot_bar.setStyleSheet("background: transparent;")
+        foot = QHBoxLayout(self.foot_bar)
+        foot.setContentsMargins(0, 0, 0, 0)
+        foot.setSpacing(2)
+        for txt, sig in (
+            ("清空", self.clear_plots_requested),
+            ("历史", self.open_history_requested),
+            ("导出", self.export_csv_requested),
+        ):
+            b = QPushButton(txt)
+            b.setObjectName("ghost")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(sig.emit)
+            foot.addWidget(b)
+        foot.addStretch(1)
+        bl.addWidget(self.foot_bar)
+
+        outer.addWidget(self.body, 1)
+        self.apply_theme()
+        self.reposition()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        backdrop = getattr(self.parentWidget(), "stack", None)
+        paint_frosted_glass(
+            self,
+            p,
+            backdrop=backdrop,
+            cfg=self._get_cfg(),
+            radius=16.0,
+            round_right=True,
+            use_cache=True,
+        )
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self.scroll.viewport():
+            t = event.type()
+            if t == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                child = self.scroll.viewport().childAt(event.position().toPoint())
+                if child in (None, self.list_host, self.empty_lbl):
+                    self._begin_capsule_drag(event.globalPosition().toPoint())
+                    return True
+            elif t == QEvent.MouseMove and self._drag_offset is not None:
+                self._step_capsule_drag(event.globalPosition().toPoint())
+                return True
+            elif t == QEvent.MouseButtonRelease and self._drag_offset is not None:
+                self._end_capsule_drag()
+                return True
+        return super().eventFilter(obj, event)
+
+    def _begin_capsule_drag(self, gpos: QPoint) -> None:
+        self._drag_offset = gpos - self.mapToGlobal(QPoint(0, 0))
+        self.hdr_bar.setCursor(Qt.ClosedHandCursor)
+        self.setCursor(Qt.ClosedHandCursor)
+
+    def _step_capsule_drag(self, gpos: QPoint) -> None:
+        p = self.parentWidget()
+        if p is None or self._drag_offset is None:
+            return
+        pt = p.mapFromGlobal(gpos - self._drag_offset)
+        max_x = max(8, p.width() - self.width() - 8)
+        max_y = max(8, p.height() - self.height() - 8)
+        nx = max(8, min(max_x, pt.x()))
+        ny = max(8, min(max_y, pt.y()))
+        self._custom_pos = (nx, ny)
+        self.move(nx, ny)
+        self.raise_()
+
+    def _end_capsule_drag(self) -> None:
+        self._drag_offset = None
+        self.hdr_bar.setCursor(Qt.OpenHandCursor)
+        self.unsetCursor()
+        if self._custom_pos is not None:
+            cfg = self._get_cfg()
+            cfg["hud_x"], cfg["hud_y"] = self._custom_pos
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._begin_capsule_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_offset is not None:
+            self._step_capsule_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._drag_offset is not None and event.button() == Qt.LeftButton:
+            self._end_capsule_drag()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and event.position().y() <= self.hdr_bar.geometry().bottom() + 6:
+            self._drag_offset = None
+            self._custom_pos = None
+            cfg = self._get_cfg()
+            cfg["hud_x"] = -1
+            cfg["hud_y"] = -1
+            self.reposition()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def apply_theme(self) -> None:
+        self.setStyleSheet(hud_surface_style(self._get_cfg()))
+        for row in list(self._root_rows.values()) + list(self._all_child_by_name.values()):
+            row._apply_row_style()
+            row._refresh_bar()
+        self.update()
+
+    def _target_geometry(self) -> tuple[int, int]:
+        p = self.parentWidget()
+        max_h = max(160, (p.height() if p else 640) - 24)
+        if self._collapsed:
+            return self.COLLAPSED_WIDTH, 40
+        n_rows = len(self._root_rows) + len(self._all_child_by_name)
+        body_h = 40 if n_rows == 0 else n_rows * 36 + 4
+        h = min(max_h, max(124, 76 + body_h))
+        return self.EXPANDED_WIDTH, h
+
+    def toggle_collapse(self) -> None:
+        self._collapsed = not self._collapsed
+        self.fold_btn.setText("▸" if self._collapsed else "▾")
+        tw, th = self._target_geometry()
+        if not self._collapsed:
+            self.list_host.setFixedWidth(tw - 22)
+            self.body.setVisible(True)
+
+        if not self._get_cfg().get("animations", True):
+            self.body.setVisible(not self._collapsed)
+            self.reposition()
+            return
+
+        if self._anim is not None:
+            self._anim.stop()
+        cur_w, cur_h = self.width(), self.height()
+        grp = QParallelAnimationGroup(self)
+        for prop, start, end in (
+            (b"minimumWidth", cur_w, tw),
+            (b"maximumWidth", cur_w, tw),
+            (b"minimumHeight", cur_h, th),
+            (b"maximumHeight", cur_h, th),
+        ):
+            anim = QPropertyAnimation(self, prop)
+            anim.setDuration(180)
+            anim.setStartValue(start)
+            anim.setEndValue(end)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            grp.addAnimation(anim)
+
+        def on_done() -> None:
+            if self._collapsed:
+                self.body.setVisible(False)
+            self.reposition()
+
+        grp.finished.connect(on_done)
+        self._anim = grp
+        grp.start()
+
+    def reposition(self) -> None:
+        p = self.parentWidget()
+        if p is None:
+            return
+        tw, th = self._target_geometry()
+        self.setFixedSize(tw, th)
+        if not self._collapsed:
+            self.list_host.setFixedWidth(tw - 22)
+        tx, ty = (12, 10) if self._custom_pos is None else self._custom_pos
+        max_x = max(8, p.width() - tw - 8)
+        max_y = max(8, p.height() - th - 8)
+        tx = max(8, min(max_x, tx))
+        ty = max(8, min(max_y, ty))
+        self.move(tx, ty)
+        self.raise_()
+
+    def sync_watch_list(self, items: list[WatchItem]) -> None:
+        """Synchronize HUD rows (root variables and sub-unit observation states)."""
+        roots = [it for it in items if not it.is_sub]
+        subs = {it.var.name: it for it in items if it.is_sub}
+        self._sub_watches = subs
+
+        wanted = {it.var.name: it for it in roots}
+        for name in list(self._root_rows):
+            if name not in wanted:
+                self._remove_descendants(name)
+                row = self._root_rows.pop(name)
+                self.list_lay.removeWidget(row)
+                row.deleteLater()
+
+        for it in roots:
+            if it.var.name not in self._root_rows:
+                row = WatchRowWidget(
+                    var=it.var,
+                    color=it.color,
+                    depth=0,
+                    is_root=True,
+                    get_cfg=self._get_cfg,
+                    on_write=self._on_write,
+                    on_color=self._pick_color_for,
+                    on_remove=self._on_remove,
+                    on_toggle_vis=self._on_toggle_vis,
+                    on_toggle_sub_obs=self._on_toggle_sub_obs,
+                    on_toggle_expand=self._toggle_expand,
+                    on_bind_pose=self._on_bind_pose,
+                    on_row_drag=self._handle_row_drag,
+                )
+                row.set_wave_visible(it.visible)
+                self._root_rows[it.var.name] = row
+                self.list_lay.insertWidget(self.list_lay.count() - 1, row)
+            else:
+                row = self._root_rows[it.var.name]
+                row.var = it.var
+                row.set_color(it.color)
+                row.set_wave_visible(it.visible)
+
+        # Update sub-unit observation badges
+        for cname, crow in self._all_child_by_name.items():
+            sub_it = subs.get(cname)
+            if sub_it is not None:
+                crow.set_sub_observed(True, sub_it.color)
+            else:
+                crow.set_sub_observed(False)
+
+        self.empty_lbl.setVisible(len(roots) == 0)
+        self._on_children_changed(dict(self._child_vars))
+        self.reposition()
+
+    def _collect_block(self, parent_name: str, out: list[WatchRowWidget]) -> None:
+        for crow in self._direct_children.get(parent_name, []):
+            out.append(crow)
+            self._collect_block(crow.var.name, out)
+
+    def _ordered_root_rows(self) -> list[WatchRowWidget]:
+        rows: list[WatchRowWidget] = []
+        for i in range(self.list_lay.count()):
+            w = self.list_lay.itemAt(i).widget()
+            if isinstance(w, WatchRowWidget) and w._is_root:
+                rows.append(w)
+        return rows
+
+    def _handle_row_drag(self, phase: str, var_name: str, gpos: QPoint, start_gpos: QPoint) -> None:
+        if phase == "start":
+            dx = abs(gpos.x() - start_gpos.x())
+            dy = abs(gpos.y() - start_gpos.y())
+            if len(self._root_rows) <= 1 or dx > dy:
+                self._drag_row_name = "__capsule__"
+                self._begin_capsule_drag(start_gpos)
+                self._step_capsule_drag(gpos)
+                return
+            self._drag_row_name = var_name
+            r = self._root_rows.get(var_name)
+            if r is not None:
+                accent = self._get_cfg().get("accent", "#6EA8FE")
+                r.setStyleSheet(r.styleSheet() + f" WatchRowWidget {{ border: 1.5px solid {accent}; }}")
+            return
+        if self._drag_row_name == "__capsule__":
+            if phase == "move":
+                self._step_capsule_drag(gpos)
+            elif phase == "end":
+                self._drag_row_name = None
+                self._end_capsule_drag()
+            return
+        if phase == "end":
+            self._drag_row_name = None
+            r = self._root_rows.get(var_name)
+            if r is not None:
+                r._apply_row_style()
+            return
+        if phase != "move" or self._drag_row_name != var_name:
+            return
+        roots = self._ordered_root_rows()
+        if len(roots) < 2:
+            return
+        cur_idx = next((i for i, rw in enumerate(roots) if rw.var.name == var_name), -1)
+        if cur_idx < 0:
+            return
+        local_y = self.list_host.mapFromGlobal(gpos).y()
+        target_idx = cur_idx
+        for i, rw in enumerate(roots):
+            mid = rw.y() + rw.height() * 0.5
+            if local_y < mid:
+                target_idx = i
+                break
+            target_idx = i
+        if target_idx == cur_idx:
+            return
+
+        # Reorder root blocks while preserving expanded descendant trees underneath each root
+        moving = roots.pop(cur_idx)
+        roots.insert(target_idx, moving)
+        blocks: list[WatchRowWidget] = []
+        for rw in roots:
+            blocks.append(rw)
+            self._collect_block(rw.var.name, blocks)
+        for bw in blocks:
+            self.list_lay.removeWidget(bw)
+        insert_pos = 0
+        for bw in blocks:
+            self.list_lay.insertWidget(insert_pos, bw)
+            insert_pos += 1
+        if self._on_reorder is not None:
+            self._on_reorder([rw.var.name for rw in roots])
+
+    def _pick_color_for(self, name: str) -> None:
+        row = self._root_rows.get(name) or self._all_child_by_name.get(name)
+        cur = row._color if row else "#8AB4F8"
+        col = choose_color_qt(self.window(), cur, f"通道颜色 · {name}")
+        if col:
+            self._on_color_cb(name, col)
+
+    def _remove_descendants(self, parent_name: str) -> None:
+        for crow in self._direct_children.pop(parent_name, []):
+            self._remove_descendants(crow.var.name)
+            self._child_vars.pop(crow.var.name, None)
+            self._all_child_by_name.pop(crow.var.name, None)
+            self.list_lay.removeWidget(crow)
+            crow.deleteLater()
+
+    def _toggle_expand(self, var: Var, row: WatchRowWidget) -> None:
+        parent_name = var.name
+        if row._expanded:
+            self._remove_descendants(parent_name)
+            row.set_expanded(False)
+        else:
+            kids = children_of(var, limit=64)
+            if not kids:
+                return
+            idx = self.list_lay.indexOf(row) + 1
+            created = []
+            for k in kids:
+                sub_it = self._sub_watches.get(k.name)
+                crow = WatchRowWidget(
+                    var=k,
+                    color=sub_it.color if sub_it is not None else row._color,
+                    depth=row._depth + 1,
+                    is_root=False,
+                    get_cfg=self._get_cfg,
+                    on_write=self._on_write,
+                    on_color=self._pick_color_for,
+                    on_remove=self._on_remove,
+                    on_toggle_vis=self._on_toggle_vis,
+                    on_toggle_sub_obs=self._on_toggle_sub_obs,
+                    on_toggle_expand=self._toggle_expand,
+                    on_bind_pose=self._on_bind_pose,
+                )
+                if sub_it is not None:
+                    crow.set_sub_observed(True, sub_it.color)
+                self.list_lay.insertWidget(idx, crow)
+                idx += 1
+                created.append(crow)
+                self._child_vars[k.name] = k
+                self._all_child_by_name[k.name] = crow
+            self._direct_children[parent_name] = created
+            row.set_expanded(True)
+        self._on_children_changed(dict(self._child_vars))
+        self.reposition()
+
+    def update_values(self, by_name: dict, child_snaps: list) -> None:
+        for name, row in self._root_rows.items():
+            got = by_name.get(name)
+            if got is None:
+                continue
+            vals, raw = got
+            if row.var.is_struct:
+                row.set_value_text(format_bytes(raw[:12]))
+            else:
+                row.set_value_text(format_values(vals, compact=True))
+        seen_children: set[str] = set()
+        for cid, vals, raw in child_snaps:
+            crow = self._all_child_by_name.get(cid)
+            if crow is None:
+                continue
+            seen_children.add(cid)
+            if crow.var.is_struct:
+                crow.set_value_text(format_bytes(raw[:12]))
+            else:
+                crow.set_value_text(format_values(vals, compact=True))
+        for cid, crow in self._all_child_by_name.items():
+            if cid in seen_children:
+                continue
+            got = by_name.get(cid)
+            if got is None:
+                continue
+            vals, raw = got
+            if crow.var.is_struct:
+                crow.set_value_text(format_bytes(raw[:12]))
+            else:
+                crow.set_value_text(format_values(vals, compact=True))
