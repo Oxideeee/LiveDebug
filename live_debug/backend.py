@@ -1,12 +1,14 @@
-"""Memory backends: Mock (offline) and J-Link (pylink)."""
+"""Memory backends: Mock (offline), J-Link SWD block-coalescing, and J-Link HSS."""
 
 from __future__ import annotations
 
+import ctypes
 import math
 import struct
+import threading
 import time
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Protocol, Sequence
 
 _FMT = {
     "u8": "B",
@@ -82,6 +84,104 @@ def format_values(values, compact: bool = False, float_sig: int = 7) -> str:
         # 监视表紧凑预览：前 3 个分量 + …（历史数据窗口/CSV 仍为全量）
         return "[" + ", ".join(fmt(v) for v in values[:3]) + ", …]"
     return "[" + ", ".join(fmt(v) for v in values) + "]"
+
+
+@dataclass
+class ReadRegion:
+    """Coalesced contiguous memory block read covering one or more variables."""
+
+    addr: int
+    size: int
+    slices: list[tuple[Var, int]] = field(default_factory=list)
+
+
+def _is_side_effect_free_mem(addr: int, size: int) -> bool:
+    """Return True when bridging small gaps inside [addr, addr + size) cannot trigger MMIO side effects."""
+    end = addr + max(0, size)
+    # ARM Cortex-M Flash/ITCM/DTCM/CCM (0x0000_0000..0x1FFF_FFFF) & SRAM (0x2000_0000..0x3FFF_FFFF)
+    # and external RAM (0x6000_0000..0x9FFF_FFFF) have side-effect-free reads.
+    # Peripheral (0x4000_0000..0x5FFF_FFFF) & System/PPB (0xE000_0000..0xFFFF_FFFF) must NEVER bridge gaps.
+    return (0 <= addr and end <= 0x4000_0000) or (0x6000_0000 <= addr and end <= 0xA000_0000)
+
+
+def coalesce_read_regions(
+    vars_list: Sequence[Var],
+    max_gap: int = 32,
+    max_block_bytes: int = 1024,
+) -> list[ReadRegion]:
+    """Merge nearby/overlapping Var reads into contiguous ReadRegions.
+
+    Zero-gap (overlapping or strictly adjacent) ranges merge everywhere; small nonzero gaps
+    only merge inside side-effect-free RAM/Flash within the same 4 KiB page.
+    """
+    valid = [v for v in vars_list if v.total_bytes > 0]
+    if not valid:
+        return []
+    ordered = sorted(valid, key=lambda v: (v.addr, -v.total_bytes))
+    regions: list[ReadRegion] = []
+    cur = ReadRegion(addr=ordered[0].addr, size=ordered[0].total_bytes, slices=[(ordered[0], 0)])
+
+    for var in ordered[1:]:
+        cur_end = cur.addr + cur.size
+        v_end = var.addr + var.total_bytes
+        gap = var.addr - cur_end
+        new_end = max(cur_end, v_end)
+        new_size = new_end - cur.addr
+
+        can_merge = False
+        if new_size <= max_block_bytes:
+            if gap <= 0:
+                can_merge = True
+            elif (
+                gap <= max_gap
+                and _is_side_effect_free_mem(cur.addr, new_size)
+                and ((cur_end - 1) >> 12) == ((v_end - 1) >> 12)
+            ):
+                can_merge = True
+
+        if can_merge:
+            cur.size = new_size
+            cur.slices.append((var, var.addr - cur.addr))
+        else:
+            regions.append(cur)
+            cur = ReadRegion(addr=var.addr, size=var.total_bytes, slices=[(var, 0)])
+
+    regions.append(cur)
+    return regions
+
+
+JLINK_HSS_FLAG_TIMESTAMP_US = 1
+
+
+class _HssMemBlockDesc(ctypes.Structure):
+    """Official SEGGER 16-byte JLINK_HSS_MEM_BLOCK_DESC layout."""
+
+    _fields_ = [
+        ("Addr", ctypes.c_uint32),
+        ("NumBytes", ctypes.c_uint32),
+        ("Flags", ctypes.c_uint32),
+        ("Dummy", ctypes.c_uint32),
+    ]
+
+
+class _HssCaps(ctypes.Structure):
+    """Official SEGGER 32-byte JLINK_HSS_CAPS layout."""
+
+    _fields_ = [
+        ("MaxBlocks", ctypes.c_uint32),
+        ("MaxFreq", ctypes.c_uint32),
+        ("Caps", ctypes.c_uint32),
+        ("aDummy", ctypes.c_uint32 * 5),
+    ]
+
+
+def _hss_error_text(rc: int) -> str:
+    return {
+        -1: "J-Link HSS 未知错误",
+        -2: "J-Link 探针侧缓冲分配失败",
+        -3: "观测内存块数量超过探针 HSS 上限",
+        -4: "当前探针或目标不支持 HSS 模式",
+    }.get(int(rc), f"JLINK_HSS 返回错误码 {rc}")
 
 
 class Backend(Protocol):
@@ -222,14 +322,23 @@ class MockBackend:
 
     def read(self, addr: int, size: int) -> bytes:
         buf = self._mem.get(addr)
-        if buf is None:
-            # allow unaligned single reads by scanning
-            for a, b in self._mem.items():
-                if a <= addr < a + len(b):
-                    off = addr - a
-                    return bytes(b[off : off + size])
-            return b"\x00" * size
-        return bytes(buf[:size])
+        if buf is not None and len(buf) >= size:
+            return bytes(buf[:size])
+        for a, b in self._mem.items():
+            if a <= addr and addr + size <= a + len(b):
+                off = addr - a
+                return bytes(b[off : off + size])
+        # Coalesced ReadRegion may span multiple nearby seeded symbols
+        out = bytearray(size)
+        for a, b in self._mem.items():
+            ov_lo = max(addr, a)
+            ov_hi = min(addr + size, a + len(b))
+            if ov_hi > ov_lo:
+                out[ov_lo - addr : ov_hi - addr] = b[ov_lo - a : ov_hi - a]
+        return bytes(out)
+
+    def read_regions(self, regions: Sequence[ReadRegion]) -> dict[int, bytes]:
+        return {id(r): self.read(r.addr, r.size) for r in regions}
 
     def write(self, addr: int, data: bytes) -> None:
         buf = self._mem.get(addr)
@@ -240,7 +349,7 @@ class MockBackend:
 
 
 class JLinkBackend:
-    """J-Link backend using the ``pylink`` package (pylink-square)."""
+    """J-Link backend supporting coalesced SWD block reads and native JLINK_HSS."""
 
     def __init__(self, device: str = "STM32F407IG", speed_khz: int = 4000, tif: str = "SWD") -> None:
         self.device = device
@@ -249,6 +358,17 @@ class JLinkBackend:
         self._jlink = None
         self._connected = False
         self._probe = ""
+        self._io_lock = threading.RLock()
+        self._hss_active = False
+        self._hss_blocks: list[tuple[int, int]] = []
+        self._hss_stride = 0
+        self._hss_remainder = b""
+        self._hss_prev_ts_us: int | None = None
+        self._hss_ts_accum_us = 0
+        self._hss_t_anchor = 0.0
+        self._hss_read_buf = None
+        self._hss_read_buf_size = 0
+        self._hss_proto_dll_id: int | None = None
 
     @property
     def connected(self) -> bool:
@@ -258,78 +378,260 @@ class JLinkBackend:
     def probe_info(self) -> str:
         return self._probe
 
+    @property
+    def hss_active(self) -> bool:
+        return self._hss_active
+
     def connect(self, mode: str = "attach") -> bool:
         """mode: download = 连接后复位运行；attach = 只连接，不复位目标。"""
         import pylink
 
-        self._jlink = pylink.JLink()
-        try:
-            self._jlink.open()
-        except Exception as exc:
-            raise RuntimeError(
-                "找不到 J-Link 探针：请确认 J-Link 已用 USB 线插入电脑，且已安装 "
-                "SEGGER J-Link 软件包（终端里 JLinkExe 能运行）。\n"
-                f"原始错误: {exc}"
-            ) from exc
-
-        try:
-            self._probe = f"SN {self._jlink.serial_number}, HW V{self._jlink.hardware_version}"
-        except Exception:
-            self._probe = "已识别"
-
-        try:
-            tif = getattr(pylink.enums.JLinkInterfaces, self.tif.upper(), pylink.enums.JLinkInterfaces.SWD)
-            self._jlink.set_tif(tif)
-            self._jlink.set_speed(self.speed_khz)
-            self._jlink.connect(self.device)
-        except Exception as exc:
+        with self._io_lock:
+            self._jlink = pylink.JLink()
             try:
-                vt = float(self._jlink.hardware_status.VTarget)
-                vt_txt = f"目标板电压 VTref = {vt / 1000:.2f} V（说明 VTref 线已接、板子已上电）"
-            except Exception:
-                vt_txt = "未读到目标板电压 VTref（VTref 线未接或板子没上电）"
-            raise RuntimeError(
-                f"J-Link 探针正常（{self._probe}），但连不上目标芯片。\n"
-                f"填写的器件名: {self.device}\n{vt_txt}\n"
-                "请按顺序检查：\n"
-                "1) SWDIO 接 PA13、SWCLK 接 PA14、GND 共地，杜邦线接触良好；\n"
-                "2) 目标板已上电；\n"
-                "3) 器件名与芯片一致（本项目 .ioc 显示 STM32F407I(E-G)Hx，建议填 STM32F407IG）；\n"
-                "4) 固件若禁用了 SWD 引脚或芯片被复位卡死，按住板子复位键再点连接；\n"
-                "5) 用 JLinkExe 输入 connect 看完整报错（KB: https://kb.segger.com/J-Link_Troubleshooting）。\n"
-                f"原始错误: {exc}"
-            ) from exc
-
-        if mode == "download":
-            try:
-                self._jlink.reset(halt=False)
-                if self._jlink.halted():
-                    self._jlink.restart()
+                self._jlink.open()
             except Exception as exc:
-                self.disconnect()
-                raise RuntimeError(f"J-Link 复位并运行目标芯片失败: {exc}") from exc
+                raise RuntimeError(
+                    "找不到 J-Link 探针：请确认 J-Link 已用 USB 线插入电脑，且已安装 "
+                    "SEGGER J-Link 软件包（终端里 JLinkExe 能运行）。\n"
+                    f"原始错误: {exc}"
+                ) from exc
 
-        self._connected = True
-        return True
+            try:
+                self._probe = f"SN {self._jlink.serial_number}, HW V{self._jlink.hardware_version}"
+            except Exception:
+                self._probe = "已识别"
+
+            try:
+                tif = getattr(pylink.enums.JLinkInterfaces, self.tif.upper(), pylink.enums.JLinkInterfaces.SWD)
+                self._jlink.set_tif(tif)
+                self._jlink.set_speed(self.speed_khz)
+                self._jlink.connect(self.device)
+            except Exception as exc:
+                try:
+                    vt = float(self._jlink.hardware_status.VTarget)
+                    vt_txt = f"目标板电压 VTref = {vt / 1000:.2f} V（说明 VTref 线已接、板子已上电）"
+                except Exception:
+                    vt_txt = "未读到目标板电压 VTref（VTref 线未接或板子没上电）"
+                raise RuntimeError(
+                    f"J-Link 探针正常（{self._probe}），但连不上目标芯片。\n"
+                    f"填写的器件名: {self.device}\n{vt_txt}\n"
+                    "请按顺序检查：\n"
+                    "1) SWDIO 接 PA13、SWCLK 接 PA14、GND 共地，杜邦线接触良好；\n"
+                    "2) 目标板已上电；\n"
+                    "3) 器件名与芯片一致（本项目 .ioc 显示 STM32F407I(E-G)Hx，建议填 STM32F407IG）；\n"
+                    "4) 固件若禁用了 SWD 引脚或芯片被复位卡死，按住板子复位键再点连接；\n"
+                    "5) 用 JLinkExe 输入 connect 看完整报错（KB: https://kb.segger.com/J-Link_Troubleshooting）。\n"
+                    f"原始错误: {exc}"
+                ) from exc
+
+            if mode == "download":
+                try:
+                    self._jlink.reset(halt=False)
+                    if self._jlink.halted():
+                        self._jlink.restart()
+                except Exception as exc:
+                    self.disconnect()
+                    raise RuntimeError(f"J-Link 复位并运行目标芯片失败: {exc}") from exc
+
+            self._connected = True
+            return True
 
     def disconnect(self) -> None:
-        if self._jlink is not None:
-            try:
-                self._jlink.close()
-            finally:
-                self._connected = False
-                self._jlink = None
+        with self._io_lock:
+            self.hss_stop()
+            if self._jlink is not None:
+                try:
+                    self._jlink.close()
+                finally:
+                    self._connected = False
+                    self._jlink = None
+                    self._hss_proto_dll_id = None
 
     def tick(self) -> None:
         pass
 
-    def read(self, addr: int, size: int) -> bytes:
+    def _raw_dll(self):
+        if self._jlink is None:
+            return None
+        dll = getattr(self._jlink, "_dll", None)
+        if dll is None:
+            return None
+        if isinstance(dll, ctypes.CDLL) or getattr(self._jlink, "_hss_fake_dll", False):
+            return dll
+        return None
+
+    def _ensure_hss_protos(self, dll) -> bool:
+        for fn in ("JLINK_HSS_GetCaps", "JLINK_HSS_Start", "JLINK_HSS_Stop", "JLINK_HSS_Read"):
+            if not callable(getattr(dll, fn, None)):
+                return False
+        if isinstance(dll, ctypes.CDLL) and self._hss_proto_dll_id != id(dll):
+            dll.JLINK_HSS_GetCaps.argtypes = [ctypes.POINTER(_HssCaps)]
+            dll.JLINK_HSS_GetCaps.restype = ctypes.c_int
+            dll.JLINK_HSS_Start.argtypes = [
+                ctypes.POINTER(_HssMemBlockDesc),
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+            ]
+            dll.JLINK_HSS_Start.restype = ctypes.c_int
+            dll.JLINK_HSS_Stop.argtypes = []
+            dll.JLINK_HSS_Stop.restype = ctypes.c_int
+            dll.JLINK_HSS_Read.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            dll.JLINK_HSS_Read.restype = ctypes.c_int
+            self._hss_proto_dll_id = id(dll)
+        return True
+
+    def hss_get_caps(self) -> dict | None:
+        """Query J-Link probe HSS capabilities; return None if unavailable."""
+        with self._io_lock:
+            dll = self._raw_dll()
+            if dll is None or not self._ensure_hss_protos(dll):
+                return None
+            caps = _HssCaps()
+            try:
+                rc = int(dll.JLINK_HSS_GetCaps(ctypes.byref(caps)))
+            except Exception:  # noqa: BLE001
+                return None
+            if rc < 0:
+                return None
+            max_blocks = int(caps.MaxBlocks)
+            # Some older DLLs return 0 here; defer actual limit check to JLINK_HSS_Start
+            return {
+                "max_blocks": max_blocks if 1 <= max_blocks <= 128 else 16,
+                "max_freq": int(caps.MaxFreq),
+                "caps": int(caps.Caps),
+            }
+
+    def hss_start(self, blocks: Sequence[tuple[int, int]], period_us: int, t_anchor: float = 0.0) -> tuple[bool, str]:
+        """Start J-Link hardware high-speed sampling with 16-byte descriptors."""
+        if not blocks:
+            return False, "无采样地址块"
+        with self._io_lock:
+            if not self._connected or self._jlink is None:
+                return False, "J-Link 未连接"
+            dll = self._raw_dll()
+            if dll is None or not self._ensure_hss_protos(dll):
+                return False, "当前驱动未暴露 JLINK_HSS 接口"
+            self.hss_stop()
+            n = len(blocks)
+            descs = (_HssMemBlockDesc * n)()
+            total_payload = 0
+            norm_blocks: list[tuple[int, int]] = []
+            for i, (addr, sz) in enumerate(blocks):
+                descs[i].Addr = int(addr) & 0xFFFFFFFF
+                descs[i].NumBytes = int(sz) & 0xFFFFFFFF
+                descs[i].Flags = 0
+                descs[i].Dummy = 0
+                total_payload += int(sz)
+                norm_blocks.append((int(addr), int(sz)))
+            period = max(10, int(period_us))
+            try:
+                rc = int(dll.JLINK_HSS_Start(descs, n, period, JLINK_HSS_FLAG_TIMESTAMP_US))
+            except Exception as exc:  # noqa: BLE001
+                return False, f"JLINK_HSS_Start 异常: {exc}"
+            if rc < 0:
+                return False, _hss_error_text(rc)
+            self._hss_blocks = norm_blocks
+            self._hss_stride = 4 + total_payload
+            self._hss_remainder = b""
+            self._hss_prev_ts_us = None
+            self._hss_ts_accum_us = 0
+            self._hss_t_anchor = float(t_anchor)
+            need_buf = max(8192, self._hss_stride * 512)
+            if self._hss_read_buf is None or self._hss_read_buf_size < need_buf:
+                self._hss_read_buf = (ctypes.c_ubyte * need_buf)()
+                self._hss_read_buf_size = need_buf
+            self._hss_active = True
+            return True, ""
+
+    def hss_read(self) -> list[tuple[float, list[bytes]]]:
+        """Drain buffered HSS samples into [(timestamp_sec, [block_bytes, ...]), ...]."""
+        with self._io_lock:
+            if not self._hss_active:
+                return []
+            dll = self._raw_dll()
+            if dll is None:
+                raise RuntimeError("J-Link HSS DLL unavailable")
+            stride = self._hss_stride
+            if stride <= 4:
+                return []
+            buf = self._hss_read_buf
+            nbytes = int(dll.JLINK_HSS_Read(buf, self._hss_read_buf_size))
+            if nbytes < 0:
+                raise RuntimeError(_hss_error_text(nbytes))
+            if nbytes == 0 and not self._hss_remainder:
+                return []
+            raw = self._hss_remainder + (bytes(buf[:nbytes]) if nbytes > 0 else b"")
+            full_len = (len(raw) // stride) * stride
+            self._hss_remainder = raw[full_len:]
+            if full_len == 0:
+                return []
+
+            out: list[tuple[float, list[bytes]]] = []
+            blocks = self._hss_blocks
+            for off in range(0, full_len, stride):
+                ts_u32 = struct.unpack_from("<I", raw, off)[0]
+                if self._hss_prev_ts_us is None:
+                    self._hss_prev_ts_us = ts_u32
+                    self._hss_ts_accum_us = 0
+                else:
+                    delta_us = (ts_u32 - self._hss_prev_ts_us) & 0xFFFFFFFF
+                    self._hss_ts_accum_us += delta_us
+                    self._hss_prev_ts_us = ts_u32
+                t_sec = self._hss_t_anchor + self._hss_ts_accum_us * 1e-6
+                pos = off + 4
+                parts: list[bytes] = []
+                for _addr, bsz in blocks:
+                    parts.append(raw[pos : pos + bsz])
+                    pos += bsz
+                out.append((t_sec, parts))
+            return out
+
+    def hss_stop(self) -> None:
+        with self._io_lock:
+            was = self._hss_active
+            self._hss_active = False
+            self._hss_blocks = []
+            self._hss_remainder = b""
+            if was:
+                dll = self._raw_dll()
+                if dll is not None and callable(getattr(dll, "JLINK_HSS_Stop", None)):
+                    try:
+                        dll.JLINK_HSS_Stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    def _read_unlocked(self, addr: int, size: int) -> bytes:
         if self._jlink is None:
             raise RuntimeError("J-Link not connected")
+        if size <= 0:
+            return b""
+        dll = self._raw_dll()
+        if isinstance(dll, ctypes.CDLL) and callable(getattr(dll, "JLINKARM_ReadMemEx", None)):
+            buf = (ctypes.c_ubyte * size)()
+            access = 4 if ((addr & 3) == 0 and (size & 3) == 0 and _is_side_effect_free_mem(addr, size)) else 0
+            rc = int(dll.JLINKARM_ReadMemEx(int(addr), int(size), buf, access))
+            if rc < 0 and access != 0:
+                rc = int(dll.JLINKARM_ReadMemEx(int(addr), int(size), buf, 0))
+            if rc >= size:
+                return bytes(buf[:size])
+            if rc > 0:
+                return bytes(buf[:rc])
         data = self._jlink.memory_read(addr, size)
         return bytes(data)
 
+    def read(self, addr: int, size: int) -> bytes:
+        with self._io_lock:
+            return self._read_unlocked(addr, size)
+
+    def read_regions(self, regions: Sequence[ReadRegion]) -> dict[int, bytes]:
+        """Read a batch of coalesced ReadRegions under a single lock acquisition."""
+        with self._io_lock:
+            return {id(r): self._read_unlocked(r.addr, r.size) for r in regions}
+
     def write(self, addr: int, data: bytes) -> None:
-        if self._jlink is None:
-            raise RuntimeError("J-Link not connected")
-        self._jlink.memory_write(addr, list(data))
+        with self._io_lock:
+            if self._jlink is None:
+                raise RuntimeError("J-Link not connected")
+            self._jlink.memory_write(addr, list(data))

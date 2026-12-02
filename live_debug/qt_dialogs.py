@@ -47,6 +47,49 @@ from .qt_hud import populate_pose_submenu
 from .qt_theme import ask_open_file, hex_to_rgba, make_themed_menu, paint_frosted_glass
 
 
+def _make_rate_spins(init_ms: float, min_w: int | None = None) -> tuple[QDoubleSpinBox, QDoubleSpinBox, QHBoxLayout]:
+    """Create linked millisecond-period and Hz-frequency QDoubleSpinBoxes."""
+    v_ms = max(0.10, min(5000.0, float(init_ms)))
+    poll_spin = QDoubleSpinBox()
+    poll_spin.setRange(0.10, 5000.0)
+    poll_spin.setDecimals(2)
+    poll_spin.setSingleStep(0.5)
+    poll_spin.setSuffix(" ms")
+    if min_w is not None:
+        poll_spin.setMinimumWidth(min_w)
+    poll_spin.setValue(v_ms)
+
+    freq_spin = QDoubleSpinBox()
+    freq_spin.setRange(0.2, 10000.0)
+    freq_spin.setDecimals(1)
+    freq_spin.setSingleStep(50.0)
+    freq_spin.setSuffix(" Hz")
+    if min_w is not None:
+        freq_spin.setMinimumWidth(min_w)
+    freq_spin.setValue(1000.0 / v_ms)
+
+    def on_ms(val: float) -> None:
+        freq_spin.blockSignals(True)
+        freq_spin.setValue(1000.0 / max(0.10, float(val)))
+        freq_spin.blockSignals(False)
+
+    def on_hz(val: float) -> None:
+        poll_spin.blockSignals(True)
+        poll_spin.setValue(max(0.10, min(5000.0, 1000.0 / max(0.2, float(val)))))
+        poll_spin.blockSignals(False)
+
+    poll_spin.valueChanged.connect(on_ms)
+    freq_spin.valueChanged.connect(on_hz)
+
+    row = QHBoxLayout()
+    row.addWidget(poll_spin, 1 if min_w is None else 0)
+    row.addWidget(QLabel("≈"))
+    row.addWidget(freq_spin, 1 if min_w is None else 0)
+    if min_w is not None:
+        row.addStretch(1)
+    return poll_spin, freq_spin, row
+
+
 class TargetPopover(QDialog):
     """Target/ELF/SWD configuration dialog with M3-themed file picker."""
 
@@ -104,14 +147,11 @@ class TargetPopover(QDialog):
         self.speed_spin.setSingleStep(500)
         self.speed_spin.setSuffix(" kHz")
         self.speed_spin.setValue(int(st["speed"]))
-        self.poll_spin = QSpinBox()
-        self.poll_spin.setRange(1, 5000)
-        self.poll_spin.setSuffix(" ms")
-        self.poll_spin.setValue(int(st["poll_ms"]))
         sr_row.addWidget(self.speed_spin, 1)
-        sr_row.addWidget(QLabel("周期"))
-        sr_row.addWidget(self.poll_spin, 1)
         form.addRow("SWD 时钟", sr_row)
+
+        self.poll_spin, self.freq_spin, rate_row = _make_rate_spins(float(st["poll_ms"]))
+        form.addRow("采样周期 / 频率", rate_row)
 
         self.mock_chk = QCheckBox("离线模拟 (Mock)")
         self.mock_chk.setChecked(st["mock"])
@@ -147,7 +187,7 @@ class TargetPopover(QDialog):
             "elf": self.elf_edit.text().strip(),
             "device": self.dev_cb.currentText().strip() or "STM32F407IG",
             "speed": self.speed_spin.value(),
-            "poll_ms": self.poll_spin.value(),
+            "poll_ms": float(self.poll_spin.value()),
             "mock": self.mock_chk.isChecked(),
         })
         self.accept()
@@ -653,12 +693,14 @@ class SettingsDialog(QDialog):
         self.swd_spin.setValue(int(cfg.get("default_speed_khz", 4000)))
         f2.addRow("默认 SWD 时钟", self.swd_spin)
 
-        self.poll_spin = QSpinBox()
-        self.poll_spin.setRange(1, 5000)
-        self.poll_spin.setSuffix(" ms")
-        self.poll_spin.setMinimumWidth(140)
-        self.poll_spin.setValue(int(cfg.get("default_poll_ms", 4)))
-        f2.addRow("默认采样周期", self.poll_spin)
+        self.poll_spin, self.freq_spin, def_rate_row = _make_rate_spins(
+            float(cfg.get("default_poll_ms", 4.0)), min_w=115
+        )
+        f2.addRow("默认采样周期", def_rate_row)
+
+        self.hss_chk = QCheckBox("优先使用 J-Link HSS 硬件高速采样 (支持探针自动开启)")
+        self.hss_chk.setChecked(bool(cfg.get("jlink_hss", True)))
+        f2.addRow("", self.hss_chk)
 
         self.whz_spin = QSpinBox()
         self.whz_spin.setRange(1, 1000)
@@ -797,7 +839,8 @@ class SettingsDialog(QDialog):
         self.cfg["wave_line_width"] = float(self.line_w_spin.value())
         self.cfg["animations"] = self.anim_chk.isChecked()
         self.cfg["default_speed_khz"] = self.swd_spin.value()
-        self.cfg["default_poll_ms"] = self.poll_spin.value()
+        self.cfg["default_poll_ms"] = float(self.poll_spin.value())
+        self.cfg["jlink_hss"] = self.hss_chk.isChecked()
         self.cfg["default_wave_hz"] = self.whz_spin.value()
         self.cfg["hist_seconds"] = float(self.hist_spin.value())
         self.cfg["archive"] = self.archive_chk.isChecked()
@@ -817,7 +860,8 @@ class SettingsDialog(QDialog):
         self.line_w_spin.setValue(1.8)
         self.anim_chk.setChecked(True)
         self.swd_spin.setValue(4000)
-        self.poll_spin.setValue(4)
+        self.poll_spin.setValue(4.0)
+        self.hss_chk.setChecked(True)
         self.whz_spin.setValue(200)
         self.hist_spin.setValue(80)
         self.archive_chk.setChecked(False)

@@ -44,7 +44,9 @@ from .backend import (
     Backend,
     JLinkBackend,
     MockBackend,
+    ReadRegion,
     Var,
+    coalesce_read_regions,
     format_values,
     pack_value,
     unpack_value,
@@ -141,7 +143,7 @@ class LiveDebugMainWindow(QWidget):
         self.elf_path = elf_path
         self.device_name = device
         self.speed_khz = int(self.cfg.get("default_speed_khz", 4000))
-        self.poll_ms = int(self.cfg.get("default_poll_ms", 4))
+        self.poll_ms = float(self.cfg.get("default_poll_ms", 4.0))
         self.mock_mode = False
 
         self.backend: Backend | None = None
@@ -156,7 +158,11 @@ class LiveDebugMainWindow(QWidget):
         self._pose_var_cache: dict[str, list] = {}
         self._thread: threading.Thread | None = None
         self._t0 = 0.0
-        self._poll_val = float(self.poll_ms)
+        self._poll_val = max(0.1, float(self.poll_ms))
+        self._acq_mode = ""
+        self._skip_count = 0
+        self._skip_warned = False
+        self._last_sample_t = 0.0
         self._color_idx = 0
         self._status_text = "就绪"
         self._fps_last = 0
@@ -361,7 +367,7 @@ class LiveDebugMainWindow(QWidget):
         self.sb_metrics = QLabel("")
         self.sb_metrics.setObjectName("muted")
         self.sb_metrics.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.sb_metrics.setMinimumWidth(180)
+        self.sb_metrics.setMinimumWidth(260)
         self.sb_log_btn = QPushButton("日志 ▴")
         self.sb_log_btn.setObjectName("ghost")
         self.sb_log_btn.clicked.connect(self._toggle_log_drawer)
@@ -439,13 +445,17 @@ class LiveDebugMainWindow(QWidget):
 
     # ------------------------------------------------------------------ Target & Logs
     def _refresh_target_pill(self) -> None:
+        ms_val = max(0.1, float(self.poll_ms))
+        ms_str = f"{ms_val:.2f}".rstrip("0").rstrip(".")
+        hz_val = 1000.0 / ms_val
+        hz_str = f"{hz_val:.0f}Hz" if hz_val >= 10.0 else f"{hz_val:.1f}Hz"
         if self.mock_mode:
-            txt = f"Mock · {self.poll_ms}ms ▾"
+            txt = f"Mock · {ms_str}ms ({hz_str}) ▾"
         else:
             elf = Path(self.elf_path).name if self.elf_path else "未选 ELF"
             if len(elf) > 20:
                 elf = elf[:17] + "…"
-            txt = f"{elf} · {self.device_name} ▾"
+            txt = f"{elf} · {self.device_name} · {hz_str} ▾"
         self.target_btn.setText(txt)
 
     def _open_target_popover(self) -> None:
@@ -471,9 +481,9 @@ class LiveDebugMainWindow(QWidget):
         self.elf_path = st["elf"]
         self.device_name = st["device"]
         self.speed_khz = int(st["speed"])
-        self.poll_ms = int(st["poll_ms"])
+        self.poll_ms = max(0.1, float(st["poll_ms"]))
         self.mock_mode = bool(st["mock"])
-        self._poll_val = max(1.0, float(self.poll_ms))
+        self._poll_val = self.poll_ms
         self._refresh_target_pill()
 
     def _log(self, msg: str, level: str = "info") -> None:
@@ -553,8 +563,13 @@ class LiveDebugMainWindow(QWidget):
             dot = self.cfg["muted"]
         self.sb_dot.setStyleSheet(f"color: {dot};")
         self.sb_status.setText(s)
-        if self._fps_last > 0 or self._smp_last > 0:
-            self.sb_metrics.setText(f"FPS {self._fps_last} · {self._smp_last} Hz")
+        if self._fps_last > 0 or self._smp_last > 0 or self._acq_mode:
+            parts = [f"FPS {self._fps_last}", f"{self._smp_last} Hz"]
+            if self._acq_mode:
+                parts.append(self._acq_mode)
+            if self._skip_count > 0:
+                parts.append(f"跳拍 {self._skip_count}")
+            self.sb_metrics.setText(" · ".join(parts))
         else:
             self.sb_metrics.setText("")
 
@@ -891,18 +906,27 @@ class LiveDebugMainWindow(QWidget):
         if self.backend is None or not self.backend.connected:
             QMessageBox.information(self, "提示", "请先连接设备")
             return
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
         self._running = True
         self._paused = False
         self._pause_t0 = None
         self._pose_var_cache.clear()
         self.pose_view.set_paused(False)
         self._t0 = time.monotonic()
-        self._poll_val = max(1.0, float(self.poll_ms))
+        self._poll_val = max(0.1, float(self.poll_ms))
         self._smp_t0 = time.monotonic()
         self._smp_n = 0
+        self._acq_mode = ""
+        self._skip_count = 0
+        self._skip_warned = False
+        self._last_sample_t = 0.0
         self._thread = threading.Thread(target=self._poll_loop, daemon=True)
         self._thread.start()
-        self._drain_timer.start(max(4, min(16, int(round(self._poll_val)))))
+        self._drain_timer.start(max(4, min(16, int(round(max(4.0, self._poll_val))))))
         self.start_btn.setEnabled(False)
         self.pause_btn.setEnabled(True)
         self._sync_pause_btn()
@@ -943,11 +967,17 @@ class LiveDebugMainWindow(QWidget):
         self._pause_t0 = None
         self.pose_view.set_paused(False)
         self._drain_timer.stop()
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=0.5)
+        self._thread = None
+        self._acq_mode = ""
         connected = self.backend is not None and self.backend.connected
         self.start_btn.setEnabled(connected)
         self.pause_btn.setEnabled(False)
         self._sync_pause_btn()
         self.stop_btn.setEnabled(False)
+        self._update_status_bar()
 
     def _stop_session(self) -> None:
         self._stop_polling()
@@ -963,48 +993,212 @@ class LiveDebugMainWindow(QWidget):
         self.conn_btn.style().polish(self.conn_btn)
         self._update_status_bar()
 
+    def _snapshot_read_plan(self) -> tuple[tuple, list[Var], set[str], set[str], list[ReadRegion]]:
+        with self._state_lock:
+            roots = [w.var for w in self.watch if w.var.total_bytes > 0]
+            root_names = {v.name for v in roots}
+            child_pairs = [(cid, v) for cid, v in self._child_vars.items()
+                           if cid not in root_names and v.total_bytes > 0]
+        child_names = {cid for cid, _ in child_pairs}
+        all_vars = roots + [v for _, v in child_pairs]
+        key = tuple((v.name, v.addr, v.total_bytes) for v in all_vars)
+        regions = coalesce_read_regions(all_vars, max_gap=32, max_block_bytes=1024)
+        return key, all_vars, root_names, child_names, regions
+
+    @staticmethod
+    def _unpack_regions(
+        regions: list[ReadRegion],
+        raw_blobs: list[bytes],
+        root_names: set[str],
+        child_names: set[str],
+    ) -> tuple[list, list]:
+        snapshots = []
+        child_snaps = []
+        seen_root: set[str] = set()
+        seen_child: set[str] = set()
+        for region, blob in zip(regions, raw_blobs):
+            for var, off in region.slices:
+                end = off + var.total_bytes
+                if end > len(blob):
+                    continue
+                raw = blob[off:end]
+                try:
+                    vals = unpack_value(var, raw)
+                except Exception:  # noqa: BLE001
+                    continue
+                nm = var.name
+                if nm in root_names and nm not in seen_root:
+                    seen_root.add(nm)
+                    snapshots.append((nm, vals, raw))
+                elif nm in child_names and nm not in seen_child:
+                    seen_child.add(nm)
+                    child_snaps.append((nm, vals, raw))
+        return snapshots, child_snaps
+
     def _poll_loop(self) -> None:
-        period = self._poll_val / 1000.0
+        cached_key: tuple | None = None
+        all_vars: list[Var] = []
+        root_names: set[str] = set()
+        child_names: set[str] = set()
+        regions: list[ReadRegion] = []
+        hss_disabled = False
+        hss_caps: dict | None = None
+        hss_caps_queried = False
+        hss_key: tuple | None = None
+        hss_regions: list[ReadRegion] = []
+        hss_logged = False
+        last_t = 0.0
+        is_mock = isinstance(self.backend, MockBackend)
+        is_jlink = isinstance(self.backend, JLinkBackend)
         next_t = time.monotonic()
-        while self._running:
-            if self._paused:
-                next_t = time.monotonic() + period
-                time.sleep(0.02)
-                continue
-            now = time.monotonic()
-            t = now - self._t0
-            try:
-                self.backend.tick()
-            except Exception:  # noqa: BLE001
-                pass
-            with self._state_lock:
-                roots = list(self.watch)
-                root_names = {w.var.name for w in roots}
-                child_vars = [(cid, v) for cid, v in self._child_vars.items()
-                              if cid not in root_names]
-            snapshots = []
-            for item in roots:
-                try:
-                    raw = self.backend.read(item.var.addr, item.var.total_bytes)
-                    vals = unpack_value(item.var, raw)
-                except Exception:  # noqa: BLE001
+        pacing_ready = False
+
+        try:
+            while self._running:
+                period = max(0.0001, float(self._poll_val) / 1000.0)
+                if self._paused:
+                    if is_jlink and self.backend.hss_active:
+                        self.backend.hss_stop()
+                        hss_key = None
+                    pacing_ready = False
+                    next_t = time.monotonic() + period
+                    time.sleep(0.02)
                     continue
-                snapshots.append((item.var.name, vals, raw))
-            child_snaps = []
-            for cid, cv in child_vars:
-                try:
-                    raw = self.backend.read(cv.addr, cv.total_bytes)
-                    vals = unpack_value(cv, raw)
-                except Exception:  # noqa: BLE001
+
+                with self._state_lock:
+                    cur_key = tuple(
+                        (w.var.name, w.var.addr, w.var.total_bytes) for w in self.watch if w.var.total_bytes > 0
+                    ) + tuple(
+                        (cid, v.addr, v.total_bytes)
+                        for cid, v in self._child_vars.items()
+                        if v.total_bytes > 0
+                    )
+                if cur_key != cached_key:
+                    cached_key, all_vars, root_names, child_names, regions = self._snapshot_read_plan()
+                    if len(cur_key) != len(cached_key):
+                        cached_key = cur_key
+
+                if not regions:
+                    if is_jlink and self.backend.hss_active:
+                        self.backend.hss_stop()
+                        hss_key = None
+                    pacing_ready = False
+                    time.sleep(0.02)
                     continue
-                child_snaps.append((cid, vals, raw))
-            self._queue.put((t, snapshots, child_snaps))
-            next_t += period
-            delay = next_t - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            elif delay < -4 * period:
-                next_t = time.monotonic()
+
+                # Prefer SEGGER J-Link HSS hardware sampling when enabled & supported
+                if is_jlink and self.cfg.get("jlink_hss", True) and not hss_disabled:
+                    if not hss_caps_queried:
+                        hss_caps_queried = True
+                        hss_caps = self.backend.hss_get_caps()
+                        if hss_caps is None:
+                            hss_disabled = True
+                            self._queue.put(("log", "当前 J-Link 不支持 HSS 接口，自动使用 SWD 块合并高速轮询", "info"))
+                    if not hss_disabled and hss_caps is not None:
+                        period_us = max(10, int(round(period * 1_000_000.0)))
+                        want_hss_key = (cached_key, period_us)
+                        if not self.backend.hss_active or hss_key != want_hss_key:
+                            cand_regions = regions
+                            if len(cand_regions) > hss_caps["max_blocks"]:
+                                cand_regions = coalesce_read_regions(all_vars, max_gap=128, max_block_bytes=1024)
+                            if len(cand_regions) > hss_caps["max_blocks"]:
+                                hss_disabled = True
+                                self._queue.put((
+                                    "log",
+                                    f"观测连续块数 ({len(cand_regions)}) 超出 HSS 上限 ({hss_caps['max_blocks']})，已切换 SWD 块合并轮询",
+                                    "info",
+                                ))
+                            else:
+                                anchor = max(time.monotonic() - self._t0, last_t + 1e-6)
+                                ok, err = self.backend.hss_start(
+                                    [(r.addr, r.size) for r in cand_regions], period_us, t_anchor=anchor
+                                )
+                                if not ok:
+                                    hss_disabled = True
+                                    self._queue.put(("log", f"{err}，自动切换为 SWD 块合并轮询", "warn"))
+                                else:
+                                    hss_regions = cand_regions
+                                    hss_key = want_hss_key
+                                    if not hss_logged:
+                                        hss_logged = True
+                                        self._queue.put((
+                                            "log",
+                                            f"已启用 J-Link HSS 硬件定时采样 ({len(hss_regions)} 块 · {period_us} µs)",
+                                            "ok",
+                                        ))
+
+                    if not hss_disabled and self.backend.hss_active:
+                        try:
+                            batch = self.backend.hss_read()
+                        except Exception as exc:  # noqa: BLE001
+                            self.backend.hss_stop()
+                            hss_disabled = True
+                            self._queue.put(("log", f"HSS 读取中断 ({exc})，已切回 SWD 块合并轮询", "warn"))
+                        else:
+                            if batch:
+                                frames = []
+                                for t_s, block_parts in batch:
+                                    if t_s < last_t:
+                                        t_s = last_t
+                                    last_t = t_s
+                                    snaps, c_snaps = self._unpack_regions(
+                                        hss_regions, block_parts, root_names, child_names
+                                    )
+                                    frames.append((t_s, snaps, c_snaps))
+                                self._queue.put(("batch", frames, "HSS", 0))
+                            else:
+                                time.sleep(min(0.004, max(0.001, period * 0.5)))
+                            continue
+
+                # Coalesced SWD block polling / Mock backend
+                try:
+                    self.backend.tick()
+                except Exception:  # noqa: BLE001
+                    pass
+
+                t_before = time.monotonic()
+                try:
+                    raw_map = self.backend.read_regions(regions)
+                    blobs = [raw_map[id(r)] for r in regions]
+                except Exception:  # noqa: BLE001
+                    blobs = []
+                    for r in regions:
+                        try:
+                            blobs.append(self.backend.read(r.addr, r.size))
+                        except Exception:  # noqa: BLE001
+                            blobs.append(b"")
+                t_after = time.monotonic()
+                t_s = max(last_t, ((t_before + t_after) * 0.5) - self._t0)
+                last_t = t_s
+
+                snaps, c_snaps = self._unpack_regions(regions, blobs, root_names, child_names)
+                skip_inc = 0
+                if pacing_ready and not is_mock and (t_after - next_t) > period * 0.5:
+                    skip_inc = max(1, int((t_after - next_t) // period))
+                mode_tag = "Mock" if is_mock else f"SWD×{len(regions)}"
+                self._queue.put(("batch", [(t_s, snaps, c_snaps)], mode_tag, skip_inc))
+
+                if not pacing_ready:
+                    next_t = t_after + period
+                    pacing_ready = True
+                else:
+                    next_t += period
+                delay = next_t - time.monotonic()
+                if delay < -4.0 * period:
+                    next_t = time.monotonic()
+                elif delay > 0.0:
+                    if delay > 0.002:
+                        time.sleep(delay - 0.0012)
+                    if period < 0.015:
+                        while time.monotonic() < next_t and self._running and not self._paused:
+                            pass
+                    else:
+                        rem = next_t - time.monotonic()
+                        if rem > 0.0:
+                            time.sleep(rem)
+        finally:
+            if is_jlink:
+                self.backend.hss_stop()
 
     def _drain_queue(self) -> None:
         if not self._running:
@@ -1018,25 +1212,49 @@ class LiveDebugMainWindow(QWidget):
             return
         last_by_name = None
         last_children = []
+        mode_changed = False
         try:
             while True:
-                t, snapshots, child_snaps = self._queue.get_nowait()
-                self._smp_n += 1
-                by_name = {name: (vals, raw) for name, vals, raw in snapshots}
-                for item in self.watch:
-                    got = by_name.get(item.var.name)
-                    if got is not None:
-                        item.append_sample(t, got[0], got[1])
-                last_by_name = by_name
-                last_children = child_snaps
+                item_msg = self._queue.get_nowait()
+                kind = item_msg[0]
+                if kind == "log":
+                    self._log(item_msg[1], item_msg[2])
+                    continue
+                _tag, frames, acq_mode, skip_inc = item_msg
+                if acq_mode != self._acq_mode:
+                    self._acq_mode = acq_mode
+                    mode_changed = True
+                if skip_inc:
+                    self._skip_count += skip_inc
+                    mode_changed = True
+                for t, snapshots, child_snaps in frames:
+                    self._smp_n += 1
+                    self._last_sample_t = t
+                    by_name = {name: (vals, raw) for name, vals, raw in snapshots}
+                    for w in self.watch:
+                        got = by_name.get(w.var.name)
+                        if got is not None:
+                            w.append_sample(t, got[0], got[1])
+                    last_by_name = by_name
+                    last_children = child_snaps
         except queue.Empty:
             pass
 
+        if self._skip_count >= 10 and not self._skip_warned:
+            self._skip_warned = True
+            target_hz = 1000.0 / max(0.1, float(self._poll_val))
+            self._log(
+                f"采样跟不上设定频率 ({target_hz:.0f} Hz，累计跳拍 {self._skip_count})：建议调高 SWD 时钟、降低目标频率或减少分散变量",
+                "warn",
+            )
+
         now = time.monotonic()
         if now - self._smp_t0 >= 0.5:
-            self._smp_last = int(self._smp_n / (now - self._smp_t0))
+            self._smp_last = int(round(self._smp_n / (now - self._smp_t0)))
             self._smp_n = 0
             self._smp_t0 = now
+            self._update_status_bar()
+        elif mode_changed:
             self._update_status_bar()
 
         if last_by_name is not None and now - self._last_hud_upd >= 1.0 / 30.0:
