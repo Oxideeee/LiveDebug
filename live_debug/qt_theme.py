@@ -51,6 +51,7 @@ _ASSETS = Path(__file__).resolve().parent.parent / "assets"
 _FROSTED_GRAB_DEPTH = 0
 _BACKDROP_PIX_CACHE: dict[tuple, QPixmap] = {}
 _DESKTOP_PIX_CACHE: dict[tuple, QPixmap] = {}
+_STATIC_GLASS_PIX_CACHE: dict[tuple, QPixmap] = {}
 
 
 def is_frosted_grab() -> bool:
@@ -262,103 +263,137 @@ def paint_frosted_glass(
         return
 
     is_dark = cfg.get("theme", "dark") == "dark"
-    clip = _glass_clip_path(w, h, radius, round_right)
-
-    painter.save()
-    painter.setRenderHint(QPainter.Antialiasing, True)
-    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    painter.setClipPath(clip)
-
-    # 1. Translucent glass backing (stronger for dropdown popups so underlying text never overlaps)
-    fallback_col = QColor(cfg.get("side_bg", "#191E2B" if is_dark else "#D5DBE8"))
-    if popup:
-        fallback_col.setAlpha(212 if is_dark else 224)
-    else:
-        fallback_col.setAlpha(118 if is_dark else 138)
-    painter.fillRect(QRectF(0.0, 0.0, w, h), fallback_col)
-
-    # 2. Capture and blur the exact canvas/panel region directly underneath via grab(src)
-    if (
+    can_grab = (
         backdrop is not None
         and backdrop.isVisible()
         and not getattr(backdrop, "_in_frosted_grab", False)
-    ):
-        tl = backdrop.mapFromGlobal(widget.mapToGlobal(QPoint(0, 0)))
-        src = QRect(tl, widget.size()).intersected(backdrop.rect())
-        if src.width() > 6 and src.height() > 6:
-            global _FROSTED_GRAB_DEPTH
-            b_sig = _backdrop_state_sig(backdrop)
-            cached = getattr(widget, "_frosted_cache_data", None) if use_cache else None
-            cache_key = (
-                id(backdrop), tl.x(), tl.y(), src.x(), src.y(),
-                src.width(), src.height(), is_dark, cfg.get("theme_id", ""), b_sig,
-            )
-            if cached is not None and cached[0] == cache_key:
-                blurred = cached[1]
-            else:
-                pix = _fast_copy_canvas_backdrop(backdrop, src, cfg=cfg)
-                if pix is None:
-                    setattr(backdrop, "_in_frosted_grab", True)
-                    setattr(widget, "_in_frosted_grab", True)
-                    _FROSTED_GRAB_DEPTH += 1
-                    try:
-                        pix = backdrop.grab(src)
-                    finally:
-                        _FROSTED_GRAB_DEPTH = max(0, _FROSTED_GRAB_DEPTH - 1)
-                        setattr(widget, "_in_frosted_grab", False)
-                        setattr(backdrop, "_in_frosted_grab", False)
-                blurred = _frosted_blur_image(
-                    pix,
-                    passes=4 if popup else 2,
-                    div=9 if popup else 6,
-                )
-                if use_cache:
-                    setattr(widget, "_frosted_cache_data", (cache_key, blurred))
-            dst = QRectF(
-                float(src.x() - tl.x()),
-                float(src.y() - tl.y()),
-                float(src.width()),
-                float(src.height()),
-            )
-            painter.drawImage(dst, blurred)
-
-    # 3. Gradient tinted wash: theme color tint -> translucent frosted veil (denser for popups)
+    )
+    side_src = cfg.get("side_bg") or ("#191E2B" if is_dark else "#D6DCE9")
     tint_src = cfg.get("primary_container") or cfg.get("accent") or ("#264170" if is_dark else "#BACDF7")
-    base_src = cfg.get("side_bg") or ("#191E2B" if is_dark else "#D6DCE9")
-    c0 = _blend_hex(tint_src, base_src, 0.22 if is_dark else 0.16)
-    c1 = _blend_hex(tint_src, base_src, 0.58 if is_dark else 0.50)
-    c2 = QColor(base_src)
-    if not c2.isValid():
-        c2 = QColor("#191E2B" if is_dark else "#D6DCE9")
+    base_src = side_src
 
-    if popup:
-        c0.setAlpha(204 if is_dark else 216)
-        c1.setAlpha(188 if is_dark else 202)
-        c2.setAlpha(172 if is_dark else 186)
-    else:
-        c0.setAlpha(132 if is_dark else 148)
-        c1.setAlpha(68 if is_dark else 84)
-        c2.setAlpha(20 if is_dark else 30)
+    # Fast path: when there is no live backdrop capture (e.g. floating HUD over stage), cache static frosted glass pixmap
+    if not can_grab:
+        w_i, h_i = max(1, int(round(w))), max(1, int(round(h)))
+        dev = painter.device()
+        dpr = float(dev.devicePixelRatioF()) if dev is not None and hasattr(dev, "devicePixelRatioF") else 1.0
+        g_key = (w_i, h_i, round(dpr, 2), is_dark, side_src, tint_src, base_src, round(radius, 1), bool(round_right), bool(popup))
+        g_cached = _STATIC_GLASS_PIX_CACHE.get(g_key)
+        if g_cached is not None:
+            painter.drawPixmap(QPoint(0, 0), g_cached)
+            return
 
-    grad = QLinearGradient(0.0, 0.0, w, h)
-    grad.setColorAt(0.0, c0)
-    grad.setColorAt(0.48, c1)
-    grad.setColorAt(1.0, c2)
-    painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
-    painter.restore()
+    clip = _glass_clip_path(w, h, radius, round_right)
 
-    # 4. Crisp specular glass edge border (softened in light mode to prevent glare)
-    painter.save()
-    painter.setRenderHint(QPainter.Antialiasing, True)
-    b0 = QColor(255, 255, 255, (78 if popup else 62) if is_dark else (128 if popup else 108))
-    b1 = QColor(255, 255, 255, (32 if popup else 20) if is_dark else (72 if popup else 55))
-    bgrad = QLinearGradient(0.0, 0.0, w, h)
-    bgrad.setColorAt(0.0, b0)
-    bgrad.setColorAt(1.0, b1)
-    painter.setBrush(Qt.NoBrush)
-    painter.setPen(QPen(bgrad, 1.0))
-    painter.drawPath(clip)
-    painter.restore()
+    # Render helper so both live-backdrop and static-cached paths share identical appearance
+    def _paint_glass_layers(target_p: QPainter, draw_backdrop: bool) -> None:
+        target_p.save()
+        target_p.setRenderHint(QPainter.Antialiasing, True)
+        target_p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        target_p.setClipPath(clip)
+
+        fallback_col = QColor(side_src)
+        if not fallback_col.isValid():
+            fallback_col = QColor("#191E2B" if is_dark else "#D5DBE8")
+        if popup:
+            fallback_col.setAlpha(212 if is_dark else 224)
+        elif draw_backdrop:
+            fallback_col.setAlpha(118 if is_dark else 138)
+        else:
+            fallback_col.setAlpha(162 if is_dark else 178)
+        target_p.fillRect(QRectF(0.0, 0.0, w, h), fallback_col)
+
+        if draw_backdrop and backdrop is not None:
+            tl = backdrop.mapFromGlobal(widget.mapToGlobal(QPoint(0, 0)))
+            src = QRect(tl, widget.size()).intersected(backdrop.rect())
+            if src.width() > 6 and src.height() > 6:
+                global _FROSTED_GRAB_DEPTH
+                b_sig = _backdrop_state_sig(backdrop)
+                cached = getattr(widget, "_frosted_cache_data", None) if use_cache else None
+                cache_key = (
+                    id(backdrop), tl.x(), tl.y(), src.x(), src.y(),
+                    src.width(), src.height(), is_dark, cfg.get("theme_id", ""), b_sig,
+                )
+                if cached is not None and cached[0] == cache_key:
+                    blurred = cached[1]
+                else:
+                    pix = _fast_copy_canvas_backdrop(backdrop, src, cfg=cfg)
+                    if pix is None:
+                        setattr(backdrop, "_in_frosted_grab", True)
+                        setattr(widget, "_in_frosted_grab", True)
+                        _FROSTED_GRAB_DEPTH += 1
+                        try:
+                            pix = backdrop.grab(src)
+                        finally:
+                            _FROSTED_GRAB_DEPTH = max(0, _FROSTED_GRAB_DEPTH - 1)
+                            setattr(widget, "_in_frosted_grab", False)
+                            setattr(backdrop, "_in_frosted_grab", False)
+                    blurred = _frosted_blur_image(
+                        pix,
+                        passes=4 if popup else 2,
+                        div=9 if popup else 6,
+                    )
+                    if use_cache:
+                        setattr(widget, "_frosted_cache_data", (cache_key, blurred))
+                dst = QRectF(
+                    float(src.x() - tl.x()),
+                    float(src.y() - tl.y()),
+                    float(src.width()),
+                    float(src.height()),
+                )
+                target_p.drawImage(dst, blurred)
+
+        c0 = _blend_hex(tint_src, base_src, 0.22 if is_dark else 0.16)
+        c1 = _blend_hex(tint_src, base_src, 0.58 if is_dark else 0.50)
+        c2 = QColor(base_src)
+        if not c2.isValid():
+            c2 = QColor("#191E2B" if is_dark else "#D6DCE9")
+
+        if popup:
+            c0.setAlpha(204 if is_dark else 216)
+            c1.setAlpha(188 if is_dark else 202)
+            c2.setAlpha(172 if is_dark else 186)
+        else:
+            c0.setAlpha(132 if is_dark else 148)
+            c1.setAlpha(68 if is_dark else 84)
+            c2.setAlpha(20 if is_dark else 30)
+
+        grad = QLinearGradient(0.0, 0.0, w, h)
+        grad.setColorAt(0.0, c0)
+        grad.setColorAt(0.48, c1)
+        grad.setColorAt(1.0, c2)
+        target_p.fillRect(QRectF(0.0, 0.0, w, h), grad)
+        target_p.restore()
+
+        target_p.save()
+        target_p.setRenderHint(QPainter.Antialiasing, True)
+        b0 = QColor(255, 255, 255, (78 if popup else 62) if is_dark else (128 if popup else 108))
+        b1 = QColor(255, 255, 255, (32 if popup else 20) if is_dark else (72 if popup else 55))
+        bgrad = QLinearGradient(0.0, 0.0, w, h)
+        bgrad.setColorAt(0.0, b0)
+        bgrad.setColorAt(1.0, b1)
+        target_p.setBrush(Qt.NoBrush)
+        target_p.setPen(QPen(bgrad, 1.0))
+        target_p.drawPath(clip)
+        target_p.restore()
+
+    if not can_grab:
+        w_i, h_i = max(1, int(round(w))), max(1, int(round(h)))
+        dev = painter.device()
+        dpr = float(dev.devicePixelRatioF()) if dev is not None and hasattr(dev, "devicePixelRatioF") else 1.0
+        gpix = QPixmap(max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr))))
+        gpix.setDevicePixelRatio(dpr)
+        gpix.fill(Qt.transparent)
+        gp = QPainter(gpix)
+        _paint_glass_layers(gp, draw_backdrop=False)
+        gp.end()
+        if len(_STATIC_GLASS_PIX_CACHE) >= 32:
+            _STATIC_GLASS_PIX_CACHE.clear()
+        _STATIC_GLASS_PIX_CACHE[g_key] = gpix
+        painter.drawPixmap(QPoint(0, 0), gpix)
+        return
+
+    _paint_glass_layers(painter, draw_backdrop=True)
 
 
 def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
@@ -376,13 +411,14 @@ def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
     key = (w_i, h_i, round(dpr, 2), is_dark, plot_bg, win_bg, tint, accent)
     cached = _BACKDROP_PIX_CACHE.get(key)
     if cached is not None:
-        painter.drawPixmap(QRectF(rect.x(), rect.y(), float(w_i), float(h_i)), cached, QRectF(0.0, 0.0, float(cached.width()), float(cached.height())))
+        painter.drawPixmap(QPoint(int(round(rect.x())), int(round(rect.y()))), cached)
         return
 
     pw, ph = max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr)))
     pix = QPixmap(pw, ph)
     pix.setDevicePixelRatio(dpr)
-    pix.fill(Qt.transparent)
+    base_fill = QColor(plot_bg)
+    pix.fill(base_fill if base_fill.isValid() else QColor("#131722" if is_dark else "#E4E8F1"))
     gp = QPainter(pix)
     gp.setRenderHint(QPainter.Antialiasing, False)
 
@@ -434,17 +470,14 @@ def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
     key = (w_i, h_i, round(dpr, 2), is_dark, win_bg, tint, accent)
     cached = _DESKTOP_PIX_CACHE.get(key)
     if cached is not None:
-        painter.drawPixmap(
-            QRectF(rect.x(), rect.y(), float(w_i), float(h_i)),
-            cached,
-            QRectF(0.0, 0.0, float(cached.width()), float(cached.height())),
-        )
+        painter.drawPixmap(QPoint(int(round(rect.x())), int(round(rect.y()))), cached)
         return
 
     pw, ph = max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr)))
     pix = QPixmap(pw, ph)
     pix.setDevicePixelRatio(dpr)
-    pix.fill(Qt.transparent)
+    stage_fill = QColor(win_bg)
+    pix.fill(stage_fill if stage_fill.isValid() else QColor("#06080C" if is_dark else "#DDE2EE"))
     gp = QPainter(pix)
     gp.setRenderHint(QPainter.Antialiasing, False)
 

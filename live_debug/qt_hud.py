@@ -15,7 +15,6 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -520,12 +519,6 @@ class HudWatchOverlay(QFrame):
         self._custom_pos: tuple[int, int] | None = (hx0, hy0) if (hx0 >= 0 and hy0 >= 0) else None
         self._drag_offset: QPoint | None = None
         self._drag_row_name: str | None = None
-
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(22)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 95))
-        self.setGraphicsEffect(shadow)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 8, 10, 8)

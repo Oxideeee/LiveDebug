@@ -8,7 +8,6 @@ from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnima
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -330,11 +329,6 @@ class WorkspaceSubWindow(QFrame):
 
         self.setObjectName("workspaceSubWin")
         self.setMouseTracking(True)
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(28)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 130))
-        self.setGraphicsEffect(shadow)
 
         outer = QVBoxLayout(self)
         # 5px grip margins along left/right/bottom allow 8-way resizing without fighting canvas drags
@@ -982,4 +976,19 @@ class WorkspaceStage(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
-        paint_desktop_backdrop(p, QRectF(self.rect()), self._get_cfg())
+        cfg = self._get_cfg()
+        paint_desktop_backdrop(p, QRectF(self.rect()), cfg)
+        # Paint lightweight stage-side depth shadows so live plot children never suffer offscreen QGraphicsEffect blur
+        is_dark = cfg.get("theme", "dark") == "dark"
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        c1 = QColor(0, 0, 0, 38 if is_dark else 20)
+        c2 = QColor(0, 0, 0, 68 if is_dark else 34)
+        for w in self.windows:
+            if w.minimized or not w.isVisible() or w.snap_zone == "full":
+                continue
+            r = QRectF(w.geometry())
+            p.setBrush(c1)
+            p.drawRoundedRect(r.adjusted(-4.0, -1.0, 4.0, 7.0), 15.0, 15.0)
+            p.setBrush(c2)
+            p.drawRoundedRect(r.adjusted(-1.5, 0.5, 1.5, 3.5), 13.0, 13.0)

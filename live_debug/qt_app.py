@@ -125,6 +125,9 @@ class LiveDebugMainWindow(QWidget):
         self._last_wave_draw = 0.0
         self._last_pose_draw = 0.0
         self._last_aux_draw = 0.0
+        self._wave_dirty = False
+        self._pose_dirty = False
+        self._aux_dirty = False
         self._log_visible = False
         self._log_unread_warn = False
         self._win_seq = {"wave": 0, "pose": 0, "xy": 0, "fft": 0}
@@ -139,6 +142,7 @@ class LiveDebugMainWindow(QWidget):
         self._dwarf_timer.timeout.connect(self._check_dwarf)
 
         self._drain_timer = QTimer(self)
+        self._drain_timer.setTimerType(Qt.PreciseTimer)
         self._drain_timer.timeout.connect(self._drain_queue)
 
         self._palette_dlg: SymbolPaletteDialog | None = None
@@ -493,6 +497,7 @@ class LiveDebugMainWindow(QWidget):
                 get_watch=lambda: self.watch,
                 get_cfg=lambda: self.cfg,
                 get_symbol_names=self._all_symbol_names,
+                on_fps=self._on_xy_fps,
                 on_ensure_watch=self._ensure_watch_name,
                 on_watch_meta=self._sync_hud_and_views,
                 on_pick_var=lambda axis, cb, t=stag: self._open_picker_for(
@@ -504,6 +509,7 @@ class LiveDebugMainWindow(QWidget):
             widget = FFTView(
                 get_watch=lambda: self.watch,
                 get_cfg=lambda: self.cfg,
+                on_fps=self._on_fft_fps,
                 on_pick_add=lambda cb, t=f"添加变量到 {stag}": self._open_picker_for(cb, t),
                 on_watch_meta=self._sync_hud_and_views,
                 on_ensure_watch=self._ensure_watch_name,
@@ -986,17 +992,23 @@ class LiveDebugMainWindow(QWidget):
         else:
             self.sb_metrics.setText("")
 
-    def _on_wave_fps(self, fps: int) -> None:
+    def _on_view_fps(self, kind: str, fps: int) -> None:
         aw = self.stage.active_window()
-        if aw is not None and aw.kind == "wave":
+        if aw is None or aw.kind == kind:
             self._fps_last = fps
             self._update_status_bar()
 
+    def _on_wave_fps(self, fps: int) -> None:
+        self._on_view_fps("wave", fps)
+
     def _on_pose_fps(self, fps: int) -> None:
-        aw = self.stage.active_window()
-        if aw is not None and aw.kind == "pose":
-            self._fps_last = fps
-            self._update_status_bar()
+        self._on_view_fps("pose", fps)
+
+    def _on_xy_fps(self, fps: int) -> None:
+        self._on_view_fps("xy", fps)
+
+    def _on_fft_fps(self, fps: int) -> None:
+        self._on_view_fps("fft", fps)
 
     # ------------------------------------------------------------------ Directories
     def _last_dir(self, kind: str = "elf") -> str:
@@ -1514,9 +1526,12 @@ class LiveDebugMainWindow(QWidget):
         self._skip_count = 0
         self._skip_warned = False
         self._last_sample_t = 0.0
+        self._wave_dirty = False
+        self._pose_dirty = False
+        self._aux_dirty = False
         self._thread = threading.Thread(target=self._poll_loop, daemon=True)
         self._thread.start()
-        self._drain_timer.start(16)
+        self._drain_timer.start(8)
         self.start_btn.setEnabled(False)
         self.pause_btn.setEnabled(True)
         self._sync_pause_btn()
@@ -1844,25 +1859,31 @@ class LiveDebugMainWindow(QWidget):
         elif mode_changed:
             self._update_status_bar()
 
-        if last_by_name is not None and now - self._last_hud_upd >= 1.0 / 30.0:
-            self._last_hud_upd = now
-            self.hud.update_values(last_by_name, last_children)
+        if last_by_name is not None:
+            self._wave_dirty = True
+            self._pose_dirty = True
+            self._aux_dirty = True
+            if now - self._last_hud_upd >= 1.0 / 30.0:
+                self._last_hud_upd = now
+                self.hud.update_values(last_by_name, last_children)
 
         vis_waves = [sw.content for sw in self.stage.windows if isinstance(sw.content, WaveView) and not sw.minimized]
-        if vis_waves:
+        if vis_waves and self._wave_dirty:
             hz = max(1.0, min(1000.0, max(w.canvas.display_hz for w in vis_waves)))
-            gate_w = max(0.014, 1.0 / hz)
+            gate_w = max(0.008, (1.0 / hz) * 0.90)
             if now - self._last_wave_draw >= gate_w:
                 self._last_wave_draw = now
+                self._wave_dirty = False
                 for wv in vis_waves:
                     wv.canvas.update()
 
         vis_poses = [sw.content for sw in self.stage.windows if isinstance(sw.content, PoseView) and not sw.minimized]
-        if vis_poses:
+        if vis_poses and self._pose_dirty:
             cost = max(p.canvas.pose_cost for p in vis_poses)
-            gate_p = max(0.014, min(0.25, cost * 1.15))
+            gate_p = max(0.013, min(0.25, cost * 1.15))
             if now - self._last_pose_draw >= gate_p:
                 self._last_pose_draw = now
+                self._pose_dirty = False
                 for pv in vis_poses:
                     pv.canvas.update()
 
@@ -1871,8 +1892,9 @@ class LiveDebugMainWindow(QWidget):
             for sw in self.stage.windows
             if isinstance(sw.content, (XYPlotView, FFTView)) and not sw.minimized
         ]
-        if vis_aux and now - self._last_aux_draw >= 1.0 / 30.0:
+        if vis_aux and self._aux_dirty and now - self._last_aux_draw >= 0.013:
             self._last_aux_draw = now
+            self._aux_dirty = False
             for av in vis_aux:
                 av.canvas.update()
 

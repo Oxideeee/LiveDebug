@@ -1036,6 +1036,84 @@ class TestQtAppIntegration(unittest.TestCase):
                 else:
                     os.environ["XDG_CONFIG_HOME"] = old_xdg
 
+    def test_render_perf_optimizations_and_isolation(self) -> None:
+        import numpy as np
+        from live_debug.core import WatchItem
+        from live_debug.qt_plots import _decimate_xy_pixels, _downsample_fft_bins, FFTView
+
+        # 1. _decimate_xy_pixels collapses dense stationary/looping curves while keeping endpoints & tail
+        t = np.linspace(0.0, 4.0, 4000)
+        px = 200.0 + 150.0 * np.sin(2.0 * np.pi * 15.0 * t)
+        py = 150.0 + 120.0 * np.cos(2.0 * np.pi * 15.0 * t)
+        dpx, dpy = _decimate_xy_pixels(px, py, min_step=1.35, max_pts=650)
+        self.assertLessEqual(len(dpx), 650)
+        self.assertAlmostEqual(float(dpx[0]), float(px[0]), places=4)
+        self.assertAlmostEqual(float(dpx[-1]), float(px[-1]), places=4)
+        self.assertAlmostEqual(float(dpy[-1]), float(py[-1]), places=4)
+
+        # Stationary input collapses cleanly to endpoints
+        spx, spy = _decimate_xy_pixels(np.full(500, 100.0), np.full(500, 80.0))
+        self.assertEqual(len(spx), 2)
+        self.assertEqual(len(spy), 2)
+
+        # 2. _downsample_fft_bins preserves exact maximum peak amplitude
+        freqs = np.linspace(0.0, 500.0, 8193)
+        mags = np.full_like(freqs, 0.01)
+        mags[3211] = 4.25
+        sf, sm = _downsample_fft_bins(freqs, mags, 0.0, 500.0, target_bins=400)
+        self.assertLessEqual(len(sf), 401)
+        self.assertAlmostEqual(float(sm.max()), 4.25, places=6)
+
+        # 3. FFTCanvasWidget populates _fft_cache & reuses cached spectrum when data unchanged
+        var = Var(name="sig_a", addr=0x20000100, size=4, dtype="f32")
+        it = WatchItem(var=var, maxlen=1024, color="#8AB4F8", visible=True)
+        for k in range(256):
+            tk = 1.0 + k * 0.004
+            it.append_sample(tk, [float(np.sin(2.0 * np.pi * 20.0 * tk))], b"")
+        fv = FFTView(get_watch=lambda: [it], get_cfg=lambda: dict(DARK_THEME))
+        fv.resize(480, 320)
+        fv.add_var("sig_a")
+        fv.show()
+        QTest.qWaitForWindowExposed(fv, 1000)
+        self.qapp.processEvents()
+        fv.canvas.repaint()
+        self.assertGreaterEqual(fv.canvas._paint_gen, 1)
+        self.assertIn("sig_a", fv.canvas._fft_cache)
+        cached_entry = fv.canvas._fft_cache["sig_a"]
+        fv.canvas.repaint()
+        self.assertIs(fv.canvas._fft_cache["sig_a"], cached_entry)
+        fv.close()
+
+        # 4. Multi-window stage avoids offscreen QGraphicsEffect blur & sibling cascade repaints
+        with tempfile.TemporaryDirectory() as isolated_xdg:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = isolated_xdg
+            win = None
+            try:
+                win = LiveDebugMainWindow(theme_override="dark")
+                win.resize(1200, 800)
+                win.cfg["animations"] = False
+                win.show()
+                self.qapp.processEvents()
+                self.assertIsNone(win.hud.graphicsEffect())
+                sw_w = win.stage.windows[0]
+                win.stage.snap_window(sw_w.win_id, "tl")
+                sw_x = win._spawn_component("xy", snap_zone="bl", animate=False)
+                self.qapp.processEvents()
+                for sw in win.stage.windows:
+                    self.assertIsNone(sw.graphicsEffect())
+                gen_x_before = sw_x.content.canvas._paint_gen
+                sw_w.content.canvas.repaint()
+                self.qapp.processEvents()
+                self.assertEqual(sw_x.content.canvas._paint_gen, gen_x_before)
+            finally:
+                if win is not None:
+                    win.close()
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
 
 if __name__ == "__main__":
     unittest.main()

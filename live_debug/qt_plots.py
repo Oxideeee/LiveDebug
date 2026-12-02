@@ -75,6 +75,74 @@ def align_xy_series(
     return tx_w[ok], yx_w[ok], yy_interp[ok]
 
 
+def _decimate_xy_pixels(
+    px: np.ndarray,
+    py: np.ndarray,
+    min_step: float = 1.35,
+    max_pts: int = 650,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Collapse sub-pixel micro-steps and cap trail length while keeping the active head sharp."""
+    n = len(px)
+    if n <= 4:
+        return px, py
+    dx = np.diff(px)
+    dy = np.diff(py)
+    arc = np.empty(n, dtype=np.float64)
+    arc[0] = 0.0
+    np.cumsum(np.hypot(dx, dy), out=arc[1:])
+    q = np.floor(arc * (1.0 / max(0.1, min_step)))
+    keep = np.empty(n, dtype=bool)
+    keep[0] = True
+    keep[-1] = True
+    keep[1:-1] = q[1:-1] != q[:-2]
+    px_k = px[keep]
+    py_k = py[keep]
+    m = len(px_k)
+    if m > max_pts:
+        head_n = max(120, max_pts // 2)
+        tail_len = m - head_n
+        budget_tail = max(60, max_pts - head_n)
+        step = max(2, int(np.ceil(tail_len / float(budget_tail))))
+        px_k = np.concatenate((px_k[:tail_len:step], px_k[tail_len:]))
+        py_k = np.concatenate((py_k[:tail_len:step], py_k[tail_len:]))
+    return px_k, py_k
+
+
+def _downsample_fft_bins(
+    freqs: np.ndarray,
+    mags: np.ndarray,
+    f_lo: float,
+    f_hi: float,
+    target_bins: int = 800,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Slice FFT bins to visible range [f_lo, f_hi] and max-envelope decimate to screen bins."""
+    n = len(freqs)
+    if n < 2:
+        return freqs, mags
+    i0 = max(0, int(np.searchsorted(freqs, f_lo, side="left")) - 1)
+    i1 = min(n, int(np.searchsorted(freqs, f_hi, side="right")) + 1)
+    if i1 - i0 < 2:
+        return freqs[i0:i1], mags[i0:i1]
+    sf = freqs[i0:i1]
+    sm = mags[i0:i1]
+    m = len(sf)
+    if m <= target_bins or target_bins < 8:
+        return sf, sm
+    stride = max(2, int(np.ceil(m / float(target_bins))))
+    usable = (m // stride) * stride
+    blk_f = sf[:usable].reshape(-1, stride)
+    blk_m = sm[:usable].reshape(-1, stride)
+    idx = np.argmax(blk_m, axis=1)
+    rows = np.arange(len(idx))
+    out_f = blk_f[rows, idx]
+    out_m = blk_m[rows, idx]
+    if usable < m:
+        rem_idx = int(np.argmax(sm[usable:]))
+        out_f = np.append(out_f, sf[usable + rem_idx])
+        out_m = np.append(out_m, sm[usable + rem_idx])
+    return out_f, out_m
+
+
 def compute_fft_spectrum(
     t_arr: np.ndarray,
     y_arr: np.ndarray,
@@ -364,6 +432,7 @@ class XYPlotCanvasWidget(QWidget):
 
         px = left + (xs - xlo) / max(1e-12, xspan) * xw
         py = top + (yhi - ys) / max(1e-12, yspan) * yh
+        px, py = _decimate_xy_pixels(px, py)
 
         p.save()
         p.setClipRect(left, top, int(xw), int(yh))
@@ -381,7 +450,9 @@ class XYPlotCanvasWidget(QWidget):
                 continue
             bc = QColor(base_col)
             bc.setAlpha(int(65 + 190 * ((bi + 1) / bands)))
-            p.setPen(QPen(bc, self.line_width, Qt.SolidLine, Qt.RoundCap))
+            # Cosmetic AA pen (width 0) for older fading tail avoids QStroker polygon overhead; full width on active head
+            pen_w = self.line_width if bi == bands - 1 else 0.0
+            p.setPen(QPen(bc, pen_w, Qt.SolidLine, Qt.FlatCap))
             xl = px[s0:s1].tolist()
             yl = py[s0:s1].tolist()
             segs = [QLineF(xl[k], yl[k], xl[k + 1], yl[k + 1]) for k in range(len(xl) - 1)]
@@ -716,6 +787,7 @@ class FFTCanvasWidget(QWidget):
         self._view_freq: tuple[float, float, int, int, int, int, float, float] | None = None
         self._frame_pix: QPixmap | None = None
         self._frame_key: tuple[int, int, float] = (0, 0, 1.0)
+        self._fft_cache: dict[str, tuple[tuple, np.ndarray, np.ndarray, list[tuple[float, float]]]] = {}
         self._paint_gen = 0
         self._fps_t0 = time.monotonic()
         self._fps_n = 0
@@ -844,19 +916,38 @@ class FFTCanvasWidget(QWidget):
             items = []
 
         spectra: list[tuple[WatchItem, np.ndarray, np.ndarray, list[tuple[float, float]]]] = []
+        if len(self._fft_cache) > 64:
+            self._fft_cache.clear()
         for it in items:
             ts = it.times_view()
             ys = it.disp_view()
             if len(ts) < 16:
                 continue
-            t_hi = float(ts[-1])
-            t_lo = t_hi - max(0.1, self.win_secs)
-            i0 = int(np.searchsorted(ts, t_lo, side="left"))
-            freqs, mags, _pk_f, _pk_val = compute_fft_spectrum(
-                ts[i0:], ys[i0:], self.window_fn, self.remove_dc, self.db_scale,
+            ckey = (
+                len(ts),
+                float(ts[-1]),
+                round(self.win_secs, 4),
+                self.window_fn,
+                self.remove_dc,
+                self.db_scale,
+                bool(it.normalized),
             )
+            cached = self._fft_cache.get(it.var.name)
+            if cached is not None and cached[0] == ckey:
+                _ck, freqs, mags, pks = cached
+            else:
+                t_hi = float(ts[-1])
+                t_lo = t_hi - max(0.1, self.win_secs)
+                i0 = int(np.searchsorted(ts, t_lo, side="left"))
+                freqs, mags, _pk_f, _pk_val = compute_fft_spectrum(
+                    ts[i0:], ys[i0:], self.window_fn, self.remove_dc, self.db_scale,
+                )
+                if len(freqs) >= 2:
+                    pks = extract_significant_peaks(freqs, mags, self.db_scale, self.remove_dc)
+                    self._fft_cache[it.var.name] = (ckey, freqs, mags, pks)
+                else:
+                    continue
             if len(freqs) >= 2:
-                pks = extract_significant_peaks(freqs, mags, self.db_scale, self.remove_dc)
                 spectra.append((it, freqs, mags, pks))
 
         if not spectra:
@@ -929,15 +1020,16 @@ class FFTCanvasWidget(QWidget):
         p.setClipRect(left, top, int(xw), int(yh))
         lw = float(cfg.get("wave_line_width", 1.8))
         placed_labels: list[tuple[float, float]] = []
+        target_bins = max(240, int(xw))
         for it, freqs, mags, pks in spectra:
             col = QColor(it.color)
-            p.setPen(QPen(col, lw, Qt.SolidLine, Qt.RoundCap))
-            px_l = (left + (freqs - f_lo) / f_span * xw).tolist()
-            py_l = (top + (ymax - mags) / yspan * yh).tolist()
+            p.setPen(QPen(col, lw, Qt.SolidLine, Qt.FlatCap))
+            df_f, df_m = _downsample_fft_bins(freqs, mags, f_lo, f_hi, target_bins=target_bins)
+            px_l = (left + (df_f - f_lo) / f_span * xw).tolist()
+            py_l = (top + (ymax - df_m) / yspan * yh).tolist()
             segs = [
                 QLineF(px_l[k], py_l[k], px_l[k + 1], py_l[k + 1])
                 for k in range(len(px_l) - 1)
-                if not ((px_l[k] < left and px_l[k + 1] < left) or (px_l[k] > w - right and px_l[k + 1] > w - right))
             ]
             if segs:
                 p.drawLines(segs)
