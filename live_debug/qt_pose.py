@@ -275,7 +275,7 @@ class _GLMeshRenderer:
     def _get_gpu_entry(self, key: int, vs: np.ndarray, tris: np.ndarray, meta: dict, wireframe: bool) -> dict:
         entry = self._vaos.get(key)
         if entry is None:
-            if len(self._vaos) > 12:
+            if len(self._vaos) > 32:
                 self._clear_vaos()
             tri_buf: np.ndarray = meta["tri_buf"]
             vao = QOpenGLVertexArrayObject()
@@ -330,22 +330,9 @@ class _GLMeshRenderer:
                     obj.destroy()
         self._vaos.clear()
 
-    def render_mesh(
-        self,
-        mesh_key: int,
-        vs: np.ndarray,
-        tris: np.ndarray,
-        meta: dict,
-        mvp_mat: np.ndarray,
-        obj_rot: np.ndarray,
-        view_ny_row: np.ndarray,
-        rw: int,
-        rh: int,
-        wireframe: bool,
-        use_override: bool,
-        override_rgb: tuple[float, float, float],
-    ) -> QImage | None:
-        if not self._ensure_init():
+    def render_batch(self, draws: list[dict], rw: int, rh: int) -> QImage | None:
+        """Render multiple mesh draws into a single shared 4x-MSAA FBO with one GL readback."""
+        if not draws or not self._ensure_init():
             return None
         assert self._ctx is not None and self._surf is not None and self._prog is not None
         if not self._ctx.makeCurrent(self._surf):
@@ -357,8 +344,8 @@ class _GLMeshRenderer:
                 self._fbo is None
                 or rw > self._fbo_w
                 or rh > self._fbo_h
-                or self._fbo_w > need_w + 256
-                or self._fbo_h > need_h + 256
+                or self._fbo_w > need_w * 2 + 256
+                or self._fbo_h > need_h * 2 + 256
             ):
                 self._fbo = self._make_fbo(need_w, need_h)
                 if self._fbo is None or not self._fbo.isValid():
@@ -376,23 +363,34 @@ class _GLMeshRenderer:
             gl.glClear(0x4000 | 0x0100)  # COLOR | DEPTH
 
             self._prog.bind()
-            entry = self._get_gpu_entry(mesh_key, vs, tris, meta, wireframe)
             locs = self._locs
-            self._prog.setUniformValue(locs["u_mvp"], QMatrix4x4(mvp_mat.astype(np.float32).ravel().tolist()))
-            self._prog.setUniformValue(locs["u_obj_rot"], QMatrix3x3(obj_rot.astype(np.float32).ravel().tolist()))
-            self._prog.setUniformValue(locs["u_view_ny"], QVector3D(float(view_ny_row[0]), float(view_ny_row[1]), float(view_ny_row[2])))
             self._prog.setUniformValue(locs["u_light"], self._light_vec)
-            self._prog.setUniformValue(locs["u_ovr_rgba"], QVector4D(override_rgb[0], override_rgb[1], override_rgb[2], 1.0 if use_override else 0.0))
-            self._prog.setUniformValue(locs["u_flags"], QVector2D(1.0 if wireframe else 0.0, 0.0))
+            for item in draws:
+                wire = bool(item["wireframe"])
+                entry = self._get_gpu_entry(
+                    item["mesh_key"], item["vs"], item["tris"], item["meta"], wire,
+                )
+                mvp = np.asarray(item["mvp"], dtype=np.float32)
+                obj_rot = np.asarray(item["obj_rot"], dtype=np.float32)
+                vny = item["view_ny_row"]
+                ovr = item["override_rgb"]
+                self._prog.setUniformValue(locs["u_mvp"], QMatrix4x4(mvp.ravel().tolist()))
+                self._prog.setUniformValue(locs["u_obj_rot"], QMatrix3x3(obj_rot.ravel().tolist()))
+                self._prog.setUniformValue(locs["u_view_ny"], QVector3D(float(vny[0]), float(vny[1]), float(vny[2])))
+                self._prog.setUniformValue(
+                    locs["u_ovr_rgba"],
+                    QVector4D(ovr[0], ovr[1], ovr[2], 1.0 if item["use_override"] else 0.0),
+                )
+                self._prog.setUniformValue(locs["u_flags"], QVector2D(1.0 if wire else 0.0, 0.0))
 
-            if wireframe and entry["edge_vao"] is not None:
-                entry["edge_vao"].bind()
-                gl.glDrawArrays(0x0001, 0, entry["edge_cnt"])  # GL_LINES
-                entry["edge_vao"].release()
-            else:
-                entry["tri_vao"].bind()
-                gl.glDrawArrays(0x0004, 0, entry["tri_cnt"])  # GL_TRIANGLES
-                entry["tri_vao"].release()
+                if wire and entry["edge_vao"] is not None:
+                    entry["edge_vao"].bind()
+                    gl.glDrawArrays(0x0001, 0, entry["edge_cnt"])  # GL_LINES
+                    entry["edge_vao"].release()
+                else:
+                    entry["tri_vao"].bind()
+                    gl.glDrawArrays(0x0004, 0, entry["tri_cnt"])  # GL_TRIANGLES
+                    entry["tri_vao"].release()
 
             self._prog.release()
             gl.glDisable(0x0C11)
@@ -403,6 +401,34 @@ class _GLMeshRenderer:
             return None
         finally:
             self._ctx.doneCurrent()
+
+    def render_mesh(
+        self,
+        mesh_key: int,
+        vs: np.ndarray,
+        tris: np.ndarray,
+        meta: dict,
+        mvp_mat: np.ndarray,
+        obj_rot: np.ndarray,
+        view_ny_row: np.ndarray,
+        rw: int,
+        rh: int,
+        wireframe: bool,
+        use_override: bool,
+        override_rgb: tuple[float, float, float],
+    ) -> QImage | None:
+        return self.render_batch([{
+            "mesh_key": mesh_key,
+            "vs": vs,
+            "tris": tris,
+            "meta": meta,
+            "mvp": mvp_mat,
+            "obj_rot": obj_rot,
+            "view_ny_row": view_ny_row,
+            "wireframe": wireframe,
+            "use_override": use_override,
+            "override_rgb": override_rgb,
+        }], rw, rh)
 
     def cleanup(self) -> None:
         if self._ctx is not None and self._surf is not None and self._ctx.makeCurrent(self._surf):
@@ -544,6 +570,12 @@ class PoseCanvasWidget(QWidget):
         az, el = math.radians(self.az), math.radians(self.el)
         ca, sa = math.cos(az), math.sin(az)
         ce, se = math.cos(el), math.sin(el)
+        R_ae = np.array([
+            [ca, -sa, 0.0],
+            [ce * sa, ce * ca, -se],
+            [se * sa, se * ca, ce],
+        ], dtype=np.float64)
+        R_ae_Tcam = (R_ae @ R_view) if rot_follow else R_ae
 
         def proj_dir(vec):
             v = R_view @ vec if rot_follow else vec
@@ -625,21 +657,73 @@ class PoseCanvasWidget(QWidget):
             if len(tr) >= 2:
                 tc = QColor(d.get("trail_color") or PALETTE[idx % len(PALETTE)])
                 p.setPen(QPen(tc, 1.4))
-                pts = [QPointF(*sx(np.asarray(pp, dtype=float))) for _, pp in tr]
-                for j in range(len(pts) - 1):
-                    p.drawLine(pts[j], pts[j + 1])
+                pts_w = np.array([pp for _, pp in tr], dtype=np.float64)
+                pts_c = (pts_w - cam_center) @ R_ae_Tcam.T
+                sx_arr = cx + pts_c[:, 0] * scale
+                sy_arr = cy - pts_c[:, 2] * scale
+                p.drawPolyline(QPolygonF([QPointF(px, py) for px, py in zip(sx_arr.tolist(), sy_arr.tolist())]))
 
         light = np.array([0.35, -0.55, 0.75])
         light = light / np.linalg.norm(light)
 
-        def draw_object(d: dict, pos: np.ndarray, R: np.ndarray, default_col: str) -> None:
-            col = d.get("color") or default_col
+        def _obj_size_half(d: dict) -> tuple[float, float]:
             try:
                 size = abs(float(str(d.get("size", "0.5")) or "0.5"))
             except ValueError:
                 size = 0.5
             size = max(0.02, min(size, span * 4.0))
-            half = size / 2.0
+            return size, size / 2.0
+
+        def _draw_axes(pos: np.ndarray, R: np.ndarray, half: float) -> None:
+            alen = max(half * 1.7, span * 0.06)
+            for axis in range(3):
+                line3d(pos, pos + R[:, axis] * alen, axcol[axis], 2.2)
+
+        def _draw_mesh_cpu(m: dict) -> None:
+            vs = m["vs"]
+            tris = m["tris"]
+            meta = m["meta"]
+            M_model = m["M_model"]
+            t_model = m["t_model"]
+            R = m["R"]
+            v_cam = vs @ M_model.T + t_model
+            px_arr = cx + v_cam[:, 0] * scale
+            py_arr = cy - v_cam[:, 2] * scale
+            y2 = v_cam[:, 1]
+            ax_, ay_ = px_arr[tris[:, 0]], py_arr[tris[:, 0]]
+            bx_, by_ = px_arr[tris[:, 1]], py_arr[tris[:, 1]]
+            cx_, cy_ = px_arr[tris[:, 2]], py_arr[tris[:, 2]]
+            area2 = (bx_ - ax_) * (cy_ - ay_) - (by_ - ay_) * (cx_ - ax_)
+            keep = area2 < 0
+            if not keep.any():
+                keep = np.ones_like(keep, dtype=bool)
+            tri_order = np.argsort(y2[tris].mean(axis=1))[::-1]
+            tri_order = tri_order[keep[tri_order]]
+            wn = meta["norms"] @ R.T
+            sh = 0.55 + 0.45 * np.abs(wn @ light)
+            if not m["use_ovr"]:
+                shaded = np.clip(meta["rgb_u8"].astype(np.float32) * sh[:, None], 0.0, 255.0).astype(np.uint8)
+            else:
+                ovr_q = m["ovr_q"]
+                base_u8 = np.array([ovr_q.red(), ovr_q.green(), ovr_q.blue()], dtype=np.float32)
+                shaded = np.clip(base_u8[None, :] * sh[:, None], 0.0, 255.0).astype(np.uint8)
+            p.save()
+            p.setRenderHint(QPainter.Antialiasing, False)
+            p.setPen(Qt.NoPen)
+            for tk in tri_order:
+                i0, i1, i2 = tris[tk]
+                r_, g_, b_ = int(shaded[tk, 0]), int(shaded[tk, 1]), int(shaded[tk, 2])
+                p.setBrush(QColor(r_, g_, b_))
+                p.drawPolygon(QPolygonF([
+                    QPointF(px_arr[i0], py_arr[i0]),
+                    QPointF(px_arr[i1], py_arr[i1]),
+                    QPointF(px_arr[i2], py_arr[i2]),
+                ]))
+            p.restore()
+
+        def draw_object(d: dict, pos: np.ndarray, R: np.ndarray, default_col: str) -> None:
+            col = d.get("color") or default_col
+            size, half = _obj_size_half(d)
             model = d.get("model", "正方体")
             fill = d.get("fill", "实心")
 
@@ -675,106 +759,6 @@ class PoseCanvasWidget(QWidget):
                         for b in keys:
                             if a < b and sum(1 for ii in range(3) if a[ii] != b[ii]) == 1:
                                 line3d(cs[a], cs[b], QColor(col), 1.3)
-            elif model == "文件":
-                try:
-                    mt = int(float(str(d.get("max_tris", "8000")) or "8000"))
-                except ValueError:
-                    mt = 8000
-                mesh = self._pv.mesh_for(str(d.get("file", "")), mt)
-                if mesh is not None:
-                    vs, tris, hexc = mesh
-                    meta = self._pv.mesh_meta_for(tris, vs, hexc)
-                    custom_col = d.get("color", "")
-                    ovr_q = QColor(custom_col or col)
-                    if not ovr_q.isValid():
-                        ovr_q = QColor(col)
-                    ovr_rgb = (ovr_q.redF(), ovr_q.greenF(), ovr_q.blueF())
-                    use_ovr = bool(custom_col) or (hexc is None)
-                    wire = (fill != "实心")
-
-                    T_cam = R_view if rot_follow else np.eye(3)
-                    R_ae = np.array([
-                        [ca, -sa, 0.0],
-                        [ce * sa, ce * ca, -se],
-                        [se * sa, se * ca, ce],
-                    ], dtype=np.float64)
-                    M_model = R_ae @ T_cam @ (R * size)
-                    t_model = R_ae @ T_cam @ (pos - cam_center)
-
-                    corners = meta["bounds8"]
-                    c_cam = corners @ M_model.T + t_model
-                    cpx = cx + c_cam[:, 0] * scale
-                    cpy = cy - c_cam[:, 2] * scale
-                    margin = 8.0
-                    ix0 = max(0, int(math.floor(float(cpx.min()) - margin)))
-                    iy0 = max(0, int(math.floor(float(cpy.min()) - margin)))
-                    ix1 = min(w, int(math.ceil(float(cpx.max()) + margin)))
-                    iy1 = min(h, int(math.ceil(float(cpy.max()) + margin)))
-                    bw, bh = ix1 - ix0, iy1 - iy0
-
-                    rendered_gpu = False
-                    if bw >= 2 and bh >= 2:
-                        rw = max(2, min(4096, int(math.ceil(bw * dpr))))
-                        rh = max(2, min(4096, int(math.ceil(bh * dpr))))
-                        lw = rw / dpr
-                        lh = rh / dpr
-                        y2c = c_cam[:, 1]
-                        d_mid = 0.5 * (float(y2c.min()) + float(y2c.max()))
-                        d_half = max(1e-4, 0.55 * (float(y2c.max()) - float(y2c.min())))
-                        mvp = np.array([
-                            [(2.0 * scale / lw) * M_model[0, 0], (2.0 * scale / lw) * M_model[0, 1], (2.0 * scale / lw) * M_model[0, 2], 2.0 * (cx + t_model[0] * scale - ix0) / lw - 1.0],
-                            [(-2.0 * scale / lh) * M_model[2, 0], (-2.0 * scale / lh) * M_model[2, 1], (-2.0 * scale / lh) * M_model[2, 2], 2.0 * (cy - t_model[2] * scale - iy0) / lh - 1.0],
-                            [M_model[1, 0] / d_half, M_model[1, 1] / d_half, M_model[1, 2] / d_half, (t_model[1] - d_mid) / d_half],
-                            [0.0, 0.0, 0.0, 1.0],
-                        ], dtype=np.float32)
-                        view_ny_row = (R_ae @ T_cam @ R)[1, :]
-                        img = self._gl.render_mesh(
-                            id(tris), vs, tris, meta, mvp, R, view_ny_row,
-                            rw, rh, wire, use_ovr, ovr_rgb,
-                        )
-                        if img is not None:
-                            p.drawImage(
-                                QRectF(float(ix0), float(iy0), lw, lh),
-                                img,
-                                QRectF(0.0, 0.0, float(rw), float(rh)),
-                            )
-                            rendered_gpu = True
-
-                    if not rendered_gpu and bw >= 2 and bh >= 2:
-                        # Fast vectorized CPU fallback when OpenGL is unavailable
-                        v_cam = vs @ M_model.T + t_model
-                        px_arr = cx + v_cam[:, 0] * scale
-                        py_arr = cy - v_cam[:, 2] * scale
-                        y2 = v_cam[:, 1]
-                        ax_, ay_ = px_arr[tris[:, 0]], py_arr[tris[:, 0]]
-                        bx_, by_ = px_arr[tris[:, 1]], py_arr[tris[:, 1]]
-                        cx_, cy_ = px_arr[tris[:, 2]], py_arr[tris[:, 2]]
-                        area2 = (bx_ - ax_) * (cy_ - ay_) - (by_ - ay_) * (cx_ - ax_)
-                        keep = area2 < 0
-                        if not keep.any():
-                            keep = np.ones_like(keep, dtype=bool)
-                        order = np.argsort(y2[tris].mean(axis=1))[::-1]
-                        order = order[keep[order]]
-                        wn = meta["norms"] @ R.T
-                        sh = 0.55 + 0.45 * np.abs(wn @ light)
-                        if not use_ovr:
-                            shaded = np.clip(meta["rgb_u8"].astype(np.float32) * sh[:, None], 0.0, 255.0).astype(np.uint8)
-                        else:
-                            base_u8 = np.array([ovr_q.red(), ovr_q.green(), ovr_q.blue()], dtype=np.float32)
-                            shaded = np.clip(base_u8[None, :] * sh[:, None], 0.0, 255.0).astype(np.uint8)
-                        p.save()
-                        p.setRenderHint(QPainter.Antialiasing, False)
-                        p.setPen(Qt.NoPen)
-                        for k in order:
-                            i0, i1, i2 = tris[k]
-                            r_, g_, b_ = int(shaded[k, 0]), int(shaded[k, 1]), int(shaded[k, 2])
-                            p.setBrush(QColor(r_, g_, b_))
-                            p.drawPolygon(QPolygonF([
-                                QPointF(px_arr[i0], py_arr[i0]),
-                                QPointF(px_arr[i1], py_arr[i1]),
-                                QPointF(px_arr[i2], py_arr[i2]),
-                            ]))
-                        p.restore()
             elif model == "球":
                 X, Y = sx(pos)
                 center_cam_y = proj(pos)[1]
@@ -896,9 +880,65 @@ class PoseCanvasWidget(QWidget):
                             lat_bpen,
                         )
 
-            alen = max(half * 1.7, span * 0.06)
-            for axis in range(3):
-                line3d(pos, pos + R[:, axis] * alen, axcol[axis], 2.2)
+            _draw_axes(pos, R, half)
+
+        mesh_batch: list[dict] = []
+
+        def flush_mesh_batch() -> None:
+            if not mesh_batch:
+                return
+            gl_items = [m for m in mesh_batch if (m["ix1"] - m["ix0"]) >= 2 and (m["iy1"] - m["iy0"]) >= 2]
+            if gl_items:
+                ux0 = min(m["ix0"] for m in gl_items)
+                uy0 = min(m["iy0"] for m in gl_items)
+                ux1 = max(m["ix1"] for m in gl_items)
+                uy1 = max(m["iy1"] for m in gl_items)
+                bw, bh = ux1 - ux0, uy1 - uy0
+                rw = max(2, min(4096, int(math.ceil(bw * dpr))))
+                rh = max(2, min(4096, int(math.ceil(bh * dpr))))
+                lw, lh = rw / dpr, rh / dpr
+                y2_min = min(m["y2_min"] for m in gl_items)
+                y2_max = max(m["y2_max"] for m in gl_items)
+                d_mid = 0.5 * (y2_min + y2_max)
+                d_half = max(1e-4, 0.55 * (y2_max - y2_min))
+                sx_f = 2.0 * scale / lw
+                sy_f = -2.0 * scale / lh
+                inv_dh = 1.0 / d_half
+                draws: list[dict] = []
+                for m in gl_items:
+                    Mm = m["M_model"]
+                    tm = m["t_model"]
+                    mvp = np.array([
+                        [sx_f * Mm[0, 0], sx_f * Mm[0, 1], sx_f * Mm[0, 2], 2.0 * (cx + tm[0] * scale - ux0) / lw - 1.0],
+                        [sy_f * Mm[2, 0], sy_f * Mm[2, 1], sy_f * Mm[2, 2], 2.0 * (cy - tm[2] * scale - uy0) / lh - 1.0],
+                        [Mm[1, 0] * inv_dh, Mm[1, 1] * inv_dh, Mm[1, 2] * inv_dh, (tm[1] - d_mid) * inv_dh],
+                        [0.0, 0.0, 0.0, 1.0],
+                    ], dtype=np.float32)
+                    draws.append({
+                        "mesh_key": m["mesh_key"],
+                        "vs": m["vs"],
+                        "tris": m["tris"],
+                        "meta": m["meta"],
+                        "mvp": mvp,
+                        "obj_rot": m["R"],
+                        "view_ny_row": m["view_ny_row"],
+                        "wireframe": m["wire"],
+                        "use_override": m["use_ovr"],
+                        "override_rgb": m["ovr_rgb"],
+                    })
+                img = self._gl.render_batch(draws, rw, rh)
+                if img is not None:
+                    p.drawImage(
+                        QRectF(float(ux0), float(uy0), lw, lh),
+                        img,
+                        QRectF(0.0, 0.0, float(rw), float(rh)),
+                    )
+                else:
+                    for m in gl_items:
+                        _draw_mesh_cpu(m)
+            for m in mesh_batch:
+                _draw_axes(m["pos"], m["R"], m["half"])
+            mesh_batch.clear()
 
         order = sorted(range(len(items)), key=lambda k: proj(items[k][2])[1], reverse=True)
         for k in order:
@@ -909,7 +949,53 @@ class PoseCanvasWidget(QWidget):
                 rm = np.eye(3)
             else:
                 continue
-            draw_object(d, pos, rm, PALETTE[idx % len(PALETTE)])
+            default_col = PALETTE[idx % len(PALETTE)]
+            if d.get("model", "正方体") == "文件":
+                try:
+                    mt = int(float(str(d.get("max_tris", "8000")) or "8000"))
+                except ValueError:
+                    mt = 8000
+                mesh = self._pv.mesh_for(str(d.get("file", "")), mt)
+                size, half = _obj_size_half(d)
+                if mesh is not None:
+                    vs, tris, hexc = mesh
+                    meta = self._pv.mesh_meta_for(tris, vs, hexc)
+                    custom_col = d.get("color", "")
+                    ovr_q = QColor(custom_col or default_col)
+                    if not ovr_q.isValid():
+                        ovr_q = QColor(default_col)
+                    M_model = R_ae_Tcam @ (rm * size)
+                    t_model = R_ae_Tcam @ (pos - cam_center)
+                    c_cam = meta["bounds8"] @ M_model.T + t_model
+                    cpx = cx + c_cam[:, 0] * scale
+                    cpy = cy - c_cam[:, 2] * scale
+                    margin = 8.0
+                    mesh_batch.append({
+                        "mesh_key": id(tris),
+                        "vs": vs,
+                        "tris": tris,
+                        "meta": meta,
+                        "M_model": M_model,
+                        "t_model": t_model,
+                        "R": rm,
+                        "pos": pos,
+                        "half": half,
+                        "view_ny_row": (R_ae_Tcam @ rm)[1, :],
+                        "wire": (d.get("fill", "实心") != "实心"),
+                        "use_ovr": bool(custom_col) or (hexc is None),
+                        "ovr_rgb": (ovr_q.redF(), ovr_q.greenF(), ovr_q.blueF()),
+                        "ovr_q": ovr_q,
+                        "ix0": max(0, int(math.floor(float(cpx.min()) - margin))),
+                        "iy0": max(0, int(math.floor(float(cpy.min()) - margin))),
+                        "ix1": min(w, int(math.ceil(float(cpx.max()) + margin))),
+                        "iy1": min(h, int(math.ceil(float(cpy.max()) + margin))),
+                        "y2_min": float(c_cam[:, 1].min()),
+                        "y2_max": float(c_cam[:, 1].max()),
+                    })
+                    continue
+            flush_mesh_batch()
+            draw_object(d, pos, rm, default_col)
+        flush_mesh_batch()
 
         _idx, _d, _pos, _R, _wait = items[sel]
         self._pv.pose_R = _R

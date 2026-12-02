@@ -1342,6 +1342,7 @@ class LiveDebugMainWindow(QWidget):
             except Exception:  # noqa: BLE001
                 pass
             self.backend = None
+        self.wave_view.canvas.cleanup()
         self.pose_view.canvas.cleanup()
         self.pose_view.store_current()
         self.cfg["pose_objects"] = self.pose_view.pose_objs[:10]

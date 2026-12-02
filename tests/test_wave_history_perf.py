@@ -156,6 +156,83 @@ class TestWaveAndHistoryPrecision(unittest.TestCase):
         finally:
             dlg.close()
 
+    def test_wave_canvas_gpu_orientation_and_20_waves(self) -> None:
+        from live_debug.core import DARK_THEME
+        from live_debug.qt_wave import WaveCanvasWidget
+
+        _ensure_app()
+        cfg = {**DARK_THEME, "wave_line_width": 4.0}
+        var = Var("step_sig", 0x2000_0000, 4, "f32", 1)
+        it = WatchItem(var, color="#ff2020")
+        for t, y in ((0.0, 8.0), (0.25, 8.0), (0.48, 8.0), (0.52, -8.0), (0.75, -8.0), (1.0, -8.0)):
+            it.append_sample(t, [y], b"")
+
+        canvas = WaveCanvasWidget(get_watch=lambda: [it], get_cfg=lambda: cfg)
+        try:
+            canvas.resize(420, 260)
+            canvas.fit_width = True
+            canvas.yscale_mode = "锁定Y"
+            canvas.ymin_custom = -10.0
+            canvas.ymax_custom = 10.0
+
+            def count_red(img, x0: int, x1: int, y0: int, y1: int) -> int:
+                cnt = 0
+                for py in range(max(0, y0), min(img.height(), y1)):
+                    for px in range(max(0, x0), min(img.width(), x1)):
+                        c = img.pixelColor(px, py)
+                        if c.red() > 170 and c.green() < 90 and c.blue() < 90:
+                            cnt += 1
+                return cnt
+
+            for style in ("阶跃", "折线", "散点"):
+                canvas.render_style = style
+                img = canvas.grab().toImage()
+                self.assertIsNotNone(canvas._view)
+                _lo, _hi, xw, left, _right, top, bot = canvas._view
+                dpr = float(img.devicePixelRatioF()) or (img.width() / max(1.0, float(canvas.width())))
+                l_px = int(round(left * dpr))
+                t_px = int(round(top * dpr))
+                xw_px = int(round(xw * dpr))
+                yh_px = img.height() - t_px - int(round(bot * dpr))
+                mid_x = l_px + xw_px // 2
+                mid_y = t_px + yh_px // 2
+                # With t in [0, 1] and fit_width pad [-0.2, 1.2], transition t=0.5 sits at x = l_px + 0.5*xw_px
+                ul = count_red(img, l_px + int(10 * dpr), mid_x - int(16 * dpr), t_px + 2, mid_y - int(12 * dpr))
+                ur = count_red(img, mid_x + int(16 * dpr), l_px + xw_px - int(10 * dpr), t_px + 2, mid_y - int(12 * dpr))
+                ll = count_red(img, l_px + int(10 * dpr), mid_x - int(16 * dpr), mid_y + int(12 * dpr), t_px + yh_px - 2)
+                lr = count_red(img, mid_x + int(16 * dpr), l_px + xw_px - int(10 * dpr), mid_y + int(12 * dpr), t_px + yh_px - 2)
+                self.assertGreater(ul, 5, f"expected high-Y signal in upper-left for {style}, got {ul}")
+                self.assertGreater(lr, 5, f"expected low-Y signal in lower-right for {style}, got {lr}")
+                self.assertEqual(ur, 0, f"unexpected signal in upper-right for {style}")
+                self.assertEqual(ll, 0, f"unexpected signal in lower-left for {style}")
+
+            # 20 multi-channel sine smoke test across full-HD-sized canvas
+            items_20: list[WatchItem] = []
+            ts = np.linspace(0.0, 2.0, 2000, dtype=np.float64)
+            for idx in range(20):
+                wvar = Var(f"sin_{idx}", 0x2000_0000 + idx * 4, 4, "f32", 1)
+                wi = WatchItem(wvar, color="#38bdf8")
+                ys = np.sin(ts * 6.283 + idx * 0.3)
+                wi._cap = 2048
+                wi._t_buf = np.empty(2048, dtype=np.float64)
+                wi._y_buf = np.empty(2048, dtype=np.float64)
+                wi._t_buf[:2000] = ts
+                wi._y_buf[:2000] = ys
+                wi._len = 2000
+                wi._ylo = -1.0
+                wi._yhi = 1.0
+                wi._yinit = True
+                items_20.append(wi)
+            canvas._get_watch = lambda: items_20
+            canvas.yscale_mode = "当前Y"
+            canvas.render_style = "阶跃"
+            canvas.resize(1280, 720)
+            img20 = canvas.grab().toImage()
+            self.assertGreaterEqual(img20.width(), 1280)
+        finally:
+            canvas.cleanup()
+            canvas.close()
+
 
 if __name__ == "__main__":
     unittest.main()

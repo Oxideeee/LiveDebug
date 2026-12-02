@@ -2,12 +2,33 @@
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Callable
 
 import numpy as np
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QOffscreenSurface,
+    QOpenGLContext,
+    QPainter,
+    QPen,
+    QPixmap,
+    QSurfaceFormat,
+    QVector2D,
+)
+from PySide6.QtOpenGL import (
+    QOpenGLBuffer,
+    QOpenGLFramebufferObject,
+    QOpenGLFramebufferObjectFormat,
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+    QOpenGLVertexArrayObject,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,6 +45,332 @@ from PySide6.QtWidgets import (
 
 from .core import WatchItem, _fmt_probe_val, _fmt_y, decimate_watch_item, sample_at
 from .qt_theme import is_frosted_grab, make_themed_menu, paint_canvas_backdrop
+
+
+class _GLWaveRenderer:
+    """Offscreen 4x-MSAA OpenGL 3.3 Core instanced renderer for multi-channel waveforms."""
+
+    _VS = """#version 330 core
+    layout(location = 0) in vec4 a_seg;
+    layout(location = 1) in vec4 a_col_type;
+    uniform vec2 u_size;
+    out vec3 v_col;
+    out vec2 v_uv;
+    void main() {
+        const vec2 QUAD[6] = vec2[6](
+            vec2(-1.0, -1.0),
+            vec2( 1.0, -1.0),
+            vec2( 1.0,  1.0),
+            vec2(-1.0, -1.0),
+            vec2( 1.0,  1.0),
+            vec2(-1.0,  1.0)
+        );
+        vec2 c = QUAD[gl_VertexID];
+        vec2 pos;
+        if (a_col_type.w < 0.0) {
+            float rd = -a_col_type.w;
+            pos = a_seg.xy + c * rd;
+            v_uv = c;
+        } else {
+            float hw = a_col_type.w;
+            vec2 d = a_seg.zw - a_seg.xy;
+            float len = length(d);
+            vec2 dir = (len > 1e-6) ? (d / len) : vec2(1.0, 0.0);
+            vec2 nrm = vec2(-dir.y, dir.x);
+            vec2 end_p = (c.x < 0.0) ? a_seg.xy : a_seg.zw;
+            pos = end_p + dir * (c.x * hw) + nrm * (c.y * hw);
+            v_uv = vec2(0.0);
+        }
+        vec2 ndc = (pos / u_size) * 2.0 - 1.0;
+        gl_Position = vec4(ndc, 0.0, 1.0);
+        v_col = a_col_type.rgb;
+    }"""
+
+    _FS = """#version 330 core
+    in vec3 v_col;
+    in vec2 v_uv;
+    out vec4 frag;
+    void main() {
+        float d2 = dot(v_uv, v_uv);
+        float a = (d2 > 0.0001) ? clamp((1.0 - sqrt(d2)) * 4.0, 0.0, 1.0) : 1.0;
+        if (a <= 0.0) discard;
+        frag = vec4(v_col * a, a);
+    }"""
+
+    def __init__(self) -> None:
+        self._ready: bool | None = None
+        self._ctx: QOpenGLContext | None = None
+        self._ef = None
+        self._surf: QOffscreenSurface | None = None
+        self._prog: QOpenGLShaderProgram | None = None
+        self._fbo: QOpenGLFramebufferObject | None = None
+        self._fbo_w = 0
+        self._fbo_h = 0
+        self._vao: QOpenGLVertexArrayObject | None = None
+        self._vbo: QOpenGLBuffer | None = None
+        self._vbo_cap = 0
+        self._u_size_loc = -1
+        self._col_cache: dict[str, tuple[float, float, float]] = {}
+
+    def _make_fbo(self, w: int, h: int) -> QOpenGLFramebufferObject | None:
+        fmt = QOpenGLFramebufferObjectFormat()
+        fmt.setAttachment(QOpenGLFramebufferObject.NoAttachment)
+        fmt.setSamples(4)
+        fbo = QOpenGLFramebufferObject(w, h, fmt)
+        if not fbo.isValid():
+            fmt.setSamples(0)
+            fbo = QOpenGLFramebufferObject(w, h, fmt)
+        return fbo
+
+    def _ensure_init(self) -> bool:
+        if self._ready is not None:
+            return self._ready
+        try:
+            fmt = QSurfaceFormat()
+            fmt.setVersion(3, 3)
+            fmt.setProfile(QSurfaceFormat.CoreProfile)
+            ctx = QOpenGLContext()
+            ctx.setFormat(fmt)
+            if not ctx.create():
+                self._ready = False
+                return False
+            surf = QOffscreenSurface()
+            surf.setFormat(ctx.format())
+            surf.create()
+            if not surf.isValid() or not ctx.makeCurrent(surf):
+                self._ready = False
+                return False
+            try:
+                ef = ctx.extraFunctions()
+                if ef is None or not hasattr(ef, "glDrawArraysInstanced") or not hasattr(ef, "glVertexAttribDivisor"):
+                    self._ready = False
+                    return False
+                prog = QOpenGLShaderProgram()
+                if (
+                    not prog.addShaderFromSourceCode(QOpenGLShader.Vertex, self._VS)
+                    or not prog.addShaderFromSourceCode(QOpenGLShader.Fragment, self._FS)
+                    or not prog.link()
+                ):
+                    self._ready = False
+                    return False
+                fbo = self._make_fbo(256, 256)
+                if fbo is None or not fbo.isValid():
+                    self._ready = False
+                    return False
+                vao = QOpenGLVertexArrayObject()
+                vao.create()
+                vao.bind()
+                vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
+                vbo.create()
+                vbo.bind()
+                prog.enableAttributeArray(0)
+                prog.setAttributeBuffer(0, 0x1406, 0, 4, 32)
+                ef.glVertexAttribDivisor(0, 1)
+                prog.enableAttributeArray(1)
+                prog.setAttributeBuffer(1, 0x1406, 16, 4, 32)
+                ef.glVertexAttribDivisor(1, 1)
+                vao.release()
+
+                self._ctx = ctx
+                self._ef = ef
+                self._surf = surf
+                self._prog = prog
+                self._fbo = fbo
+                self._fbo_w, self._fbo_h = 256, 256
+                self._vao = vao
+                self._vbo = vbo
+                self._vbo_cap = 0
+                self._u_size_loc = prog.uniformLocation("u_size")
+                self._ready = True
+                return True
+            finally:
+                ctx.doneCurrent()
+        except Exception:  # noqa: BLE001
+            self._ready = False
+            return False
+
+    def _color_rgb(self, color: str) -> tuple[float, float, float]:
+        rgb = self._col_cache.get(color)
+        if rgb is None:
+            qc = QColor(color)
+            rgb = (float(qc.redF()), float(qc.greenF()), float(qc.blueF()))
+            self._col_cache[color] = rgb
+        return rgb
+
+    def build_instances(
+        self,
+        series: list[tuple[str, str, str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+        render_style: str,
+        lo: float,
+        inv_t: float,
+        ymax: float,
+        inv_y: float,
+        xw: float,
+        line_w: float,
+    ) -> np.ndarray | None:
+        x_max = max(0.0, xw - 1.0)
+        chunks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float]]] = []
+
+        if render_style == "散点":
+            for _key, _label, color, t_arr, _mn, _mx, ls_arr in series:
+                if len(t_arr) == 0:
+                    continue
+                px = np.clip((t_arr - lo) * inv_t, 0.0, x_max)
+                py = (ymax - ls_arr) * inv_y
+                chunks.append((px, py, px, py, self._color_rgb(color)))
+            w_val = -(float(max(1.5, line_w)) + 0.5)
+        else:
+            for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
+                n_pts = len(t_arr)
+                if n_pts == 0:
+                    continue
+                crgb = self._color_rgb(color)
+                px = np.clip((t_arr - lo) * inv_t, 0.0, x_max)
+                yl = (ymax - ls_arr) * inv_y
+                if n_pts == 1:
+                    chunks.append((px[:1] - 2.0, yl[:1], px[:1] + 2.0, yl[:1], crgb))
+                    continue
+                if render_style == "折线":
+                    chunks.append((px[:-1], yl[:-1], px[1:], yl[1:], crgb))
+                else:
+                    ymn = (ymax - mn_arr) * inv_y
+                    ymx = (ymax - mx_arr) * inv_y
+                    if abs(float(ymx[0] - ymn[0])) > 0.5:
+                        chunks.append((px[:1], ymn[:1], px[:1], ymx[:1], crgb))
+                    dx_mask = (px[1:] - px[:-1]) > 0.2
+                    if dx_mask.any():
+                        hx0 = px[:-1][dx_mask]
+                        hy0 = yl[:-1][dx_mask]
+                        hx1 = px[1:][dx_mask]
+                        chunks.append((hx0, hy0, hx1, hy0, crgb))
+                    lo_y = np.minimum(np.minimum(ymn[1:], ymx[1:]), np.minimum(yl[:-1], yl[1:]))
+                    hi_y = np.maximum(np.maximum(ymn[1:], ymx[1:]), np.maximum(yl[:-1], yl[1:]))
+                    vy_mask = (hi_y - lo_y) > 0.2
+                    if vy_mask.any():
+                        vx = px[1:][vy_mask]
+                        chunks.append((vx, lo_y[vy_mask], vx, hi_y[vy_mask], crgb))
+            w_val = max(0.5, 0.5 * float(line_w))
+
+        total = sum(len(ax) for ax, *_ in chunks)
+        if total == 0:
+            return None
+        out = np.empty((total, 8), dtype=np.float32)
+        pos = 0
+        for ax, ay, bx, by, (r, g, b) in chunks:
+            n = len(ax)
+            end = pos + n
+            out[pos:end, 0] = ax
+            out[pos:end, 1] = ay
+            out[pos:end, 2] = bx
+            out[pos:end, 3] = by
+            out[pos:end, 4] = r
+            out[pos:end, 5] = g
+            out[pos:end, 6] = b
+            pos = end
+        out[:, 7] = w_val
+        finite = np.isfinite(out[:, :4])
+        if not finite.all():
+            out = np.ascontiguousarray(out[finite.all(axis=1)])
+        return out if len(out) > 0 else None
+
+    def render_series(
+        self,
+        series: list[tuple[str, str, str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+        render_style: str,
+        lo: float,
+        inv_t: float,
+        ymax: float,
+        inv_y: float,
+        xw: float,
+        rw: int,
+        rh: int,
+        lw: float,
+        lh: float,
+        line_w: float,
+    ) -> QImage | None:
+        if not series or not self._ensure_init():
+            return None
+        inst = self.build_instances(series, render_style, lo, inv_t, ymax, inv_y, xw, line_w)
+        if inst is None or len(inst) == 0:
+            return None
+        assert (
+            self._ctx is not None
+            and self._ef is not None
+            and self._surf is not None
+            and self._prog is not None
+            and self._vao is not None
+            and self._vbo is not None
+        )
+        if not self._ctx.makeCurrent(self._surf):
+            return None
+        try:
+            need_w = max(64, ((rw + 63) // 64) * 64)
+            need_h = max(64, ((rh + 63) // 64) * 64)
+            if (
+                self._fbo is None
+                or rw > self._fbo_w
+                or rh > self._fbo_h
+                or self._fbo_w > need_w * 2 + 256
+                or self._fbo_h > need_h * 2 + 256
+            ):
+                self._fbo = self._make_fbo(need_w, need_h)
+                if self._fbo is None or not self._fbo.isValid():
+                    return None
+                self._fbo_w, self._fbo_h = need_w, need_h
+
+            self._fbo.bind()
+            gl = self._ctx.functions()
+            gl.glViewport(0, 0, rw, rh)
+            gl.glEnable(0x0C11)  # GL_SCISSOR_TEST
+            gl.glScissor(0, 0, rw, rh)
+            gl.glDisable(0x0B71)  # GL_DEPTH_TEST
+            gl.glDisable(0x0B44)  # GL_CULL_FACE
+            gl.glEnable(0x0BE2)  # GL_BLEND
+            gl.glBlendFunc(0x0001, 0x0303)  # GL_ONE, GL_ONE_MINUS_SRC_ALPHA
+            gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+            gl.glClear(0x4000)  # GL_COLOR_BUFFER_BIT
+
+            self._prog.bind()
+            self._prog.setUniformValue(self._u_size_loc, QVector2D(float(lw), float(lh)))
+            self._vao.bind()
+            self._vbo.bind()
+            raw = inst.tobytes()
+            nbytes = len(raw)
+            if nbytes > self._vbo_cap:
+                alloc_bytes = max(nbytes, self._vbo_cap * 2, 65536)
+                self._vbo.allocate(alloc_bytes)
+                self._vbo_cap = alloc_bytes
+            self._vbo.write(0, raw, nbytes)
+            self._ef.glDrawArraysInstanced(0x0004, 0, 6, int(len(inst)))
+            self._vbo.release()
+            self._vao.release()
+            self._prog.release()
+
+            gl.glDisable(0x0BE2)
+            gl.glDisable(0x0C11)
+            img = self._fbo.toImage(False)
+            self._fbo.release()
+            return img
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            self._ctx.doneCurrent()
+
+    def cleanup(self) -> None:
+        if self._ctx is not None and self._surf is not None and self._ctx.makeCurrent(self._surf):
+            try:
+                if self._vbo is not None:
+                    self._vbo.destroy()
+                if self._vao is not None:
+                    self._vao.destroy()
+                self._vbo = None
+                self._vao = None
+                self._vbo_cap = 0
+                self._fbo = None
+                self._prog = None
+            finally:
+                self._ctx.doneCurrent()
+        self._ready = False
 
 
 class WaveCanvasWidget(QWidget):
@@ -58,6 +405,10 @@ class WaveCanvasWidget(QWidget):
         self._paint_gen: int = 0
         self._fps_t0 = time.monotonic()
         self._fps_n = 0
+        self._gl = _GLWaveRenderer()
+
+    def cleanup(self) -> None:
+        self._gl.cleanup()
 
     def reset_view(self) -> None:
         self._pan_off = 0.0
@@ -314,63 +665,77 @@ class WaveCanvasWidget(QWidget):
 
         p.save()
         p.setClipRect(left, top, int(xw), int(yh))
-        x_lim_r = float(w - right - 1)
-        for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
-            if len(t_arr) == 0:
-                continue
-            p.setPen(QPen(QColor(color), line_w, Qt.SolidLine, Qt.SquareCap))
-            px_arr = np.clip(left + (t_arr - lo) * inv_t, float(left), x_lim_r)
-            y_ls_arr = top + (ymax - ls_arr) * inv_y
-            n_pts = len(px_arr)
-            if self.render_style == "散点":
-                r = max(1.5, line_w)
-                d = int(r * 2)
-                px_l = px_arr.tolist()
-                yl_l = y_ls_arr.tolist()
-                for px, yy in zip(px_l, yl_l):
-                    if np.isfinite(yy):
-                        p.drawEllipse(int(px - r), int(yy - r), d, d)
-            elif self.render_style == "折线":
-                if n_pts == 1:
-                    px, y0 = px_arr[0], y_ls_arr[0]
-                    p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
-                else:
+        rw = max(2, min(4096, int(math.ceil(xw * dpr))))
+        rh = max(2, min(4096, int(math.ceil(yh * dpr))))
+        lw = rw / dpr
+        lh = rh / dpr
+        gl_img = self._gl.render_series(
+            series, self.render_style, lo, inv_t, ymax, inv_y, xw, rw, rh, lw, lh, line_w,
+        )
+        if gl_img is not None:
+            p.drawImage(
+                QRectF(float(left), float(top), lw, lh),
+                gl_img,
+                QRectF(0.0, 0.0, float(rw), float(rh)),
+            )
+        else:
+            x_lim_r = float(w - right - 1)
+            for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
+                if len(t_arr) == 0:
+                    continue
+                p.setPen(QPen(QColor(color), line_w, Qt.SolidLine, Qt.SquareCap))
+                px_arr = np.clip(left + (t_arr - lo) * inv_t, float(left), x_lim_r)
+                y_ls_arr = top + (ymax - ls_arr) * inv_y
+                n_pts = len(px_arr)
+                if self.render_style == "散点":
+                    r = max(1.5, line_w)
+                    d = int(r * 2)
                     px_l = px_arr.tolist()
                     yl_l = y_ls_arr.tolist()
-                    segs = [
-                        QLineF(px_l[i], yl_l[i], px_l[i + 1], yl_l[i + 1])
-                        for i in range(n_pts - 1)
-                    ]
-                    if segs:
-                        p.drawLines(segs)
-            else:  # 阶跃
-                if n_pts == 1:
-                    px, y0 = px_arr[0], y_ls_arr[0]
-                    p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
-                else:
-                    y_mn_arr = top + (ymax - mn_arr) * inv_y
-                    y_mx_arr = top + (ymax - mx_arr) * inv_y
-                    px_l = px_arr.tolist()
-                    ymn_l = y_mn_arr.tolist()
-                    ymx_l = y_mx_arr.tolist()
-                    yl_l = y_ls_arr.tolist()
-                    segs = []
-                    x0 = px_l[0]
-                    if abs(ymx_l[0] - ymn_l[0]) > 0.5:
-                        segs.append(QLineF(x0, ymn_l[0], x0, ymx_l[0]))
-                    prev_x = x0
-                    prev_last = yl_l[0]
-                    for px, ymn, ymx, yl in zip(px_l[1:], ymn_l[1:], ymx_l[1:], yl_l[1:]):
-                        if px - prev_x > 0.2:
-                            segs.append(QLineF(prev_x, prev_last, px, prev_last))
-                        lo_y = min(ymn, ymx, prev_last, yl)
-                        hi_y = max(ymn, ymx, prev_last, yl)
-                        if hi_y - lo_y > 0.2:
-                            segs.append(QLineF(px, lo_y, px, hi_y))
-                        prev_x = px
-                        prev_last = yl
-                    if segs:
-                        p.drawLines(segs)
+                    for px, yy in zip(px_l, yl_l):
+                        if np.isfinite(yy):
+                            p.drawEllipse(int(px - r), int(yy - r), d, d)
+                elif self.render_style == "折线":
+                    if n_pts == 1:
+                        px, y0 = px_arr[0], y_ls_arr[0]
+                        p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
+                    else:
+                        px_l = px_arr.tolist()
+                        yl_l = y_ls_arr.tolist()
+                        segs = [
+                            QLineF(px_l[i], yl_l[i], px_l[i + 1], yl_l[i + 1])
+                            for i in range(n_pts - 1)
+                        ]
+                        if segs:
+                            p.drawLines(segs)
+                else:  # 阶跃
+                    if n_pts == 1:
+                        px, y0 = px_arr[0], y_ls_arr[0]
+                        p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
+                    else:
+                        y_mn_arr = top + (ymax - mn_arr) * inv_y
+                        y_mx_arr = top + (ymax - mx_arr) * inv_y
+                        px_l = px_arr.tolist()
+                        ymn_l = y_mn_arr.tolist()
+                        ymx_l = y_mx_arr.tolist()
+                        yl_l = y_ls_arr.tolist()
+                        segs = []
+                        x0 = px_l[0]
+                        if abs(ymx_l[0] - ymn_l[0]) > 0.5:
+                            segs.append(QLineF(x0, ymn_l[0], x0, ymx_l[0]))
+                        prev_x = x0
+                        prev_last = yl_l[0]
+                        for px, ymn, ymx, yl in zip(px_l[1:], ymn_l[1:], ymx_l[1:], yl_l[1:]):
+                            if px - prev_x > 0.2:
+                                segs.append(QLineF(prev_x, prev_last, px, prev_last))
+                            lo_y = min(ymn, ymx, prev_last, yl)
+                            hi_y = max(ymn, ymx, prev_last, yl)
+                            if hi_y - lo_y > 0.2:
+                                segs.append(QLineF(px, lo_y, px, hi_y))
+                            prev_x = px
+                            prev_last = yl
+                        if segs:
+                            p.drawLines(segs)
         p.restore()
 
         # Pinned middle-click time markers (vertical line + top timestamp + intersection values)

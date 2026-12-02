@@ -112,6 +112,8 @@ class WatchRowWidget(QFrame):
         self._visible = True
         self._sub_observed = False
         self._editing = False
+        self._last_raw_val = ""
+        self._last_elided_val = "—"
         self._row_press_gpos: QPoint | None = None
         self._row_dragging = False
 
@@ -254,9 +256,14 @@ class WatchRowWidget(QFrame):
 
     def set_value_text(self, text: str) -> None:
         if not self._editing:
+            if text == self._last_raw_val:
+                return
+            self._last_raw_val = text
             fm = self.val_lbl.fontMetrics()
             elided = fm.elidedText(text, Qt.ElideRight, 100)
-            self.val_lbl.setText(elided)
+            if elided != self._last_elided_val:
+                self._last_elided_val = elided
+                self.val_lbl.setText(elided)
 
     def enterEvent(self, _event) -> None:  # noqa: N802
         if self.vis_btn is not None:
@@ -334,6 +341,7 @@ class WatchRowWidget(QFrame):
             done["v"] = True
             txt = ed.text()
             self._editing = False
+            self._last_raw_val = ""
             ed.deleteLater()
             if commit and txt.strip():
                 self._on_write(self.var, txt)

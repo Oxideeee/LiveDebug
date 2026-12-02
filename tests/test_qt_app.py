@@ -397,6 +397,80 @@ class TestQtAppIntegration(unittest.TestCase):
 
         win.close()
 
+    def test_pose_batched_mesh_occlusion_and_cleanup(self) -> None:
+        from pathlib import Path
+        from live_debug.qt_pose import PoseView, default_pose_obj
+
+        def _write_unit_cube_stl(path: Path) -> None:
+            pts = [
+                (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, -0.5),
+                (-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, 0.5),
+            ]
+            faces = [
+                (0, 2, 1), (0, 3, 2),  # -Z
+                (4, 5, 6), (4, 6, 7),  # +Z
+                (0, 1, 5), (0, 5, 4),  # -Y
+                (2, 3, 7), (2, 7, 6),  # +Y
+                (0, 4, 7), (0, 7, 3),  # -X
+                (1, 2, 6), (1, 6, 5),  # +X
+            ]
+            buf = bytearray(80 + 4 + len(faces) * 50)
+            struct.pack_into("<I", buf, 80, len(faces))
+            off = 84
+            for i0, i1, i2 in faces:
+                v0, v1, v2 = pts[i0], pts[i1], pts[i2]
+                struct.pack_into("<12fH", buf, off, 0.0, 0.0, 0.0, *v0, *v1, *v2, 0)
+                off += 50
+            path.write_bytes(buf)
+
+        with tempfile.TemporaryDirectory() as td:
+            stl_path = Path(td) / "cube.stl"
+            _write_unit_cube_stl(stl_path)
+            cfg = dict(DARK_THEME)
+            o_back = default_pose_obj()
+            o_back.update({"model": "文件", "file": str(stl_path), "max_tris": "8000", "color": "#ff2020", "size": "0.8"})
+            o_front = default_pose_obj()
+            o_front.update({"model": "文件", "file": str(stl_path), "max_tris": "8000", "color": "#2060ff", "size": "0.8"})
+
+            pos_map = {
+                "bx": [0.0], "by": [0.5], "bz": [0.0],
+                "fx": [0.0], "fy": [-0.5], "fz": [0.0],
+                "idq": [1.0, 0.0, 0.0, 0.0],
+            }
+            o_back.update({"q": "idq", "px": "bx", "py": "by", "pz": "bz"})
+            o_front.update({"q": "idq", "px": "fx", "py": "fy", "pz": "fz"})
+
+            pv = PoseView(
+                get_symbol_names=lambda: list(pos_map),
+                get_latest_var=pos_map.get,
+                get_cfg=lambda: cfg,
+                remember_dir=lambda _p, _k="model": None,
+                last_dir=lambda _k="model": "",
+                log_fn=lambda _m, _l="info": None,
+            )
+            try:
+                pv.resize(480, 360)
+                pv.pose_objs = [o_back, o_front]
+                pv.pose_sel = 0
+                pv._refresh_obj_cb()
+                pv._obj_load(0)
+                pv.canvas.az = 0.0
+                pv.canvas.el = 0.0
+                img = pv.canvas.grab().toImage()
+                dpr = float(img.devicePixelRatioF()) or 1.0
+                cx_px, cy_px = img.width() // 2, img.height() // 2
+                # Slightly offset from center axis origin so body-axis lines do not dominate sample
+                off = int(round(18 * dpr))
+                sample_c = img.pixelColor(cx_px - off, cy_px - off)
+                self.assertGreater(
+                    sample_c.blue(),
+                    sample_c.red() + 40,
+                    f"closer blue mesh should occlude farther red mesh, got {sample_c.name()}",
+                )
+            finally:
+                pv.canvas.cleanup()
+                pv.close()
+
 
 if __name__ == "__main__":
     unittest.main()
