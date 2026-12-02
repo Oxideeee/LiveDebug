@@ -926,7 +926,7 @@ class LiveDebugMainWindow(QWidget):
         self._last_sample_t = 0.0
         self._thread = threading.Thread(target=self._poll_loop, daemon=True)
         self._thread.start()
-        self._drain_timer.start(max(4, min(16, int(round(max(4.0, self._poll_val))))))
+        self._drain_timer.start(16)
         self.start_btn.setEnabled(False)
         self.pause_btn.setEnabled(True)
         self._sync_pause_btn()
@@ -1187,15 +1187,7 @@ class LiveDebugMainWindow(QWidget):
                 if delay < -4.0 * period:
                     next_t = time.monotonic()
                 elif delay > 0.0:
-                    if delay > 0.002:
-                        time.sleep(delay - 0.0012)
-                    if period < 0.015:
-                        while time.monotonic() < next_t and self._running and not self._paused:
-                            pass
-                    else:
-                        rem = next_t - time.monotonic()
-                        if rem > 0.0:
-                            time.sleep(rem)
+                    time.sleep(delay)
         finally:
             if is_jlink:
                 self.backend.hss_stop()
@@ -1260,11 +1252,9 @@ class LiveDebugMainWindow(QWidget):
         if last_by_name is not None and now - self._last_hud_upd >= 1.0 / 30.0:
             self._last_hud_upd = now
             self.hud.update_values(last_by_name, last_children)
-            if self._settings_dlg is not None and self._settings_dlg.isVisible():
-                self._settings_dlg.update()
 
         hz = max(1.0, min(1000.0, self.wave_view.canvas.display_hz))
-        gate_w = max(0.010, 1.0 / hz)
+        gate_w = max(0.014, 1.0 / hz)
         if self.stack.currentIndex() == 0 and now - self._last_wave_draw >= gate_w:
             self._last_wave_draw = now
             self.wave_view.canvas.update()

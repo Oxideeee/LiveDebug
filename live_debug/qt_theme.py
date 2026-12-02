@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import numpy as np
@@ -56,12 +57,13 @@ def is_frosted_grab() -> bool:
 
 
 def _backdrop_state_sig(backdrop: QWidget | None) -> tuple:
-    """Return a cheap generation signature of a canvas or stacked stage."""
+    """Return a throttled generation signature (~12 Hz for continuous animations, instant on layout changes)."""
     if backdrop is None:
         return (0,)
+    t_bucket = int(time.monotonic() * 12.0)
     gen = getattr(backdrop, "_paint_gen", None)
     if isinstance(gen, int):
-        return (gen,)
+        return (gen if gen <= 1 else t_bucket,)
     cur_fn = getattr(backdrop, "currentWidget", None)
     if callable(cur_fn):
         cur = cur_fn()
@@ -70,14 +72,15 @@ def _backdrop_state_sig(backdrop: QWidget | None) -> tuple:
             cgen = getattr(c, "_paint_gen", 0) if c is not None else 0
             drw = getattr(cur, "drawer", None)
             dx = (drw.x(), drw.width()) if (drw is not None and drw.isVisible()) else (-1, 0)
-            return (id(cur), cgen, dx)
+            return (id(cur), cgen if cgen <= 1 else t_bucket, dx)
     return (0,)
 
 
-def _fast_copy_canvas_backdrop(backdrop: QWidget, src: QRect) -> QPixmap | None:
-    """Copy a backdrop crop directly from an already-rendered canvas _frame_pix (avoids QWidget.grab)."""
+def _fast_copy_canvas_backdrop(backdrop: QWidget, src: QRect, cfg: dict | None = None) -> QPixmap | None:
+    """Copy backdrop crop directly from rendered canvas _frame_pix (avoids slow QWidget.grab)."""
     canvas = backdrop if hasattr(backdrop, "_frame_pix") else None
     mapped_src = src
+    top_fill = None
     if canvas is None:
         cur_fn = getattr(backdrop, "currentWidget", None)
         if not callable(cur_fn):
@@ -89,27 +92,42 @@ def _fast_copy_canvas_backdrop(backdrop: QWidget, src: QRect) -> QPixmap | None:
         drw = getattr(cur, "drawer", None)
         if drw is not None and drw.isVisible() and src.intersects(drw.geometry()):
             return None
-        tbtn = getattr(cur, "toggle_btn", None)
-        if tbtn is not None and tbtn.isVisible() and src.intersects(tbtn.geometry()):
-            return None
         mapped_src = src.translated(-c.pos())
-        if not c.rect().contains(mapped_src):
-            return None
         canvas = c
+        if cfg is not None:
+            is_dark = cfg.get("theme", "dark") == "dark"
+            top_fill = QColor(cfg.get("head_bg", "#191E2B" if is_dark else "#D5DBE8"))
+
     fpix = getattr(canvas, "_frame_pix", None)
-    if fpix is None or not canvas.rect().contains(mapped_src):
+    if fpix is None:
         return None
+    inter = mapped_src.intersected(canvas.rect())
+    if inter.width() < 2 or inter.height() < 2:
+        return None
+
     fdpr = float(fpix.devicePixelRatio()) or 1.0
     psrc = QRect(
-        max(0, int(round(mapped_src.x() * fdpr))),
-        max(0, int(round(mapped_src.y() * fdpr))),
-        max(1, int(round(mapped_src.width() * fdpr))),
-        max(1, int(round(mapped_src.height() * fdpr))),
+        max(0, int(round(inter.x() * fdpr))),
+        max(0, int(round(inter.y() * fdpr))),
+        max(1, int(round(inter.width() * fdpr))),
+        max(1, int(round(inter.height() * fdpr))),
     ).intersected(fpix.rect())
     if psrc.width() < 2 or psrc.height() < 2:
         return None
-    out = fpix.copy(psrc)
+
+    if mapped_src == inter:
+        out = fpix.copy(psrc)
+        out.setDevicePixelRatio(fdpr)
+        return out
+
+    # HUD overlaps top bar above canvas (e.g., WaveView 44px toolbar); composite cleanly without grab()
+    out = QPixmap(max(1, int(round(mapped_src.width() * fdpr))), max(1, int(round(mapped_src.height() * fdpr))))
     out.setDevicePixelRatio(fdpr)
+    out.fill(top_fill or QColor("#191E2B"))
+    op = QPainter(out)
+    dst_pt = QPoint(inter.x() - mapped_src.x(), inter.y() - mapped_src.y())
+    op.drawPixmap(dst_pt, fpix, psrc)
+    op.end()
     return out
 
 
@@ -189,15 +207,18 @@ def _frosted_blur_image(pix: QPixmap, passes: int = 2, div: int = 6) -> QImage:
     raw = np.frombuffer(small.constBits(), dtype=np.uint8, count=bh * bpl)
     arr = raw.reshape(bh, bpl)[:, : bw * 4].reshape(bh, bw, 4).astype(np.float32)
 
+    px = np.empty((bh, bw + 4, 4), dtype=np.float32)
+    py = np.empty((bh + 4, bw, 4), dtype=np.float32)
     for _ in range(max(1, passes)):
-        px = np.pad(arr, ((0, 0), (2, 2), (0, 0)), mode="edge")
-        arr = (
-            px[:, :-4] + px[:, 1:-3] + px[:, 2:-2] + px[:, 3:-1] + px[:, 4:]
-        ) * 0.2
-        py = np.pad(arr, ((2, 2), (0, 0), (0, 0)), mode="edge")
-        arr = (
-            py[:-4, :] + py[1:-3, :] + py[2:-2, :] + py[3:-1, :] + py[4:, :]
-        ) * 0.2
+        px[:, 2:-2] = arr
+        px[:, :2] = arr[:, :1]
+        px[:, -2:] = arr[:, -1:]
+        arr = (px[:, :-4] + px[:, 1:-3] + px[:, 2:-2] + px[:, 3:-1] + px[:, 4:]) * 0.2
+
+        py[2:-2, :] = arr
+        py[:2, :] = arr[:1, :]
+        py[-2:, :] = arr[-1:, :]
+        arr = (py[:-4, :] + py[1:-3, :] + py[2:-2, :] + py[3:-1, :] + py[4:, :]) * 0.2
 
     out = np.ascontiguousarray(np.clip(arr, 0.0, 255.0).astype(np.uint8))
     return QImage(out.data, bw, bh, bw * 4, QImage.Format_RGBA8888).copy()
@@ -270,7 +291,7 @@ def paint_frosted_glass(
             if cached is not None and cached[0] == cache_key:
                 blurred = cached[1]
             else:
-                pix = _fast_copy_canvas_backdrop(backdrop, src)
+                pix = _fast_copy_canvas_backdrop(backdrop, src, cfg=cfg)
                 if pix is None:
                     setattr(backdrop, "_in_frosted_grab", True)
                     setattr(widget, "_in_frosted_grab", True)

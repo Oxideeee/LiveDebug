@@ -318,7 +318,7 @@ class WaveCanvasWidget(QWidget):
         for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
             if len(t_arr) == 0:
                 continue
-            p.setPen(QPen(QColor(color), line_w, Qt.SolidLine, Qt.RoundCap))
+            p.setPen(QPen(QColor(color), line_w, Qt.SolidLine, Qt.SquareCap))
             px_arr = np.clip(left + (t_arr - lo) * inv_t, float(left), x_lim_r)
             y_ls_arr = top + (ymax - ls_arr) * inv_y
             n_pts = len(px_arr)

@@ -6,7 +6,7 @@ from typing import Callable
 
 import numpy as np
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -22,8 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
+    QTableView,
     QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -342,8 +341,90 @@ class SymbolPaletteDialog(QDialog):
             QMessageBox.warning(self, "添加失败", str(exc))
 
 
+class _HistoryTableModel(QAbstractTableModel):
+    """Virtual zero-allocation table model over WatchItem samples (handles 1M+ rows at O(1))."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._item: WatchItem | None = None
+        self._mode: str = "原始样本"
+        self._t_fmt: str = "{:.6f}"
+        self._rows: int = 0
+        self._k0: int = 0
+        self._t0: float = 0.0
+        self._rate: float = 200.0
+
+    def set_snapshot(
+        self,
+        item: WatchItem | None,
+        mode: str,
+        t_fmt: str,
+        rows: int,
+        k0: int,
+        t0: float,
+        rate: float,
+    ) -> None:
+        changed_shape = (
+            self._item is not item
+            or self._mode != mode
+            or self._k0 != k0
+            or rows < self._rows
+        )
+        if changed_shape:
+            self.beginResetModel()
+            self._item = item
+            self._mode = mode
+            self._t_fmt = t_fmt
+            self._rows = rows
+            self._k0 = k0
+            self._t0 = t0
+            self._rate = rate
+            self.endResetModel()
+            return
+        self._t_fmt = t_fmt
+        self._t0 = t0
+        self._rate = rate
+        if rows > self._rows:
+            self.beginInsertRows(QModelIndex(), self._rows, rows - 1)
+            self._rows = rows
+            self.endInsertRows()
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else self._rows
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else 2
+
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole):  # noqa: N802
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return "时间 (s)" if section == 0 else "数值"
+        return None
+
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole):
+        if role != Qt.DisplayRole or not index.isValid() or self._item is None:
+            return None
+        r = index.row()
+        c = index.column()
+        ts = self._item.times_view()
+        n_total = len(ts)
+        if n_total == 0 or r < 0 or r >= self._rows:
+            return None
+        if self._mode == "原始样本":
+            src_idx = min(n_total - 1, self._k0 + r)
+            if c == 0:
+                return self._t_fmt.format(float(ts[src_idx]))
+            return format_values(self._item.row_values(src_idx), float_sig=10)
+        k = self._k0 + r
+        t = self._t0 + k / self._rate
+        if c == 0:
+            return self._t_fmt.format(t)
+        src_idx = int(np.searchsorted(ts, t, side="right")) - 1
+        src_idx = max(0, min(n_total - 1, src_idx))
+        return format_values(self._item.row_values(src_idx), float_sig=10)
+
+
 class HistoryDialog(QDialog):
-    """Live history table viewer (latest 8000 samples) + CSV export."""
+    """Virtual live history table viewer + CSV export (O(1) memory even for 1M+ samples)."""
 
     def __init__(
         self,
@@ -357,7 +438,6 @@ class HistoryDialog(QDialog):
         self.resize(740, 510)
         self._get_watch = get_watch
         self._get_disp_hz = get_disp_hz
-        self._state: tuple[str, str, float, int] | None = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
@@ -389,11 +469,12 @@ class HistoryDialog(QDialog):
         top.addWidget(self.info_lbl, 1)
         lay.addLayout(top)
 
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["时间 (s)", "数值"])
+        self.model = _HistoryTableModel(self)
+        self.table = QTableView(self)
+        self.table.setModel(self.model)
         self.table.setColumnWidth(0, 145)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setEditTriggers(QTableView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         lay.addWidget(self.table, 1)
 
@@ -418,8 +499,7 @@ class HistoryDialog(QDialog):
         item = next((w for w in self._get_watch() if w.var.name == name), None)
         ts = item.times_view() if item is not None else None
         if item is None or ts is None or len(ts) == 0:
-            self.table.setRowCount(0)
-            self._state = None
+            self.model.set_snapshot(None, "原始样本", "{:.6f}", 0, 0, 0.0, 200.0)
             self.info_lbl.setText("")
             return
         mode = self.mode_cb.currentText()
@@ -431,52 +511,14 @@ class HistoryDialog(QDialog):
         t_fmt = "{:.7f}" if rate > 1500.0 else "{:.6f}"
 
         if mode == "原始样本":
-            k0 = max(0, n_total - 8000)
-            st = self._state
-            if st is None or st[0] != name or st[1] != mode:
-                self.table.setRowCount(0)
-                self._state = (name, mode, 0.0, k0)
-            _, _, _, kprev = self._state
-            if kprev < k0:
-                self.table.setRowCount(0)
-                kprev = k0
-            if n_total > kprev:
-                old_rows = self.table.rowCount()
-                self.table.setRowCount(old_rows + (n_total - kprev))
-                for idx_s, r in zip(range(kprev, n_total), range(old_rows, old_rows + (n_total - kprev))):
-                    self.table.setItem(r, 0, QTableWidgetItem(t_fmt.format(float(ts[idx_s]))))
-                    self.table.setItem(r, 1, QTableWidgetItem(format_values(item.row_values(idx_s), float_sig=10)))
-            self._state = (name, mode, rate, n_total)
-            shown = n_total - k0
-            self.info_lbl.setText(f"{rate:.1f} Hz · {shown}/{n_total} 点 · {span:.1f}s")
+            self.model.set_snapshot(item, mode, t_fmt, n_total, 0, t0, rate)
+            self.info_lbl.setText(f"{rate:.1f} Hz · {n_total} 点 · {span:.1f}s")
             return
 
-        # Uniform resampling at actual capture frequency
         f = max(1.0, rate)
         n_res = int(span * f) + 1
-        k0 = max(0, n_res - 8000)
-        st = self._state
-        if st is None or st[0] != name or st[1] != mode or abs(st[2] - f) > 1e-6:
-            self.table.setRowCount(0)
-            self._state = (name, mode, f, k0)
-        _, _, _, kprev = self._state
-        if kprev < k0:
-            self.table.setRowCount(0)
-            kprev = k0
-        if n_res > kprev:
-            old_rows = self.table.rowCount()
-            add_n = n_res - kprev
-            self.table.setRowCount(old_rows + add_n)
-            grid_t = t0 + np.arange(kprev, n_res, dtype=np.float64) / f
-            src_idxs = np.clip(np.searchsorted(ts, grid_t, side="right") - 1, 0, n_total - 1)
-            for off in range(add_n):
-                r = old_rows + off
-                self.table.setItem(r, 0, QTableWidgetItem(t_fmt.format(float(grid_t[off]))))
-                self.table.setItem(
-                    r, 1, QTableWidgetItem(format_values(item.row_values(int(src_idxs[off])), float_sig=10))
-                )
-        self._state = (name, mode, f, n_res)
-        self.info_lbl.setText(f"{f:.1f} Hz · {n_res - k0} 点 · {span:.1f}s")
+        self.model.set_snapshot(item, mode, t_fmt, n_res, 0, t0, f)
+        self.info_lbl.setText(f"{f:.1f} Hz · {n_res} 点 · {span:.1f}s")
 
 
 class ThemeSwatchCard(QPushButton):
@@ -770,6 +812,7 @@ class SettingsDialog(QDialog):
             cfg=self.cfg,
             radius=18.0,
             round_right=True,
+            use_cache=True,
         )
 
     def moveEvent(self, event) -> None:  # noqa: N802

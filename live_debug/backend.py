@@ -275,50 +275,43 @@ class MockBackend:
         t = time.monotonic() - self._t0
         quat = self._vars.get("imu_quat")
         if quat is not None:
-            # rotate about Z with a little wobble on X/Y
             a = 0.5 * t
             qw = math.cos(a)
             qx = 0.3 * math.sin(0.7 * t)
             qy = 0.2 * math.cos(0.9 * t)
             qz = math.sin(a)
             norm = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
-            self.write(quat.addr, pack_value(quat, [qw / norm, qx / norm, qy / norm, qz / norm]))
+            struct.pack_into("<4f", self._mem[quat.addr], 0, qw / norm, qx / norm, qy / norm, qz / norm)
 
         joint = self._vars.get("joint_q")
         if joint is not None:
-            base = [0.0, 0.7854, 1.0472, 0.0, 1.3090, 0.0]
-            q = [base[i] + 0.15 * math.sin(0.8 * t + i) for i in range(6)]
-            self.write(joint.addr, pack_value(joint, q))
+            base = (0.0, 0.7854, 1.0472, 0.0, 1.3090, 0.0)
+            struct.pack_into("<6f", self._mem[joint.addr], 0, *(base[i] + 0.15 * math.sin(0.8 * t + i) for i in range(6)))
 
         jdq = self._vars.get("joint_dq")
         if jdq is not None:
-            dq = [0.12 * math.cos(0.8 * t + i) for i in range(6)]
-            self.write(jdq.addr, pack_value(jdq, dq))
+            struct.pack_into("<6f", self._mem[jdq.addr], 0, *(0.12 * math.cos(0.8 * t + i) for i in range(6)))
 
         tp = self._vars.get("target_pos")
         if tp is not None:
-            self.write(tp.addr, pack_value(tp, [0.55, 0.1 * math.sin(t), 0.60]))
+            struct.pack_into("<3f", self._mem[tp.addr], 0, 0.55, 0.1 * math.sin(t), 0.60)
 
         eu = self._vars.get("euler_xyz")
         if eu is not None:
-            e = [20.0 * math.sin(0.6 * t), 15.0 * math.cos(0.8 * t), 25.0 * math.sin(0.4 * t)]
-            self.write(eu.addr, pack_value(eu, e))
+            struct.pack_into("<3f", self._mem[eu.addr], 0, 20.0 * math.sin(0.6 * t), 15.0 * math.cos(0.8 * t), 25.0 * math.sin(0.4 * t))
         for nm, val in (("rpy_x", 20.0 * math.sin(0.6 * t)),
                         ("rpy_y", 15.0 * math.cos(0.8 * t)),
-                        ("rpy_z", 25.0 * math.sin(0.4 * t))):
-            rv = self._vars.get(nm)
-            if rv is not None:
-                self.write(rv.addr, pack_value(rv, [val]))
-        for nm, val in (("pos_x", 0.4 * math.sin(0.5 * t)),
+                        ("rpy_z", 25.0 * math.sin(0.4 * t)),
+                        ("pos_x", 0.4 * math.sin(0.5 * t)),
                         ("pos_y", 0.3 * math.cos(0.7 * t)),
                         ("pos_z", 0.2 * math.sin(0.9 * t))):
-            pv = self._vars.get(nm)
-            if pv is not None:
-                self.write(pv.addr, pack_value(pv, [val]))
+            rv = self._vars.get(nm)
+            if rv is not None:
+                struct.pack_into("<f", self._mem[rv.addr], 0, val)
 
         counter = self._vars.get("counter")
         if counter is not None:
-            self.write(counter.addr, pack_value(counter, [int(t * 100) % (2**32 - 1)]))
+            struct.pack_into("<I", self._mem[counter.addr], 0, int(t * 100) % (2**32 - 1))
 
     def read(self, addr: int, size: int) -> bytes:
         buf = self._mem.get(addr)

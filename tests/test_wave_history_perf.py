@@ -149,10 +149,10 @@ class TestWaveAndHistoryPrecision(unittest.TestCase):
         )
         try:
             self.assertEqual(dlg.mode_cb.currentText(), "原始样本")
-            self.assertEqual(dlg.table.rowCount(), 3)
-            self.assertEqual(dlg.table.item(2, 0).text(), "0.004000")
+            self.assertEqual(dlg.model.rowCount(), 3)
+            self.assertEqual(dlg.model.data(dlg.model.index(2, 0)), "0.004000")
             dlg.mode_cb.setCurrentText("等间隔重采样")
-            self.assertGreaterEqual(dlg.table.rowCount(), 3)
+            self.assertGreaterEqual(dlg.model.rowCount(), 3)
         finally:
             dlg.close()
 
