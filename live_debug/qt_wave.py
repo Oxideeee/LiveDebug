@@ -6,8 +6,8 @@ import time
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -318,7 +318,7 @@ class WaveCanvasWidget(QWidget):
         for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
             if len(t_arr) == 0:
                 continue
-            p.setPen(QPen(QColor(color), line_w))
+            p.setPen(QPen(QColor(color), line_w, Qt.SolidLine, Qt.RoundCap))
             px_arr = np.clip(left + (t_arr - lo) * inv_t, float(left), x_lim_r)
             y_ls_arr = top + (ymax - ls_arr) * inv_y
             n_pts = len(px_arr)
@@ -335,13 +335,14 @@ class WaveCanvasWidget(QWidget):
                     px, y0 = px_arr[0], y_ls_arr[0]
                     p.drawLine(int(px) - 2, int(y0), int(px) + 2, int(y0))
                 else:
-                    path = QPainterPath()
                     px_l = px_arr.tolist()
                     yl_l = y_ls_arr.tolist()
-                    path.moveTo(px_l[0], yl_l[0])
-                    for px, yy in zip(px_l[1:], yl_l[1:]):
-                        path.lineTo(px, yy)
-                    p.drawPath(path)
+                    segs = [
+                        QLineF(px_l[i], yl_l[i], px_l[i + 1], yl_l[i + 1])
+                        for i in range(n_pts - 1)
+                    ]
+                    if segs:
+                        p.drawLines(segs)
             else:  # 阶跃
                 if n_pts == 1:
                     px, y0 = px_arr[0], y_ls_arr[0]
@@ -353,22 +354,23 @@ class WaveCanvasWidget(QWidget):
                     ymn_l = y_mn_arr.tolist()
                     ymx_l = y_mx_arr.tolist()
                     yl_l = y_ls_arr.tolist()
-                    path = QPainterPath()
-                    path.moveTo(px_l[0], ymn_l[0])
+                    segs = []
+                    x0 = px_l[0]
                     if abs(ymx_l[0] - ymn_l[0]) > 0.5:
-                        path.lineTo(px_l[0], ymx_l[0])
-                    path.lineTo(px_l[0], yl_l[0])
+                        segs.append(QLineF(x0, ymn_l[0], x0, ymx_l[0]))
+                    prev_x = x0
                     prev_last = yl_l[0]
                     for px, ymn, ymx, yl in zip(px_l[1:], ymn_l[1:], ymx_l[1:], yl_l[1:]):
-                        path.lineTo(px, prev_last)
-                        lo_y = min(ymn, prev_last)
-                        hi_y = max(ymx, prev_last)
-                        if abs(hi_y - lo_y) > 0.5:
-                            path.lineTo(px, lo_y)
-                            path.lineTo(px, hi_y)
-                        path.lineTo(px, yl)
+                        if px - prev_x > 0.2:
+                            segs.append(QLineF(prev_x, prev_last, px, prev_last))
+                        lo_y = min(ymn, ymx, prev_last, yl)
+                        hi_y = max(ymn, ymx, prev_last, yl)
+                        if hi_y - lo_y > 0.2:
+                            segs.append(QLineF(px, lo_y, px, hi_y))
+                        prev_x = px
                         prev_last = yl
-                    p.drawPath(path)
+                    if segs:
+                        p.drawLines(segs)
         p.restore()
 
         # Pinned middle-click time markers (vertical line + top timestamp + intersection values)
