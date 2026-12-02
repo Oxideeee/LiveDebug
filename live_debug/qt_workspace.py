@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .qt_theme import hex_to_rgba, paint_frosted_glass
+from .qt_theme import hex_to_rgba, paint_desktop_backdrop, paint_frosted_glass
 
 
 SNAP_ZONES = ("full", "left", "right", "top", "bottom", "tl", "tr", "bl", "br")
@@ -240,6 +240,7 @@ class _SubWindowTitleBar(QFrame):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
+            self._subwin.stage._stop_anim(self._subwin.win_id)
             self._subwin.request_focus()
             self._press_global = event.globalPosition().toPoint()
             self._drag_origin = self._subwin.pos()
@@ -330,9 +331,9 @@ class WorkspaceSubWindow(QFrame):
         self.setObjectName("workspaceSubWin")
         self.setMouseTracking(True)
         shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(24)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 95))
+        shadow.setBlurRadius(28)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(0, 0, 0, 130))
         self.setGraphicsEffect(shadow)
 
         outer = QVBoxLayout(self)
@@ -448,6 +449,7 @@ class WorkspaceSubWindow(QFrame):
         return Qt.ArrowCursor
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        self.stage._stop_anim(self.win_id)
         self.request_focus()
         if event.button() == Qt.LeftButton:
             edges = self._hit_edges(event.position().toPoint())
@@ -522,6 +524,73 @@ class WorkspaceStage(QWidget):
         self._snap_preview = _SnapPreviewOverlay(self, get_cfg)
         self._top_snap_bar = _TopSnapBar(self, get_cfg)
         self._active_snap_target: str | None = None
+        self._win_anims: dict[str, QPropertyAnimation] = {}
+        self._closing_ids: set[str] = set()
+        self._bar_anim: QPropertyAnimation | None = None
+        self._bar_shown = False
+
+    def _anims_enabled(self) -> bool:
+        return bool(self._get_cfg().get("animations", True))
+
+    def _stop_anim(self, win_id: str) -> None:
+        anim = self._win_anims.pop(win_id, None)
+        if anim is not None:
+            anim.stop()
+            anim.deleteLater()
+
+    def _animate_geometry(
+        self,
+        sub: WorkspaceSubWindow,
+        start_rect: QRect,
+        end_rect: QRect,
+        duration_ms: int = 180,
+        curve: QEasingCurve.Type = QEasingCurve.OutCubic,
+        on_done=None,
+    ) -> None:
+        self._stop_anim(sub.win_id)
+        if not self._anims_enabled() or start_rect == end_rect:
+            sub.setGeometry(end_rect)
+            if callable(on_done):
+                on_done()
+            return
+        sub.setGeometry(start_rect)
+        anim = QPropertyAnimation(sub, b"geometry", self)
+        anim.setDuration(duration_ms)
+        anim.setStartValue(start_rect)
+        anim.setEndValue(end_rect)
+        anim.setEasingCurve(curve)
+
+        def _finish() -> None:
+            cur = self._win_anims.get(sub.win_id)
+            if cur is anim:
+                self._win_anims.pop(sub.win_id, None)
+            anim.deleteLater()
+            if callable(on_done):
+                on_done()
+
+        anim.finished.connect(_finish)
+        self._win_anims[sub.win_id] = anim
+        anim.start()
+
+    def clear_all_windows(self) -> None:
+        """Immediately clean up and destroy all open component sub-windows."""
+        self._closing_ids.clear()
+        for wid in list(self._win_anims):
+            self._stop_anim(wid)
+        for sub in list(self.windows):
+            cleanup_fn = getattr(sub.content, "cleanup", None)
+            if callable(cleanup_fn):
+                try:
+                    cleanup_fn()
+                except Exception:  # noqa: BLE001
+                    pass
+            sub.hide()
+            sub.deleteLater()
+        self.windows.clear()
+        self._z_order.clear()
+        self._active_id = None
+        self._restack_overlays()
+        self.windows_changed.emit()
 
     def active_window(self) -> WorkspaceSubWindow | None:
         if self._active_id is None:
@@ -569,6 +638,7 @@ class WorkspaceStage(QWidget):
         snap_zone: str | None = None,
         float_rect: QRect | None = None,
         minimized: bool = False,
+        animate: bool = True,
     ) -> WorkspaceSubWindow:
         sub = WorkspaceSubWindow(self, win_id, kind, short_tag, title, content, self._get_cfg)
         rect = QRect(float_rect) if float_rect is not None else self._next_cascade_rect()
@@ -576,9 +646,9 @@ class WorkspaceStage(QWidget):
         if snap_zone in SNAP_ZONES:
             sub.snap_zone = snap_zone
             sub.title_bar.sync_maximize_icon(snap_zone == "full")
-            sub.setGeometry(snap_zone_rect(snap_zone, self.rect()))
+            target_rect = snap_zone_rect(snap_zone, self.rect())
         else:
-            sub.setGeometry(rect)
+            target_rect = rect
         sub.minimized = bool(minimized)
         sub.setVisible(not sub.minimized)
         sub.apply_theme()
@@ -587,18 +657,44 @@ class WorkspaceStage(QWidget):
         self._z_order.append(win_id)
         if not sub.minimized:
             self.focus_window(win_id)
+            if animate and snap_zone != "full" and self._anims_enabled():
+                dx = max(14, int(target_rect.width() * 0.04))
+                dy = max(12, int(target_rect.height() * 0.04))
+                start_r = QRect(
+                    target_rect.x() + dx,
+                    target_rect.y() + dy + 12,
+                    max(WorkspaceSubWindow.MIN_W, target_rect.width() - dx * 2),
+                    max(WorkspaceSubWindow.MIN_H, target_rect.height() - dy * 2),
+                )
+                self._animate_geometry(sub, start_r, target_rect, duration_ms=190)
+            else:
+                sub.setGeometry(target_rect)
         else:
+            sub.setGeometry(target_rect)
             self._restack_overlays()
             self.windows_changed.emit()
         return sub
 
     def focus_window(self, win_id: str) -> None:
         sub = self.find_window(win_id)
-        if sub is None:
+        if sub is None or win_id in self._closing_ids:
             return
-        if sub.minimized:
+        was_min = sub.minimized
+        if was_min:
             sub.minimized = False
+            end_r = (
+                snap_zone_rect(sub.snap_zone, self.rect())
+                if sub.snap_zone in SNAP_ZONES
+                else self._clamp_rect(QRect(sub._float_rect))
+            )
             sub.setVisible(True)
+            start_r = QRect(
+                end_r.x() + max(0, end_r.width() // 4),
+                max(0, end_r.y() - 18),
+                max(180, end_r.width() // 2),
+                max(80, end_r.height() // 3),
+            )
+            self._animate_geometry(sub, start_r, end_r, duration_ms=175)
         if win_id in self._z_order:
             self._z_order.remove(win_id)
         self._z_order.append(win_id)
@@ -610,10 +706,12 @@ class WorkspaceStage(QWidget):
 
     def minimize_window(self, win_id: str) -> None:
         sub = self.find_window(win_id)
-        if sub is None:
+        if sub is None or sub.minimized:
             return
+        cur_r = QRect(sub.geometry())
+        if sub.snap_zone is None:
+            sub._float_rect = cur_r
         sub.minimized = True
-        sub.setVisible(False)
         if self._active_id == win_id:
             next_id = next((wid for wid in reversed(self._z_order)
                             if wid != win_id and not self.find_window(wid).minimized), None)
@@ -622,6 +720,23 @@ class WorkspaceStage(QWidget):
                 w.set_active(w.win_id == self._active_id)
         self._restack_overlays()
         self.windows_changed.emit()
+
+        if self._anims_enabled() and sub.isVisible():
+            end_r = QRect(
+                cur_r.x() + max(0, cur_r.width() // 4),
+                0,
+                max(160, cur_r.width() // 2),
+                48,
+            )
+
+            def _hide_after() -> None:
+                if sub.minimized:
+                    sub.setVisible(False)
+                    sub.setGeometry(cur_r)
+
+            self._animate_geometry(sub, cur_r, end_r, duration_ms=150, curve=QEasingCurve.InCubic, on_done=_hide_after)
+        else:
+            sub.setVisible(False)
 
     def toggle_taskbar_window(self, win_id: str) -> None:
         sub = self.find_window(win_id)
@@ -638,18 +753,25 @@ class WorkspaceStage(QWidget):
         sub = self.find_window(win_id)
         if sub is None or zone not in SNAP_ZONES:
             return
-        if sub.snap_zone is None:
-            sub._float_rect = sub.geometry()
+        start_r = QRect(sub.geometry())
+        if sub.snap_zone is None and not sub.minimized:
+            sub._float_rect = start_r
         sub.snap_zone = zone
         sub.title_bar.sync_maximize_icon(zone == "full")
-        sub.setGeometry(snap_zone_rect(zone, self.rect()))
-        sub.apply_theme()
+        end_r = snap_zone_rect(zone, self.rect())
+        if sub.minimized:
+            sub.minimized = False
+            sub.setVisible(True)
+            start_r = QRect(end_r.x(), max(0, end_r.y() - 16), end_r.width(), max(120, end_r.height() // 2))
         self.focus_window(win_id)
+        sub.apply_theme()
+        self._animate_geometry(sub, start_r, end_r, duration_ms=175)
 
     def restore_window(self, win_id: str, float_rect: QRect | None = None) -> None:
         sub = self.find_window(win_id)
         if sub is None:
             return
+        start_r = QRect(sub.geometry())
         if float_rect is not None:
             sub._float_rect = QRect(float_rect)
         sub.snap_zone = None
@@ -657,29 +779,55 @@ class WorkspaceStage(QWidget):
         r = QRect(sub._float_rect)
         if r.width() < sub.MIN_W or r.height() < sub.MIN_H:
             r = self._next_cascade_rect()
-        sub.setGeometry(self._clamp_rect(r))
-        sub.apply_theme()
+        end_r = self._clamp_rect(r)
+        if sub.minimized:
+            sub.minimized = False
+            sub.setVisible(True)
         self.focus_window(win_id)
+        sub.apply_theme()
+        self._animate_geometry(sub, start_r, end_r, duration_ms=175)
 
     def close_window(self, win_id: str) -> None:
         sub = self.find_window(win_id)
-        if sub is None:
+        if sub is None or win_id in self._closing_ids:
             return
-        cleanup_fn = getattr(sub.content, "cleanup", None)
-        if callable(cleanup_fn):
-            cleanup_fn()
-        self.windows.remove(sub)
-        if win_id in self._z_order:
-            self._z_order.remove(win_id)
-        sub.deleteLater()
-        if self._active_id == win_id:
-            next_id = next((wid for wid in reversed(self._z_order)
-                            if (w := self.find_window(wid)) is not None and not w.minimized), None)
-            self._active_id = next_id
-            for w in self.windows:
-                w.set_active(w.win_id == self._active_id)
-        self._restack_overlays()
-        self.windows_changed.emit()
+        self._closing_ids.add(win_id)
+        self._stop_anim(win_id)
+
+        def _finalize_close() -> None:
+            self._closing_ids.discard(win_id)
+            if sub not in self.windows:
+                return
+            cleanup_fn = getattr(sub.content, "cleanup", None)
+            if callable(cleanup_fn):
+                cleanup_fn()
+            self.windows.remove(sub)
+            if win_id in self._z_order:
+                self._z_order.remove(win_id)
+            sub.hide()
+            sub.deleteLater()
+            if self._active_id == win_id:
+                next_id = next((wid for wid in reversed(self._z_order)
+                                if (w := self.find_window(wid)) is not None and not w.minimized), None)
+                self._active_id = next_id
+                for w in self.windows:
+                    w.set_active(w.win_id == self._active_id)
+            self._restack_overlays()
+            self.windows_changed.emit()
+
+        if self._anims_enabled() and sub.isVisible() and not sub.minimized:
+            cur_r = QRect(sub.geometry())
+            dx = max(12, int(cur_r.width() * 0.05))
+            dy = max(10, int(cur_r.height() * 0.05))
+            end_r = QRect(
+                cur_r.x() + dx,
+                cur_r.y() + dy + 10,
+                max(120, cur_r.width() - dx * 2),
+                max(80, cur_r.height() - dy * 2),
+            )
+            self._animate_geometry(sub, cur_r, end_r, duration_ms=125, curve=QEasingCurve.InCubic, on_done=_finalize_close)
+        else:
+            _finalize_close()
 
     def _detect_edge_zone(self, pt: QPoint) -> str | None:
         w, h = self.width(), self.height()
@@ -703,20 +851,64 @@ class WorkspaceStage(QWidget):
             return "full"
         return None
 
-    def _on_window_drag_move(self, _sub: WorkspaceSubWindow, stage_pt: QPoint) -> None:
+    def _set_top_snap_bar_visible(self, visible: bool) -> None:
         bar_w = self._top_snap_bar.BAR_W
-        self._top_snap_bar.move(max(8, (self.width() - bar_w) // 2), 6)
-        show_bar = stage_pt.y() <= 84 and (
-            self._top_snap_bar.isVisible() or stage_pt.y() <= 24
-        )
-        if show_bar:
+        bar_h = self._top_snap_bar.BAR_H
+        bx = max(8, (self.width() - bar_w) // 2)
+        if visible == self._bar_shown:
+            if visible and (self._bar_anim is None or self._bar_anim.state() != QPropertyAnimation.Running):
+                self._top_snap_bar.move(bx, 8)
+            return
+        self._bar_shown = visible
+        if self._bar_anim is not None:
+            self._bar_anim.stop()
+            self._bar_anim.deleteLater()
+            self._bar_anim = None
+        if visible:
             self._top_snap_bar.setVisible(True)
+            self._top_snap_bar.raise_()
+            if self._anims_enabled():
+                anim = QPropertyAnimation(self._top_snap_bar, b"pos", self)
+                anim.setDuration(130)
+                anim.setStartValue(QPoint(bx, -bar_h))
+                anim.setEndValue(QPoint(bx, 8))
+                anim.setEasingCurve(QEasingCurve.OutCubic)
+                anim.finished.connect(lambda a=anim: self._cleanup_bar_anim(a, False))
+                self._bar_anim = anim
+                anim.start()
+            else:
+                self._top_snap_bar.move(bx, 8)
+        else:
+            if self._anims_enabled() and self._top_snap_bar.isVisible():
+                anim = QPropertyAnimation(self._top_snap_bar, b"pos", self)
+                anim.setDuration(110)
+                anim.setStartValue(self._top_snap_bar.pos())
+                anim.setEndValue(QPoint(bx, -bar_h))
+                anim.setEasingCurve(QEasingCurve.InCubic)
+                anim.finished.connect(lambda a=anim: self._cleanup_bar_anim(a, True))
+                self._bar_anim = anim
+                anim.start()
+            else:
+                self._top_snap_bar.setVisible(False)
+
+    def _cleanup_bar_anim(self, anim: QPropertyAnimation, hide_bar: bool) -> None:
+        if self._bar_anim is anim:
+            self._bar_anim = None
+        anim.deleteLater()
+        if hide_bar and not self._bar_shown:
+            self._top_snap_bar.setVisible(False)
+
+    def _on_window_drag_move(self, _sub: WorkspaceSubWindow, stage_pt: QPoint) -> None:
+        show_bar = stage_pt.y() <= 84 and (
+            self._bar_shown or stage_pt.y() <= 24
+        )
+        self._set_top_snap_bar_visible(show_bar)
+        if show_bar:
             self._top_snap_bar.raise_()
             bar_zone = self._top_snap_bar.zone_at(stage_pt)
             self._top_snap_bar.set_hover_zone(bar_zone)
             zone = bar_zone or self._detect_edge_zone(stage_pt)
         else:
-            self._top_snap_bar.setVisible(False)
             self._top_snap_bar.set_hover_zone(None)
             zone = self._detect_edge_zone(stage_pt)
 
@@ -733,11 +925,11 @@ class WorkspaceStage(QWidget):
 
     def _on_window_drag_end(self, sub: WorkspaceSubWindow, stage_pt: QPoint) -> None:
         zone = self._active_snap_target
-        if self._top_snap_bar.isVisible():
+        if self._bar_shown:
             bar_zone = self._top_snap_bar.zone_at(stage_pt)
             if bar_zone is not None:
                 zone = bar_zone
-        self._top_snap_bar.setVisible(False)
+        self._set_top_snap_bar_visible(False)
         self._top_snap_bar.set_hover_zone(None)
         self._snap_preview.set_preview(None)
         self._active_snap_target = None
@@ -789,12 +981,5 @@ class WorkspaceStage(QWidget):
         self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802
-        cfg = self._get_cfg()
-        is_dark = cfg.get("theme", "dark") == "dark"
-        c0 = QColor(cfg.get("win_bg", "#10131A" if is_dark else "#DDE2EE"))
-        c1 = QColor(cfg.get("plot_bg", "#131722" if is_dark else "#E4E8F1"))
         p = QPainter(self)
-        grad = QLinearGradient(0.0, 0.0, 0.0, float(self.height()))
-        grad.setColorAt(0.0, c0)
-        grad.setColorAt(1.0, c1)
-        p.fillRect(self.rect(), grad)
+        paint_desktop_backdrop(p, QRectF(self.rect()), self._get_cfg())

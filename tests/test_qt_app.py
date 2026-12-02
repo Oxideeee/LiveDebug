@@ -19,7 +19,14 @@ from live_debug.core import DARK_THEME, LIGHT_THEME, MODE_Q1, THEME_PRESETS, res
 from live_debug.elfsyms import TypeNode
 from live_debug.qt_app import LiveDebugMainWindow
 from live_debug.qt_dialogs import SettingsDialog, TargetPopover
-from live_debug.qt_plots import FFTView, XYPlotView, align_xy_series, compute_fft_spectrum
+from live_debug.qt_plots import (
+    FFTView,
+    XYPlotView,
+    align_xy_series,
+    compute_fft_auto_range,
+    compute_fft_spectrum,
+    extract_significant_peaks,
+)
 from live_debug.qt_theme import FrostedMenu, frosted_gradient_css, make_themed_menu
 from live_debug.qt_wave import WaveView
 from live_debug.qt_workspace import snap_zone_rect
@@ -184,11 +191,15 @@ class TestQtAppIntegration(unittest.TestCase):
             win.wave_view.style_combo.setCurrentText(style)
             win.wave_view.canvas.repaint()
 
-        # Bind 3D pose variable and focus Pose window via top taskbar chip
+        # Bind 3D pose variable (auto-spawns 3D window) & test top taskbar switching
         self.assertIsNone(win.stage.graphicsEffect())
         quat_var = resolve_var("imu_quat", win.symbols)
         win._bind_pose_var("q_single", quat_var)
         self.assertEqual(win.pose_view.mode_cb.currentText(), MODE_Q1)
+        wave_chip = win._taskbar_btns["wave-1"]
+        QTest.mouseClick(wave_chip, Qt.LeftButton)
+        self.qapp.processEvents()
+        self.assertEqual(win.stage.active_window().win_id, "wave-1")
         pose_sw = next(sw for sw in win.stage.windows if sw.kind == "pose")
         pose_chip = win._taskbar_btns[pose_sw.win_id]
         QTest.mouseClick(pose_chip, Qt.LeftButton)
@@ -633,10 +644,10 @@ class TestQtAppIntegration(unittest.TestCase):
                 win.show()
                 self.qapp.processEvents()
 
-                # Top taskbar starts with 波1, 3D1, and '+' spawner button
-                self.assertGreaterEqual(len(win.stage.windows), 2)
+                # Non-preset default startup places only 波1 full-screen and '+' spawner button
+                self.assertEqual([sw.win_id for sw in win.stage.windows], ["wave-1"])
                 self.assertIn("wave-1", win._taskbar_btns)
-                self.assertIn("pose-1", win._taskbar_btns)
+                self.assertNotIn("pose-1", win._taskbar_btns)
                 self.assertTrue(win.add_win_btn.isVisible())
 
                 # Connect Mock backend & populate symbols
@@ -806,6 +817,204 @@ class TestQtAppIntegration(unittest.TestCase):
                     win.close()
                 if win2 is not None:
                     win2.close()
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+    def test_fft_multi_peak_auto_center_and_mock_waves(self) -> None:
+        import math
+        import numpy as np
+        from live_debug.backend import MockBackend
+
+        mb = MockBackend()
+        mb.connect()
+        expected = (
+            "sin_5hz", "sin_15hz", "cos_15hz", "sin_40hz",
+            "mix_dual", "mix_triple", "am_mod",
+            "square_wave", "triangle_wave", "sawtooth_wave",
+            "pwm_pulse", "step_damped", "white_noise",
+        )
+        for nm in expected:
+            self.assertIn(nm, mb.symbols)
+        mb.tick()
+        for nm in expected:
+            v = mb.symbols[nm]
+            raw = mb.read(v.addr, v.total_bytes)
+            val = struct.unpack("<f", raw)[0]
+            self.assertTrue(math.isfinite(val))
+
+        # Single peak at 25 Hz on 125 Hz Nyquist -> auto-center keeps 25 Hz at the center
+        ts = np.linspace(0.0, 2.0, 500, endpoint=False)  # fs=250 -> Nyq=125 Hz
+        ys_single = np.sin(2.0 * math.pi * 25.0 * ts)
+        freqs1, mags1, _, _ = compute_fft_spectrum(ts, ys_single, "Hann", True, False)
+        pks1 = extract_significant_peaks(freqs1, mags1, db_scale=False, remove_dc=True)
+        lo1, hi1 = compute_fft_auto_range([pks1], float(freqs1[-1]), db_scale=False)
+        self.assertAlmostEqual(0.5 * (lo1 + hi1), 25.0, delta=1.5)
+        self.assertLess(hi1, 60.0)
+
+        # Dual-frequency mix (8 Hz + 32 Hz) -> detects BOTH peaks and centers both inside zoomed span
+        ys_dual = np.sin(2.0 * math.pi * 8.0 * ts) + 0.65 * np.sin(2.0 * math.pi * 32.0 * ts)
+        freqs2, mags2, _, _ = compute_fft_spectrum(ts, ys_dual, "Hann", True, False)
+        pks2 = extract_significant_peaks(freqs2, mags2, db_scale=False, remove_dc=True)
+        pk_fs = [round(f, 1) for f, _ in pks2]
+        self.assertTrue(any(abs(f - 8.0) < 1.2 for f in pk_fs))
+        self.assertTrue(any(abs(f - 32.0) < 1.2 for f in pk_fs))
+        lo2, hi2 = compute_fft_auto_range([pks2], float(freqs2[-1]), db_scale=False)
+        self.assertLessEqual(lo2, 8.0)
+        self.assertGreaterEqual(hi2, 32.0)
+        self.assertLess(hi2, 70.0)
+
+        # FFTView manual frequency range + reset + dump/load persistence
+        fv = FFTView(get_watch=lambda: [], get_cfg=lambda: dict(DARK_THEME))
+        fv.load_state({"freq_mode": "手动范围", "fmin": 6.0, "fmax": 42.0})
+        self.assertEqual(fv.canvas.freq_mode, "手动范围")
+        self.assertAlmostEqual(fv.canvas.fmin_custom, 6.0)
+        self.assertAlmostEqual(fv.canvas.fmax_custom, 42.0)
+        fv.canvas.reset_freq_range()
+        self.assertEqual(fv.canvas.freq_mode, "全频段")
+        st = fv.dump_state()
+        self.assertEqual(st["freq_mode"], "全频段")
+        fv.close()
+
+    def test_target_presets_empty_3d_gemini_backdrop_and_animations(self) -> None:
+        with tempfile.TemporaryDirectory() as isolated_xdg:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = isolated_xdg
+            win = None
+            try:
+                win = LiveDebugMainWindow(theme_override="dark")
+                win.resize(1280, 800)
+                win.show()
+                self.qapp.processEvents()
+
+                # Verify desktop backdrop edges are darker than component plot background
+                bg_pix = win.stage.grab().toImage()
+                edge_rgb = bg_pix.pixelColor(8, 8)
+                edge_luma = 0.299 * edge_rgb.red() + 0.587 * edge_rgb.green() + 0.114 * edge_rgb.blue()
+                plot_rgb = QColor(DARK_THEME["plot_bg"])
+                plot_luma = 0.299 * plot_rgb.red() + 0.587 * plot_rgb.green() + 0.114 * plot_rgb.blue()
+                self.assertLess(edge_luma, plot_luma + 14.0)
+
+                # Spawn first 3D Pose window -> starts completely BLANK (0 objects, pure coord grid)
+                win.cfg["animations"] = True
+                sw_p1 = win._spawn_component("pose")
+                for _ in range(12):
+                    self.qapp.processEvents()
+                    time.sleep(0.02)
+                pv1 = sw_p1.content
+                self.assertEqual(pv1.pose_objs, [])
+                self.assertIsNone(pv1.pose_R)
+                pv1.canvas.repaint()
+
+                # Add 1 object with STL path and imu_quat binding in 3D1
+                win.mock_mode = True
+                win._toggle_connect("attach")
+                pv1._obj_add()
+                pv1.file_path = "/tmp/demo_drone.stl"
+                pv1.model_cb.setCurrentText("文件")
+                pv1.bind_variable("q_single", "imu_quat")
+                self.assertEqual(len(pv1.pose_objs), 1)
+
+                # Spawn second 3D Pose window -> MUST still start blank (never inherits 3D1's STL/object)
+                sw_p2 = win._spawn_component("pose")
+                self.qapp.processEvents()
+                pv2 = sw_p2.content
+                self.assertEqual(pv2.pose_objs, [])
+                self.assertEqual(pv2.file_path, "")
+
+                # Test close animation removes 3D2 cleanly
+                win.stage.close_window(sw_p2.win_id)
+                for _ in range(12):
+                    self.qapp.processEvents()
+                    time.sleep(0.02)
+                self.assertIsNone(win.stage.find_window(sw_p2.win_id))
+
+                # Configure Wave1, FFT1, XY1 and save complete workspace preset inside TargetPopover
+                wv1 = win.stage.find_window("wave-1").content
+                wv1.add_var("mix_dual")
+                sw_fft = win._spawn_component("fft")
+                fv = sw_fft.content
+                fv.add_var("mix_dual")
+                fv.freq_mode_cb.setCurrentText("自动居中")
+                win._tile_windows("h")
+                for _ in range(12):
+                    self.qapp.processEvents()
+                    time.sleep(0.02)
+
+                pop = TargetPopover(
+                    win,
+                    get_state=lambda: {
+                        "elf": "/tmp/drone_fc.elf",
+                        "device": "STM32H743VIT6",
+                        "speed": 12000,
+                        "poll_ms": 2.0,
+                        "mock": True,
+                    },
+                    on_apply=win._apply_target_state,
+                    last_dir=win._last_dir,
+                    remember_dir=win._remember_dir,
+                    get_presets=lambda: dict(win.cfg.get("presets") or {}),
+                    active_preset=str(win.cfg.get("active_preset", "") or ""),
+                    on_save_preset=win._save_workspace_preset,
+                    on_apply_preset=win._apply_workspace_preset,
+                    on_delete_preset=win._delete_workspace_preset,
+                )
+                self.assertTrue(hasattr(pop, "save_preset_btn"))
+                self.assertTrue(hasattr(pop, "apply_preset_btn"))
+                pop.elf_edit.setText("/tmp/drone_fc.elf")
+                pop.dev_cb.setCurrentText("STM32H743VIT6")
+                pop.speed_spin.setValue(12000)
+                pop.poll_spin.setValue(2.0)
+                pop.mock_chk.setChecked(True)
+                win._save_workspace_preset("飞控联调", pop._current_target_dict())
+                pop.close()
+
+                # Clear workspace & mutate target away from preset
+                win._stop_session()
+                win.stage.clear_all_windows()
+                with win._state_lock:
+                    win.watch = []
+                win._apply_target_state({"elf": "", "device": "Cortex-M4", "speed": 1000, "poll_ms": 10.0, "mock": False})
+                self.assertEqual(len(win.stage.windows), 0)
+
+                # Apply preset via TargetPopover -> restores target + 3D STL + waves + FFT settings
+                pop2 = TargetPopover(
+                    win,
+                    get_state=lambda: {
+                        "elf": win.elf_path, "device": win.device_name,
+                        "speed": win.speed_khz, "poll_ms": win.poll_ms, "mock": win.mock_mode,
+                    },
+                    on_apply=win._apply_target_state,
+                    last_dir=win._last_dir,
+                    remember_dir=win._remember_dir,
+                    get_presets=lambda: dict(win.cfg.get("presets") or {}),
+                    active_preset="",
+                    on_save_preset=win._save_workspace_preset,
+                    on_apply_preset=win._apply_workspace_preset,
+                    on_delete_preset=win._delete_workspace_preset,
+                )
+                idx = pop2.preset_cb.findData("飞控联调")
+                self.assertGreater(idx, 0)
+                pop2.preset_cb.setCurrentIndex(idx)
+                pop2._apply_selected_preset()
+                self.qapp.processEvents()
+
+                self.assertEqual(win.elf_path, "/tmp/drone_fc.elf")
+                self.assertEqual(win.device_name, "STM32H743VIT6")
+                self.assertEqual(win.speed_khz, 12000)
+                self.assertAlmostEqual(win.poll_ms, 2.0, places=2)
+                self.assertTrue(win.mock_mode)
+                self.assertEqual({sw.kind for sw in win.stage.windows}, {"wave", "pose", "fft"})
+                restored_p = next(sw.content for sw in win.stage.windows if sw.kind == "pose")
+                self.assertEqual(len(restored_p.pose_objs), 1)
+                self.assertEqual(restored_p.pose_objs[0]["file"], "/tmp/demo_drone.stl")
+                self.assertEqual(restored_p.pose_objs[0]["q"], "imu_quat")
+                self.assertIn("mix_dual", {w.var.name for w in win.watch})
+                self.assertIn("imu_quat", {w.var.name for w in win.watch})
+            finally:
+                if win is not None:
+                    win.close()
                 if old_xdg is None:
                     os.environ.pop("XDG_CONFIG_HOME", None)
                 else:

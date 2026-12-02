@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import random
 import struct
 import threading
 import time
@@ -226,6 +227,23 @@ class MockBackend:
         ]
         for i, (name, dtype, count) in enumerate(specs):
             self.add_symbol(name, 0x2000_0000 + i * 64, dtype, count)
+        extra_wave_specs = [
+            "sin_5hz",
+            "sin_15hz",
+            "cos_15hz",
+            "sin_40hz",
+            "mix_dual",
+            "mix_triple",
+            "am_mod",
+            "square_wave",
+            "triangle_wave",
+            "sawtooth_wave",
+            "pwm_pulse",
+            "step_damped",
+            "white_noise",
+        ]
+        for k, nm in enumerate(extra_wave_specs):
+            self.add_symbol(nm, 0x2000_0440 + k * 64, "f32", 1)
         # a mock struct + nested array so tree expansion can be demoed offline
         self._seed_demo_struct()
 
@@ -312,6 +330,37 @@ class MockBackend:
         counter = self._vars.get("counter")
         if counter is not None:
             struct.pack_into("<I", self._mem[counter.addr], 0, int(t * 100) % (2**32 - 1))
+
+        # Multi-frequency sines, multi-tone superpositions & classic test waveforms
+        tau = 2.0 * math.pi
+        ph10 = (t * 10.0) % 1.0
+        ph12 = (t * 12.0) % 1.0
+        duty = 0.5 + 0.30 * math.sin(tau * 0.4 * t)
+        t_step = t % 2.0
+        step_resp = 1.0 - math.exp(-3.2 * t_step) * math.cos(tau * 6.0 * t_step)
+        wave_vals = {
+            "sin_5hz": math.sin(tau * 5.0 * t),
+            "sin_15hz": math.sin(tau * 15.0 * t),
+            "cos_15hz": math.cos(tau * 15.0 * t),
+            "sin_40hz": math.sin(tau * 40.0 * t),
+            "mix_dual": math.sin(tau * 8.0 * t) + 0.65 * math.sin(tau * 32.0 * t),
+            "mix_triple": (
+                math.sin(tau * 5.0 * t)
+                + 0.72 * math.sin(tau * 20.0 * t)
+                + 0.48 * math.sin(tau * 55.0 * t)
+            ),
+            "am_mod": 0.5 * (1.0 + 0.7 * math.cos(tau * 3.0 * t)) * math.sin(tau * 30.0 * t),
+            "square_wave": 1.0 if ph10 < 0.5 else -1.0,
+            "triangle_wave": (4.0 * ph10 - 1.0) if ph10 < 0.5 else (3.0 - 4.0 * ph10),
+            "sawtooth_wave": 2.0 * ph10 - 1.0,
+            "pwm_pulse": 1.0 if ph12 < duty else 0.0,
+            "step_damped": step_resp,
+            "white_noise": random.gauss(0.0, 0.35),
+        }
+        for nm, val in wave_vals.items():
+            rv = self._vars.get(nm)
+            if rv is not None:
+                struct.pack_into("<f", self._mem[rv.addr], 0, val)
 
     def read(self, addr: int, size: int) -> bytes:
         buf = self._mem.get(addr)

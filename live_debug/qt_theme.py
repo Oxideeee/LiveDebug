@@ -50,6 +50,7 @@ PRESET_COLORS = [
 _ASSETS = Path(__file__).resolve().parent.parent / "assets"
 _FROSTED_GRAB_DEPTH = 0
 _BACKDROP_PIX_CACHE: dict[tuple, QPixmap] = {}
+_DESKTOP_PIX_CACHE: dict[tuple, QPixmap] = {}
 
 
 def is_frosted_grab() -> bool:
@@ -386,9 +387,9 @@ def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
     gp.setRenderHint(QPainter.Antialiasing, False)
 
     w, h = float(w_i), float(h_i)
-    c_tl = _blend_hex(plot_bg, win_bg, 0.35)
+    c_tl = _blend_hex(plot_bg, win_bg, 0.22)
     c_mid = QColor(plot_bg)
-    c_br = _blend_hex(plot_bg, tint, 0.08 if is_dark else 0.10)
+    c_br = _blend_hex(plot_bg, tint, 0.045 if is_dark else 0.055)
 
     base_grad = QLinearGradient(0.0, 0.0, w, h)
     base_grad.setColorAt(0.0, c_tl)
@@ -396,18 +397,18 @@ def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
     base_grad.setColorAt(1.0, c_br)
     gp.fillRect(QRectF(0.0, 0.0, w, h), base_grad)
 
-    # Wide diffuse radial blooms (gentle ~8% veil so grid lines & curves remain crisp)
+    # Wide diffuse radial blooms (ultra-subtle ~4% veil so component curves stay high contrast)
     span = max(w, h, 100.0)
     b1 = _blend_hex(tint, accent, 0.30)
-    b1.setAlpha(24 if is_dark else 20)
-    g1 = QRadialGradient(w * 0.16, h * 0.18, span * 0.68)
+    b1.setAlpha(12 if is_dark else 11)
+    g1 = QRadialGradient(w * 0.18, h * 0.20, span * 0.72)
     g1.setColorAt(0.0, b1)
     g1.setColorAt(1.0, QColor(b1.red(), b1.green(), b1.blue(), 0))
     gp.fillRect(QRectF(0.0, 0.0, w, h), g1)
 
     b2 = _blend_hex(accent, tint, 0.45)
-    b2.setAlpha(16 if is_dark else 15)
-    g2 = QRadialGradient(w * 0.84, h * 0.82, span * 0.62)
+    b2.setAlpha(8 if is_dark else 8)
+    g2 = QRadialGradient(w * 0.82, h * 0.80, span * 0.66)
     g2.setColorAt(0.0, b2)
     g2.setColorAt(1.0, QColor(b2.red(), b2.green(), b2.blue(), 0))
     gp.fillRect(QRectF(0.0, 0.0, w, h), g2)
@@ -417,6 +418,94 @@ def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
         _BACKDROP_PIX_CACHE.clear()
     _BACKDROP_PIX_CACHE[key] = pix
     painter.drawPixmap(QRectF(rect.x(), rect.y(), float(w_i), float(h_i)), pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+
+
+def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
+    """Paint Gemini-style deep dark desktop backdrop with soft central atmospheric glow."""
+    w_i, h_i = int(round(rect.width())), int(round(rect.height()))
+    if w_i <= 0 or h_i <= 0:
+        return
+    is_dark = cfg.get("theme", "dark") == "dark"
+    win_bg = cfg.get("win_bg", "#10131A" if is_dark else "#DDE2EE")
+    tint = cfg.get("primary_container") or ("#264170" if is_dark else "#BACDF7")
+    accent = cfg.get("accent") or ("#8AB4F8" if is_dark else "#2B5BB5")
+    dev = painter.device()
+    dpr = float(dev.devicePixelRatioF()) if dev is not None and hasattr(dev, "devicePixelRatioF") else 1.0
+    key = (w_i, h_i, round(dpr, 2), is_dark, win_bg, tint, accent)
+    cached = _DESKTOP_PIX_CACHE.get(key)
+    if cached is not None:
+        painter.drawPixmap(
+            QRectF(rect.x(), rect.y(), float(w_i), float(h_i)),
+            cached,
+            QRectF(0.0, 0.0, float(cached.width()), float(cached.height())),
+        )
+        return
+
+    pw, ph = max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr)))
+    pix = QPixmap(pw, ph)
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.transparent)
+    gp = QPainter(pix)
+    gp.setRenderHint(QPainter.Antialiasing, False)
+
+    w, h = float(w_i), float(h_i)
+    if is_dark:
+        edge_col = _blend_hex("#06080C", win_bg, 0.22)
+        gp.fillRect(QRectF(0.0, 0.0, w, h), edge_col)
+
+        # Wide centered atmospheric glow (Gemini cobalt-indigo aura fading softly into deep dark edges)
+        glow_col = _blend_hex("#142D6E", _blend_hex(tint, accent, 0.35), 0.45)
+        gp.save()
+        gp.translate(w * 0.50, h * 0.47)
+        gp.scale(1.22, 0.88)
+        r_outer = max(w, h) * 0.46
+        g_main = QRadialGradient(0.0, 0.0, r_outer)
+        c0 = QColor(glow_col); c0.setAlpha(74)
+        c1 = QColor(glow_col); c1.setAlpha(38)
+        c2 = QColor(glow_col); c2.setAlpha(12)
+        c3 = QColor(glow_col); c3.setAlpha(0)
+        g_main.setColorAt(0.0, c0)
+        g_main.setColorAt(0.38, c1)
+        g_main.setColorAt(0.72, c2)
+        g_main.setColorAt(1.0, c3)
+        gp.fillRect(QRectF(-w, -h, w * 2.0, h * 2.0), g_main)
+
+        # Soft inner core bloom
+        core_col = _blend_hex(glow_col, accent, 0.30)
+        g_core = QRadialGradient(0.0, -h * 0.03, r_outer * 0.56)
+        k0 = QColor(core_col); k0.setAlpha(34)
+        k1 = QColor(core_col); k1.setAlpha(0)
+        g_core.setColorAt(0.0, k0)
+        g_core.setColorAt(1.0, k1)
+        gp.fillRect(QRectF(-w, -h, w * 2.0, h * 2.0), g_core)
+        gp.restore()
+    else:
+        edge_col = _blend_hex(win_bg, "#B4BED2", 0.34)
+        gp.fillRect(QRectF(0.0, 0.0, w, h), edge_col)
+        glow_col = _blend_hex("#DCE6FA", accent, 0.18)
+        gp.save()
+        gp.translate(w * 0.50, h * 0.46)
+        gp.scale(1.20, 0.88)
+        r_outer = max(w, h) * 0.48
+        g_main = QRadialGradient(0.0, 0.0, r_outer)
+        c0 = QColor(glow_col); c0.setAlpha(135)
+        c1 = QColor(glow_col); c1.setAlpha(55)
+        c2 = QColor(glow_col); c2.setAlpha(0)
+        g_main.setColorAt(0.0, c0)
+        g_main.setColorAt(0.50, c1)
+        g_main.setColorAt(1.0, c2)
+        gp.fillRect(QRectF(-w, -h, w * 2.0, h * 2.0), g_main)
+        gp.restore()
+
+    gp.end()
+    if len(_DESKTOP_PIX_CACHE) >= 6:
+        _DESKTOP_PIX_CACHE.clear()
+    _DESKTOP_PIX_CACHE[key] = pix
+    painter.drawPixmap(
+        QRectF(rect.x(), rect.y(), float(w_i), float(h_i)),
+        pix,
+        QRectF(0.0, 0.0, float(pix.width()), float(pix.height())),
+    )
 
 
 def make_pause_icon(color_hex: str) -> QIcon:

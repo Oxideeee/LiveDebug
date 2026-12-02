@@ -372,39 +372,44 @@ class LiveDebugMainWindow(QWidget):
                 by_name[w.var.name] = w.var
         return list(by_name.values())
 
+    def _restore_window_list(self, records: list[dict], animate: bool = False) -> None:
+        active_id = None
+        for rec in records[:16]:
+            if not isinstance(rec, dict):
+                continue
+            kind = str(rec.get("kind", ""))
+            if kind not in ("wave", "pose", "xy", "fft"):
+                continue
+            fr = rec.get("float_rect")
+            rect = QRectF(*fr).toRect() if isinstance(fr, list) and len(fr) == 4 else None
+            sw = self._spawn_component(
+                kind,
+                snap_zone=rec.get("snap_zone"),
+                float_rect=rect,
+                minimized=bool(rec.get("minimized", False)),
+                win_id=rec.get("win_id"),
+                short_tag=rec.get("short_tag"),
+                title=rec.get("title"),
+                state=rec.get("state") if isinstance(rec.get("state"), dict) else {},
+                focus=False,
+                animate=animate,
+            )
+            if rec.get("active"):
+                active_id = sw.win_id
+        if active_id:
+            self.stage.focus_window(active_id)
+        elif self.stage.windows:
+            self.stage.focus_window(self.stage.windows[-1].win_id)
+        else:
+            self._spawn_component("wave", snap_zone="full", focus=True, animate=False)
+
     def _init_workspace_windows(self) -> None:
         saved = self.cfg.get("workspace_windows")
         if isinstance(saved, list) and saved:
-            active_id = None
-            for rec in saved[:16]:
-                if not isinstance(rec, dict):
-                    continue
-                kind = str(rec.get("kind", ""))
-                if kind not in ("wave", "pose", "xy", "fft"):
-                    continue
-                fr = rec.get("float_rect")
-                rect = QRectF(*fr).toRect() if isinstance(fr, list) and len(fr) == 4 else None
-                sw = self._spawn_component(
-                    kind,
-                    snap_zone=rec.get("snap_zone"),
-                    float_rect=rect,
-                    minimized=bool(rec.get("minimized", False)),
-                    win_id=rec.get("win_id"),
-                    short_tag=rec.get("short_tag"),
-                    title=rec.get("title"),
-                    state=rec.get("state") if isinstance(rec.get("state"), dict) else None,
-                    focus=False,
-                )
-                if rec.get("active"):
-                    active_id = sw.win_id
-            if active_id:
-                self.stage.focus_window(active_id)
-            elif self.stage.windows:
-                self.stage.focus_window(self.stage.windows[-1].win_id)
+            self._restore_window_list(saved, animate=False)
         else:
-            w1 = self._spawn_component("wave", snap_zone="full", focus=False)
-            self._spawn_component("pose", snap_zone="full", focus=False)
-            self.stage.focus_window(w1.win_id)
+            # Non-preset startup places only the primary full-stage waveform window
+            self._spawn_component("wave", snap_zone="full", focus=True, animate=False)
         self._rebuild_taskbar()
         self._sync_hud_and_views()
 
@@ -446,6 +451,7 @@ class LiveDebugMainWindow(QWidget):
         title: str | None = None,
         state: dict | None = None,
         focus: bool = True,
+        animate: bool = True,
     ) -> WorkspaceSubWindow:
         auto_id, auto_tag, auto_title = self._next_win_tag_title(kind)
         wid = str(win_id) if win_id and self.stage.find_window(str(win_id)) is None else auto_id
@@ -464,10 +470,11 @@ class LiveDebugMainWindow(QWidget):
                 on_pick_add=lambda cb, t=f"添加变量到 {stag}": self._open_picker_for(cb, t),
                 on_ensure_watch=self._ensure_watch_name,
                 on_set_color=self._set_watch_color,
-                state=state,
+                state=state if isinstance(state, dict) else {"vars": []},
                 per_window_vars=True,
             )
         elif kind == "pose":
+            pose_state = state if isinstance(state, dict) else {"pose_objects": []}
             widget = PoseView(
                 get_cfg=lambda: self.cfg,
                 get_latest_var=self._latest_var,
@@ -478,7 +485,7 @@ class LiveDebugMainWindow(QWidget):
                 on_fps=self._on_pose_fps,
                 on_ensure_watch=self._ensure_watch_name,
                 on_watch_meta=self._sync_hud_and_views,
-                state=state,
+                state=pose_state,
             )
             widget.set_paused(self._paused)
         elif kind == "xy":
@@ -488,7 +495,7 @@ class LiveDebugMainWindow(QWidget):
                 get_symbol_names=self._all_symbol_names,
                 on_ensure_watch=self._ensure_watch_name,
                 on_watch_meta=self._sync_hud_and_views,
-                state=state,
+                state=state if isinstance(state, dict) else {},
             )
         elif kind == "fft":
             widget = FFTView(
@@ -497,14 +504,14 @@ class LiveDebugMainWindow(QWidget):
                 on_pick_add=lambda cb, t=f"添加变量到 {stag}": self._open_picker_for(cb, t),
                 on_watch_meta=self._sync_hud_and_views,
                 on_ensure_watch=self._ensure_watch_name,
-                state=state,
+                state=state if isinstance(state, dict) else {"vars": []},
             )
         else:
             raise ValueError(f"Unknown component kind: {kind}")
 
         sw = self.stage.add_subwindow(
             wid, kind, stag, wtitle, widget,
-            snap_zone=snap_zone, float_rect=float_rect, minimized=minimized,
+            snap_zone=snap_zone, float_rect=float_rect, minimized=minimized, animate=animate,
         )
         if focus:
             self.stage.focus_window(wid)
@@ -699,6 +706,11 @@ class LiveDebugMainWindow(QWidget):
             on_apply=self._apply_target_state,
             last_dir=self._last_dir,
             remember_dir=self._remember_dir,
+            get_presets=lambda: dict(self.cfg.get("presets") or {}),
+            active_preset=str(self.cfg.get("active_preset", "") or ""),
+            on_save_preset=self._save_workspace_preset,
+            on_apply_preset=self._apply_workspace_preset,
+            on_delete_preset=self._delete_workspace_preset,
         )
         self._target_dlg = pop
         pos = self.target_btn.mapToGlobal(self.target_btn.rect().bottomLeft())
@@ -713,6 +725,176 @@ class LiveDebugMainWindow(QWidget):
         self.mock_mode = bool(st["mock"])
         self._poll_val = self.poll_ms
         self._refresh_target_pill()
+
+    def _dump_workspace_windows(self) -> list[dict]:
+        aw = self.stage.active_window()
+        win_records: list[dict] = []
+        for sw in self.stage.windows:
+            c = sw.content
+            st = c.dump_state() if hasattr(c, "dump_state") else {}
+            r = sw._float_rect
+            win_records.append({
+                "win_id": sw.win_id,
+                "kind": sw.kind,
+                "short_tag": sw.short_tag,
+                "title": sw.title,
+                "snap_zone": sw.snap_zone,
+                "float_rect": [r.x(), r.y(), r.width(), r.height()],
+                "minimized": bool(sw.minimized),
+                "active": bool(aw is not None and aw.win_id == sw.win_id),
+                "state": st,
+            })
+        return win_records
+
+    def _save_workspace_preset(self, name: str, target_st: dict) -> None:
+        self._apply_target_state(target_st)
+        watch_snap = []
+        for it in self.watch:
+            watch_snap.append({
+                "name": it.var.name,
+                "addr": int(it.var.addr),
+                "size": int(it.var.size),
+                "dtype": str(it.var.dtype),
+                "count": int(it.var.count),
+                "is_struct": bool(it.var.is_struct),
+                "color": str(it.color),
+                "visible": bool(it.visible),
+                "is_sub": bool(it.is_sub),
+                "subplot_idx": int(it.subplot_idx),
+                "normalized": bool(it.normalized),
+            })
+        win_records = self._dump_workspace_windows()
+        preset = {
+            "name": name,
+            "target": dict(target_st),
+            "watch": watch_snap,
+            "windows": win_records,
+            "hud_x": int(self.cfg.get("hud_x", -1)),
+            "hud_y": int(self.cfg.get("hud_y", -1)),
+            "hud_collapsed": bool(self.hud._collapsed),
+        }
+        presets = dict(self.cfg.get("presets") or {})
+        presets[name] = preset
+        self.cfg["presets"] = presets
+        self.cfg["active_preset"] = name
+        self.cfg["workspace_windows"] = win_records
+        save_config(self.cfg)
+        self._log(f"已保存工作区预设「{name}」({len(win_records)} 窗口 · {len(watch_snap)} 变量)", "ok")
+
+    def _refresh_offline_symbols_for_target(self) -> None:
+        if self.backend is not None and self.backend.connected:
+            self._load_symbols_from_backend()
+            return
+        if self.mock_mode:
+            mock = MockBackend()
+            self.symbols = [
+                Var(v.name, v.addr, v.size, v.dtype, v.count, is_struct=v.is_struct, layout=v.layout)
+                for v in mock.symbols.values()
+            ]
+        elif self.elf_path and Path(self.elf_path).is_file():
+            try:
+                self.symbols = [
+                    Var(s.name, s.addr, s.size, *infer_dtype(s.name, s.size))
+                    for s in list_symbols(self.elf_path)
+                ]
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"预设加载 ELF 符号失败: {exc}", "warn")
+
+    def _apply_workspace_preset(self, name: str) -> None:
+        presets = self.cfg.get("presets") or {}
+        preset = presets.get(name)
+        if not isinstance(preset, dict):
+            return
+        self._stop_polling()
+        tgt = dict(preset.get("target") or {})
+        need_reconn = (
+            self.backend is not None
+            and (
+                bool(tgt.get("mock", False)) != isinstance(self.backend, MockBackend)
+                or str(tgt.get("elf", "")) != self.elf_path
+                or str(tgt.get("device", "")) != self.device_name
+            )
+        )
+        if need_reconn:
+            self._stop_session()
+
+        self._apply_target_state({
+            "elf": str(tgt.get("elf", "")),
+            "device": str(tgt.get("device", "STM32F407IG")),
+            "speed": int(tgt.get("speed", 4000)),
+            "poll_ms": float(tgt.get("poll_ms", 4.0)),
+            "mock": bool(tgt.get("mock", False)),
+        })
+        self._refresh_offline_symbols_for_target()
+
+        # Rebuild watch list from preset using resolved symbols (or cached Var specs)
+        new_watch: list[WatchItem] = []
+        seen_names: set[str] = set()
+        for w_rec in preset.get("watch") or []:
+            if not isinstance(w_rec, dict):
+                continue
+            vn = str(w_rec.get("name", "")).strip()
+            if not vn or vn in seen_names:
+                continue
+            var = resolve_var(vn, self.symbols, self._child_vars)
+            if var is None and "addr" in w_rec and "dtype" in w_rec:
+                var = Var(
+                    name=vn,
+                    addr=int(w_rec.get("addr", 0)),
+                    size=max(1, int(w_rec.get("size", 4))),
+                    dtype=str(w_rec.get("dtype", "f32")),
+                    count=max(1, int(w_rec.get("count", 1))),
+                    is_struct=bool(w_rec.get("is_struct", False)),
+                )
+            if var is None:
+                continue
+            seen_names.add(vn)
+            it = WatchItem(
+                var=var,
+                color=str(w_rec.get("color") or PALETTE[len(new_watch) % len(PALETTE)]),
+                maxlen=None if not self._use_archive() else self._hist_limit(),
+                visible=bool(w_rec.get("visible", True)),
+                subplot_idx=int(w_rec.get("subplot_idx", 0)),
+                normalized=bool(w_rec.get("normalized", False)),
+                is_sub=bool(w_rec.get("is_sub", False)),
+            )
+            new_watch.append(it)
+        with self._state_lock:
+            self.watch = new_watch
+        self._color_idx = max(self._color_idx, len(new_watch))
+
+        self.stage.clear_all_windows()
+        self._win_seq = {"wave": 0, "pose": 0, "xy": 0, "fft": 0}
+        win_recs = preset.get("windows") or []
+        if isinstance(win_recs, list) and win_recs:
+            self._restore_window_list(win_recs, animate=False)
+        else:
+            self._spawn_component("wave", snap_zone="full", focus=True, animate=False)
+
+        hx = int(preset.get("hud_x", -1))
+        hy = int(preset.get("hud_y", -1))
+        self.cfg["hud_x"], self.cfg["hud_y"] = hx, hy
+        self.hud._custom_pos = (hx, hy) if (hx >= 0 and hy >= 0) else None
+        if bool(preset.get("hud_collapsed", False)) != self.hud._collapsed:
+            self.hud.toggle_collapse()
+        self.hud.reposition()
+
+        self.cfg["active_preset"] = name
+        self.cfg["workspace_windows"] = self._dump_workspace_windows()
+        self._rebuild_taskbar()
+        self._sync_hud_and_views()
+        save_config(self.cfg)
+        self._log(f"已应用工作区预设「{name}」", "ok")
+
+    def _delete_workspace_preset(self, name: str) -> None:
+        presets = dict(self.cfg.get("presets") or {})
+        if name in presets:
+            presets.pop(name, None)
+            self.cfg["presets"] = presets
+            if self.cfg.get("active_preset") == name:
+                self.cfg["active_preset"] = ""
+            save_config(self.cfg)
+            self._log(f"已删除预设「{name}」", "info")
 
     def _log(self, msg: str, level: str = "info") -> None:
         color_key = {"info": "fg", "ok": "ok", "warn": "warn", "error": "danger"}.get(level, "fg")
@@ -1806,26 +1988,10 @@ class LiveDebugMainWindow(QWidget):
             except Exception:  # noqa: BLE001
                 pass
             self.backend = None
-        aw = self.stage.active_window()
-        win_records: list[dict] = []
-        primary_pv: PoseView | None = None
+        win_records = self._dump_workspace_windows()
+        primary_pv = next((sw.content for sw in self.stage.windows if isinstance(sw.content, PoseView)), None)
         for sw in self.stage.windows:
             c = sw.content
-            if isinstance(c, PoseView) and primary_pv is None:
-                primary_pv = c
-            st = c.dump_state() if hasattr(c, "dump_state") else {}
-            r = sw._float_rect
-            win_records.append({
-                "win_id": sw.win_id,
-                "kind": sw.kind,
-                "short_tag": sw.short_tag,
-                "title": sw.title,
-                "snap_zone": sw.snap_zone,
-                "float_rect": [r.x(), r.y(), r.width(), r.height()],
-                "minimized": bool(sw.minimized),
-                "active": bool(aw is not None and aw.win_id == sw.win_id),
-                "state": st,
-            })
             if hasattr(c, "cleanup"):
                 try:
                     c.cleanup()

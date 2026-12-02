@@ -29,6 +29,7 @@ from .qt_theme import (
     choose_color_qt,
     hex_to_rgba,
     is_frosted_grab,
+    make_themed_menu,
     paint_canvas_backdrop,
 )
 
@@ -128,6 +129,87 @@ def compute_fft_spectrum(
     else:
         pk_f, pk_val = 0.0, 0.0
     return freqs, mags, pk_f, pk_val
+
+
+def extract_significant_peaks(
+    freqs: np.ndarray,
+    mags: np.ndarray,
+    db_scale: bool = False,
+    remove_dc: bool = True,
+    rel_ratio: float = 0.15,
+    max_peaks: int = 6,
+) -> list[tuple[float, float]]:
+    """Return prominent local-maximum spectral peaks sorted descending by amplitude."""
+    n = len(freqs)
+    if n < 3 or len(mags) != n:
+        return []
+    start_k = 1 if remove_dc else 0
+    sub = mags[start_k:]
+    if len(sub) == 0:
+        return []
+    g_max = float(np.max(sub))
+    if not math.isfinite(g_max):
+        return []
+    if not db_scale and g_max <= 1e-8:
+        return []
+    thr = (g_max - 16.0) if db_scale else (g_max * rel_ratio)
+
+    candidates: list[tuple[int, float, float]] = []
+    for idx in range(start_k, n):
+        v = float(mags[idx])
+        if v < thr or not math.isfinite(v):
+            continue
+        left_ok = (idx == start_k) or (v >= float(mags[idx - 1]))
+        right_ok = (idx == n - 1) or (v > float(mags[idx + 1]))
+        if left_ok and right_ok and freqs[idx] > 0.0:
+            candidates.append((idx, float(freqs[idx]), v))
+
+    candidates.sort(key=lambda item: item[2], reverse=True)
+    chosen: list[tuple[int, float, float]] = []
+    for idx, f, v in candidates:
+        if all(abs(idx - ci) >= 2 for ci, _, _ in chosen):
+            chosen.append((idx, f, v))
+            if len(chosen) >= max_peaks:
+                break
+    return [(f, v) for _, f, v in chosen]
+
+
+def compute_fft_auto_range(
+    peak_groups: list[list[tuple[float, float]]],
+    nyq_max: float,
+    db_scale: bool = False,
+) -> tuple[float, float]:
+    """Center prominent frequency peak(s) cleanly inside [f_lo, f_hi] within [0, nyq_max]."""
+    nyq = max(1e-3, float(nyq_max))
+    all_pks = [(f, v) for grp in peak_groups for f, v in grp if f > 0.0]
+    if not all_pks:
+        return 0.0, nyq
+    g_max = max(v for _, v in all_pks)
+    thr = (g_max - 16.0) if db_scale else (g_max * 0.15)
+    sig_freqs = sorted(f for f, v in all_pks if v >= thr)
+    if not sig_freqs:
+        return 0.0, nyq
+
+    f_lo_pk, f_hi_pk = sig_freqs[0], sig_freqs[-1]
+    center = 0.5 * (f_lo_pk + f_hi_pk)
+    span_pk = max(0.0, f_hi_pk - f_lo_pk)
+    if span_pk > 1e-3:
+        half = max(span_pk * 0.85, center * 0.25, 4.0)
+    else:
+        half = max(center * 0.45, 5.0)
+
+    lo = center - half
+    hi = center + half
+    if lo < 0.0:
+        lo = 0.0
+        # Keep peak centroid nicely centered at 2*center while ensuring rightmost peak label margin
+        hi = min(nyq, max(f_hi_pk + max(6.0, span_pk * 0.32), 2.0 * center))
+    elif hi > nyq:
+        hi = nyq
+        lo = max(0.0, min(f_lo_pk - max(6.0, span_pk * 0.32), 2.0 * center - nyq))
+    if hi - lo < 1e-3:
+        return 0.0, nyq
+    return lo, hi
 
 
 class XYPlotCanvasWidget(QWidget):
@@ -429,6 +511,9 @@ class XYPlotView(QWidget):
             cb.setCurrentText(cur)
             cb.blockSignals(False)
 
+    def _toggle_drawer(self) -> None:
+        self._drawer_ctl.toggle()
+
     def _build_drawer(self) -> None:
         outer = QVBoxLayout(self.drawer)
         outer.setContentsMargins(12, 12, 12, 12)
@@ -443,6 +528,18 @@ class XYPlotView(QWidget):
         close_b.clicked.connect(self._drawer_ctl.toggle)
         hdr.addWidget(close_b)
         outer.addLayout(hdr)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.viewport().setAutoFillBackground(False)
+        body = QWidget()
+        body.setObjectName("fftDrawerBody")
+        body.setStyleSheet("QWidget#fftDrawerBody { background: transparent; }")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 4, 0)
+        bl.setSpacing(8)
 
         form = QFormLayout()
         form.setSpacing(8)
@@ -486,8 +583,10 @@ class XYPlotView(QWidget):
         self.col_btn.clicked.connect(self._pick_color)
         form.addRow("颜色", self.col_btn)
 
-        outer.addLayout(form)
-        outer.addStretch(1)
+        bl.addLayout(form)
+        bl.addStretch(1)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         self.refresh_symbol_choices()
         self._sync_col_btn()
 
@@ -563,8 +662,14 @@ class FFTCanvasWidget(QWidget):
         self.db_scale = False
         self.remove_dc = True
         self.show_peaks = True
+        self.freq_mode = "自动居中"  # 自动居中 / 全频段 / 手动范围
+        self.fmin_custom = 0.0
+        self.fmax_custom = 125.0
+        self.on_freq_range_changed: Callable[[str, float, float], None] | None = None
 
         self._hover_x: float | None = None
+        self._drag: tuple[float, float, float] | None = None
+        self._last_nyq: float = 125.0
         self._view_freq: tuple[float, float, int, int, int, int, float, float] | None = None
         self._frame_pix: QPixmap | None = None
         self._frame_key: tuple[int, int, float] = (0, 0, 1.0)
@@ -572,12 +677,89 @@ class FFTCanvasWidget(QWidget):
         self._fps_t0 = time.monotonic()
         self._fps_n = 0
 
+    def reset_freq_range(self) -> None:
+        self.freq_mode = "全频段"
+        self.fmin_custom = 0.0
+        self.fmax_custom = self._last_nyq
+        if self.on_freq_range_changed is not None:
+            self.on_freq_range_changed(self.freq_mode, self.fmin_custom, self.fmax_custom)
+        self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._view_freq is not None:
+            f_lo, f_hi, left, _top, xw, *_ = self._view_freq
+            if xw > 1:
+                self._drag = (float(event.position().x()), f_lo, f_hi)
+                self.setCursor(Qt.ClosedHandCursor)
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._drag is not None:
+            self._drag = None
+            self.unsetCursor()
+            return
+        super().mouseReleaseEvent(event)
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        self._hover_x = float(event.position().x())
+        x = float(event.position().x())
+        self._hover_x = x
+        if self._drag is not None and self._view_freq is not None:
+            x0, lo0, hi0 = self._drag
+            span = max(0.5, hi0 - lo0)
+            xw = max(1, self._view_freq[4])
+            df = (x - x0) / float(xw) * span
+            nyq = max(span, self._last_nyq)
+            nlo = max(0.0, min(nyq - span, lo0 - df))
+            nhi = nlo + span
+            self.freq_mode = "手动范围"
+            self.fmin_custom = nlo
+            self.fmax_custom = nhi
+            if self.on_freq_range_changed is not None:
+                self.on_freq_range_changed(self.freq_mode, nlo, nhi)
         self.update()
 
     def leaveEvent(self, _event) -> None:  # noqa: N802
         self._hover_x = None
+        self.update()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if self._view_freq is None:
+            return
+        f_lo, f_hi, left, _top, xw, *_ = self._view_freq
+        span = max(0.5, f_hi - f_lo)
+        factor = 0.8 if event.angleDelta().y() > 0 else 1.25
+        nyq = max(span, self._last_nyq)
+        new_span = max(1.0, min(nyq, span * factor))
+        frac = max(0.0, min(1.0, (float(event.position().x()) - left) / max(1.0, float(xw))))
+        f_cur = f_lo + frac * span
+        nlo = max(0.0, min(nyq - new_span, f_cur - frac * new_span))
+        nhi = nlo + new_span
+        self.freq_mode = "手动范围"
+        self.fmin_custom = nlo
+        self.fmax_custom = nhi
+        if self.on_freq_range_changed is not None:
+            self.on_freq_range_changed(self.freq_mode, nlo, nhi)
+        self.update()
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        cfg = self._get_cfg()
+        menu = make_themed_menu(self, cfg)
+        for m in ("自动居中", "全频段", "手动范围"):
+            act = menu.addAction(
+                f"频率范围: {m}",
+                lambda mode=m: self._switch_freq_mode_from_menu(mode),
+            )
+            act.setCheckable(True)
+            act.setChecked(self.freq_mode == m)
+        menu.addSeparator()
+        menu.addAction("重置全频段", self.reset_freq_range)
+        menu.exec(event.globalPos())
+
+    def _switch_freq_mode_from_menu(self, mode: str) -> None:
+        self.freq_mode = mode
+        if self.on_freq_range_changed is not None:
+            self.on_freq_range_changed(mode, self.fmin_custom, self.fmax_custom)
         self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802
@@ -616,9 +798,9 @@ class FFTCanvasWidget(QWidget):
             wanted = set(self.selected_vars)
             items = [it for it in all_items if it.var.name in wanted]
         else:
-            items = all_items[:4]
+            items = []
 
-        spectra: list[tuple[WatchItem, np.ndarray, np.ndarray, float, float]] = []
+        spectra: list[tuple[WatchItem, np.ndarray, np.ndarray, list[tuple[float, float]]]] = []
         for it in items:
             ts = it.times_view()
             ys = it.disp_view()
@@ -627,17 +809,18 @@ class FFTCanvasWidget(QWidget):
             t_hi = float(ts[-1])
             t_lo = t_hi - max(0.1, self.win_secs)
             i0 = int(np.searchsorted(ts, t_lo, side="left"))
-            freqs, mags, pk_f, pk_val = compute_fft_spectrum(
+            freqs, mags, _pk_f, _pk_val = compute_fft_spectrum(
                 ts[i0:], ys[i0:], self.window_fn, self.remove_dc, self.db_scale,
             )
             if len(freqs) >= 2:
-                spectra.append((it, freqs, mags, pk_f, pk_val))
+                pks = extract_significant_peaks(freqs, mags, self.db_scale, self.remove_dc)
+                spectra.append((it, freqs, mags, pks))
 
         if not spectra:
             p.setPen(QPen(grid_col, 1))
             p.drawRect(left, top, int(xw), int(yh))
             p.setPen(muted_col)
-            hint = "右上角 ⚙ 频谱 添加变量并开始采样 (≥16 点)" if items else "右上角 ⚙ 频谱 选择分析变量"
+            hint = "右上角 ⚙ 频谱 添加变量并开始采样 (≥16 点)" if items else "右上角 ⚙ 频谱 「+ 添加变量」选择分析信号"
             p.drawText(left, top, int(xw), int(yh), Qt.AlignCenter, hint)
             p.end()
             self._paint_gen += 1
@@ -645,19 +828,38 @@ class FFTCanvasWidget(QWidget):
             sp.drawPixmap(0, 0, self._frame_pix)
             return
 
-        fmax = max(float(sp[1][-1]) for sp in spectra)
-        if fmax <= 1e-6:
-            fmax = 1.0
-        ymin = min(float(sp[2].min()) for sp in spectra)
-        ymax = max(float(sp[2].max()) for sp in spectra)
+        nyq_max = max(float(sp[1][-1]) for sp in spectra)
+        if nyq_max <= 1e-6:
+            nyq_max = 1.0
+        self._last_nyq = nyq_max
+
+        if self.freq_mode == "手动范围":
+            f_lo = max(0.0, min(self.fmin_custom, nyq_max - 0.1))
+            f_hi = max(f_lo + 0.1, min(self.fmax_custom, nyq_max))
+        elif self.freq_mode == "自动居中":
+            f_lo, f_hi = compute_fft_auto_range([sp[3] for sp in spectra], nyq_max, self.db_scale)
+        else:
+            f_lo, f_hi = 0.0, nyq_max
+        f_span = max(1e-4, f_hi - f_lo)
+
+        ymin = ymax = None
+        for _it, freqs, mags, _pks in spectra:
+            mask = (freqs >= f_lo) & (freqs <= f_hi)
+            sub_m = mags[mask] if np.any(mask) else mags
+            cur_min, cur_max = float(sub_m.min()), float(sub_m.max())
+            ymin = cur_min if ymin is None else min(ymin, cur_min)
+            ymax = cur_max if ymax is None else max(ymax, cur_max)
+        if ymin is None or ymax is None:
+            ymin, ymax = 0.0, 1.0
         if not self.db_scale:
             ymin = min(0.0, ymin)
         if ymax - ymin < 1e-9:
             ymax = ymin + 1.0
-        ypad = (ymax - ymin) * 0.1
+        ypad = (ymax - ymin) * 0.12
         ymax += ypad
         if self.db_scale:
             ymin -= ypad * 0.5
+        self._view_freq = (f_lo, f_hi, left, top, int(xw), int(yh), ymin, ymax)
 
         p.setPen(QPen(grid_col, 1))
         for i in range(5):
@@ -676,38 +878,54 @@ class FFTCanvasWidget(QWidget):
             yv = ymax - yspan * i / 4
             p.drawText(2, int(top + yh * i / 4) - 7, left - 6, 14, Qt.AlignRight | Qt.AlignVCenter, _fmt_y(yv, yspan))
         for i in range(6):
-            fv = fmax * i / 5
-            p.drawText(int(left + xw * i / 5) - 28, h - bot + 4, 56, 18, Qt.AlignCenter, f"{fv:.1f}Hz" if fmax < 100 else f"{fv:.0f}Hz")
+            fv = f_lo + f_span * i / 5
+            ftxt = f"{fv:.1f}Hz" if f_span < 80.0 else f"{fv:.0f}Hz"
+            p.drawText(int(left + xw * i / 5) - 30, h - bot + 4, 60, 18, Qt.AlignCenter, ftxt)
 
         p.save()
         p.setClipRect(left, top, int(xw), int(yh))
         lw = float(cfg.get("wave_line_width", 1.8))
-        for it, freqs, mags, pk_f, pk_val in spectra:
+        placed_labels: list[tuple[float, float]] = []
+        for it, freqs, mags, pks in spectra:
             col = QColor(it.color)
             p.setPen(QPen(col, lw, Qt.SolidLine, Qt.RoundCap))
-            px_l = (left + freqs / fmax * xw).tolist()
+            px_l = (left + (freqs - f_lo) / f_span * xw).tolist()
             py_l = (top + (ymax - mags) / yspan * yh).tolist()
-            segs = [QLineF(px_l[k], py_l[k], px_l[k + 1], py_l[k + 1]) for k in range(len(px_l) - 1)]
+            segs = [
+                QLineF(px_l[k], py_l[k], px_l[k + 1], py_l[k + 1])
+                for k in range(len(px_l) - 1)
+                if not ((px_l[k] < left and px_l[k + 1] < left) or (px_l[k] > w - right and px_l[k + 1] > w - right))
+            ]
             if segs:
                 p.drawLines(segs)
-            if self.show_peaks and pk_f > 0.0:
-                pkx = left + pk_f / fmax * xw
-                pky = top + (ymax - pk_val) / yspan * yh
-                p.setBrush(col)
-                p.setPen(Qt.NoPen)
-                p.drawEllipse(QPointF(pkx, pky), 3.6, 3.6)
-                p.setPen(col)
+            if self.show_peaks and pks:
                 unit = "dB" if self.db_scale else ""
-                p.drawText(QPointF(min(w - right - 95, pkx + 6), max(top + 14, pky - 4)), f"{pk_f:.1f}Hz ({pk_val:.2g}{unit})")
+                for pk_f, pk_val in pks:
+                    if not (f_lo <= pk_f <= f_hi):
+                        continue
+                    pkx = left + (pk_f - f_lo) / f_span * xw
+                    pky = top + (ymax - pk_val) / yspan * yh
+                    p.setBrush(col)
+                    p.setPen(Qt.NoPen)
+                    p.drawEllipse(QPointF(pkx, pky), 3.4, 3.4)
+                    # Simple vertical stagger when nearby peak labels collide
+                    tx = min(w - right - 96, max(float(left + 4), pkx + 5))
+                    ty = max(top + 14, pky - 4)
+                    for ox, oy in placed_labels:
+                        if abs(tx - ox) < 78 and abs(ty - oy) < 14:
+                            ty = min(top + yh - 6, oy + 14)
+                    placed_labels.append((tx, ty))
+                    p.setPen(col)
+                    p.drawText(QPointF(tx, ty), f"{pk_f:.1f}Hz ({pk_val:.2g}{unit})")
         p.restore()
 
         if self._hover_x is not None and left <= self._hover_x <= w - right:
             hx = float(self._hover_x)
-            hf = (hx - left) / max(1.0, xw) * fmax
+            hf = f_lo + (hx - left) / max(1.0, xw) * f_span
             p.setPen(QPen(muted_col, 1.0, Qt.DashLine))
             p.drawLine(QPointF(hx, top), QPointF(hx, h - bot))
             p.setPen(fg_col)
-            p.drawText(QPointF(min(w - right - 90, hx + 6), top + 14), f"f = {hf:.2f} Hz")
+            p.drawText(QPointF(min(w - right - 95, hx + 6), top + 14), f"f = {hf:.2f} Hz")
 
         p.end()
         self._paint_gen += 1
@@ -757,6 +975,7 @@ class FFTView(QWidget):
         )
         self.drawer = self._drawer_ctl.drawer
         self.toggle_btn = self._drawer_ctl.toggle_btn
+        self.canvas.on_freq_range_changed = self._sync_freq_controls
         self._build_drawer()
         if isinstance(state, dict):
             self.load_state(state)
@@ -773,6 +992,9 @@ class FFTView(QWidget):
             "db_scale": self.canvas.db_scale,
             "remove_dc": self.canvas.remove_dc,
             "show_peaks": self.canvas.show_peaks,
+            "freq_mode": self.canvas.freq_mode,
+            "fmin": float(self.canvas.fmin_custom),
+            "fmax": float(self.canvas.fmax_custom),
         }
 
     def load_state(self, st: dict) -> None:
@@ -789,6 +1011,13 @@ class FFTView(QWidget):
         self.dc_chk.setChecked(self.canvas.remove_dc)
         self.canvas.show_peaks = bool(st.get("show_peaks", True))
         self.pk_chk.setChecked(self.canvas.show_peaks)
+        fm = str(st.get("freq_mode", "自动居中"))
+        if fm not in ("自动居中", "全频段", "手动范围"):
+            fm = "自动居中"
+        self.canvas.freq_mode = fm
+        self.canvas.fmin_custom = max(0.0, float(st.get("fmin", 0.0)))
+        self.canvas.fmax_custom = max(self.canvas.fmin_custom + 0.5, float(st.get("fmax", 125.0)))
+        self._sync_freq_controls(self.canvas.freq_mode, self.canvas.fmin_custom, self.canvas.fmax_custom)
         self.refresh_var_list()
         self.canvas.update()
 
@@ -810,6 +1039,9 @@ class FFTView(QWidget):
                 self._on_watch_meta()
             self.canvas.update()
 
+    def _toggle_drawer(self) -> None:
+        self._drawer_ctl.toggle()
+
     def _build_drawer(self) -> None:
         outer = QVBoxLayout(self.drawer)
         outer.setContentsMargins(12, 12, 12, 12)
@@ -825,6 +1057,18 @@ class FFTView(QWidget):
         hdr.addWidget(close_b)
         outer.addLayout(hdr)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.viewport().setAutoFillBackground(False)
+        body = QWidget()
+        body.setObjectName("fftDrawerBody")
+        body.setStyleSheet("QWidget#fftDrawerBody { background: transparent; }")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 4, 0)
+        bl.setSpacing(8)
+
         vh = QHBoxLayout()
         vh.addWidget(QLabel("窗口变量"))
         vh.addStretch(1)
@@ -832,31 +1076,54 @@ class FFTView(QWidget):
         add_btn.setObjectName("primary")
         add_btn.clicked.connect(self._request_add_var)
         vh.addWidget(add_btn)
-        outer.addLayout(vh)
+        bl.addLayout(vh)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.NoFrame)
-        scroll.setMaximumHeight(160)
         self.var_list_host = QWidget()
         self.var_list_lay = QVBoxLayout(self.var_list_host)
         self.var_list_lay.setContentsMargins(0, 0, 0, 0)
         self.var_list_lay.setSpacing(4)
         self.var_list_lay.addStretch(1)
-        scroll.setWidget(self.var_list_host)
-        outer.addWidget(scroll)
+        bl.addWidget(self.var_list_host)
 
         form = QFormLayout()
         form.setSpacing(8)
+        self._form = form
+        self.freq_mode_cb = QComboBox()
+        self.freq_mode_cb.addItems(["自动居中", "全频段", "手动范围"])
+        self.freq_mode_cb.setToolTip("自动将单个或多个显著频率高点居中显示")
+        self.freq_mode_cb.setMinimumHeight(28)
+        self.freq_mode_cb.currentTextChanged.connect(self._on_cfg_changed)
+        form.addRow("频率范围", self.freq_mode_cb)
+
+        self.fmin_e = QLineEdit("0")
+        self.fmax_e = QLineEdit("125")
+        self.fmin_e.setFixedWidth(56)
+        self.fmax_e.setFixedWidth(56)
+        self.fmin_e.returnPressed.connect(self._on_freq_edited)
+        self.fmax_e.returnPressed.connect(self._on_freq_edited)
+        fr_box = QWidget()
+        fr_row = QHBoxLayout(fr_box)
+        fr_row.setContentsMargins(0, 0, 0, 0)
+        fr_row.setSpacing(4)
+        fr_row.addWidget(self.fmin_e)
+        fr_row.addWidget(QLabel("~"))
+        fr_row.addWidget(self.fmax_e)
+        fr_row.addWidget(QLabel("Hz"))
+        fr_row.addStretch(1)
+        self._freq_range_box = fr_box
+        form.addRow("频段起止", self._freq_range_box)
+
         self.win_spin = QDoubleSpinBox()
         self.win_spin.setRange(0.2, 60.0)
         self.win_spin.setValue(2.0)
         self.win_spin.setSuffix(" s")
+        self.win_spin.setMinimumHeight(28)
         self.win_spin.valueChanged.connect(self._on_cfg_changed)
         form.addRow("分析窗", self.win_spin)
 
         self.win_fn_cb = QComboBox()
         self.win_fn_cb.addItems(["Hann", "Hamming", "矩形"])
+        self.win_fn_cb.setMinimumHeight(28)
         self.win_fn_cb.currentTextChanged.connect(self._on_cfg_changed)
         form.addRow("窗函数", self.win_fn_cb)
 
@@ -874,9 +1141,41 @@ class FFTView(QWidget):
         self.pk_chk.toggled.connect(self._on_cfg_changed)
         form.addRow("峰值", self.pk_chk)
 
-        outer.addLayout(form)
-        outer.addStretch(1)
+        rst_btn = QPushButton("重置全频段")
+        rst_btn.setObjectName("ghost")
+        rst_btn.clicked.connect(self.canvas.reset_freq_range)
+        form.addRow("", rst_btn)
+
+        bl.addLayout(form)
+        bl.addStretch(1)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+        self._sync_freq_controls(self.canvas.freq_mode, self.canvas.fmin_custom, self.canvas.fmax_custom)
         self.refresh_var_list()
+
+    def _sync_freq_controls(self, mode: str, fmin: float, fmax: float) -> None:
+        self.freq_mode_cb.blockSignals(True)
+        self.freq_mode_cb.setCurrentText(mode)
+        self.freq_mode_cb.blockSignals(False)
+        self.fmin_e.setText(f"{fmin:.1f}".rstrip("0").rstrip("."))
+        self.fmax_e.setText(f"{fmax:.1f}".rstrip("0").rstrip("."))
+        is_manual = (mode == "手动范围")
+        self._freq_range_box.setVisible(is_manual)
+        lbl = self._form.labelForField(self._freq_range_box)
+        if lbl is not None:
+            lbl.setVisible(is_manual)
+
+    def _on_freq_edited(self) -> None:
+        try:
+            lo = max(0.0, float(self.fmin_e.text()))
+            hi = max(lo + 0.5, float(self.fmax_e.text()))
+        except ValueError:
+            return
+        self.canvas.fmin_custom = lo
+        self.canvas.fmax_custom = hi
+        self.canvas.freq_mode = "手动范围"
+        self._sync_freq_controls("手动范围", lo, hi)
+        self.canvas.update()
 
     def _request_add_var(self) -> None:
         if self._on_pick_add is not None:
@@ -889,7 +1188,7 @@ class FFTView(QWidget):
                 it.widget().deleteLater()
         by_name = {w.var.name: w for w in self._get_watch() if not w.var.is_struct}
         if not self.canvas.selected_vars:
-            hint = QLabel("未指定变量（默认分析前 4 路可见信号）")
+            hint = QLabel("点击「+ 添加变量」选择分析信号")
             hint.setObjectName("muted")
             hint.setWordWrap(True)
             self.var_list_lay.insertWidget(0, hint)
@@ -918,6 +1217,12 @@ class FFTView(QWidget):
             self.var_list_lay.insertWidget(self.var_list_lay.count() - 1, row)
 
     def _on_cfg_changed(self) -> None:
+        self.canvas.freq_mode = self.freq_mode_cb.currentText()
+        is_manual = (self.canvas.freq_mode == "手动范围")
+        self._freq_range_box.setVisible(is_manual)
+        lbl = self._form.labelForField(self._freq_range_box)
+        if lbl is not None:
+            lbl.setVisible(is_manual)
         self.canvas.win_secs = float(self.win_spin.value())
         self.canvas.window_fn = self.win_fn_cb.currentText()
         self.canvas.db_scale = self.db_chk.isChecked()

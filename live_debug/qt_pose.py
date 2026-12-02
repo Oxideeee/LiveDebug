@@ -549,7 +549,7 @@ class PoseCanvasWidget(QWidget):
 
         self._pv.store_current()
         items = self._pv.solve_all_objects()
-        sel = max(0, min(self._pv.pose_sel, len(items) - 1))
+        sel = max(0, min(self._pv.pose_sel, len(items) - 1)) if items else -1
 
         lim_x, lim_y, lim_z = self._pv.axis_limits()
         bounds_mid = np.array([
@@ -1000,17 +1000,22 @@ class PoseCanvasWidget(QWidget):
             draw_object(d, pos, rm, default_col)
         flush_mesh_batch()
 
-        _idx, _d, _pos, _R, _wait = items[sel]
-        self._pv.pose_R = _R
-        self._pv.pose_pos = _pos
-        if _R is not None:
-            info = f"对象 {sel + 1} · {_d.get('model', '正方体')} · {_d.get('mode', '')}"
-        elif _wait:
-            info = f"对象 {sel + 1} · 等待: {_wait}"
+        if items and sel >= 0:
+            _idx, _d, _pos, _R, _wait = items[sel]
+            self._pv.pose_R = _R
+            self._pv.pose_pos = _pos
+            if _R is not None:
+                info = f"对象 {sel + 1} · {_d.get('model', '正方体')} · {_d.get('mode', '')}"
+            elif _wait:
+                info = f"对象 {sel + 1} · 等待: {_wait}"
+            else:
+                info = f"对象 {sel + 1} · 右键变量可绑定位姿"
+            if following:
+                info += f" · 跟随 物体 {fidx + 1}" + (" (含朝向)" if rot_follow else "")
         else:
-            info = f"对象 {sel + 1} · 右键变量可绑定位姿"
-        if following:
-            info += f" · 跟随 物体 {fidx + 1}" + (" (含朝向)" if rot_follow else "")
+            self._pv.pose_R = None
+            self._pv.pose_pos = None
+            info = "空白 3D 坐标网格 · 右上角 ⚙ 姿态 + 添加物体，或右键变量绑定"
         if paused:
             info += " · 已暂停"
         if self._pv._mesh_pending:
@@ -1076,24 +1081,27 @@ class PoseView(QWidget):
         root.addWidget(self.canvas)
 
         cfg = get_cfg()
-        if isinstance(state, dict) and isinstance(state.get("pose_objects"), list):
+        self._has_state = isinstance(state, dict)
+        if self._has_state:
             saved = state.get("pose_objects")
-        elif isinstance(state, dict):
-            saved = None
+            if isinstance(saved, list):
+                self.pose_objs = [norm_pose_obj(o) for o in saved[:10]]
+            else:
+                self.pose_objs = []
         else:
             saved = cfg.get("pose_objects")
-        if isinstance(saved, list) and saved:
-            self.pose_objs = [norm_pose_obj(o) for o in saved[:10]]
-        else:
-            self.pose_objs = [default_pose_obj()]
+            if isinstance(saved, list) and saved:
+                self.pose_objs = [norm_pose_obj(o) for o in saved[:10]]
+            else:
+                self.pose_objs = [default_pose_obj()]
         try:
-            raw_f = state.get("follow_idx", -1) if isinstance(state, dict) else cfg.get("pose_follow_idx", -1)
+            raw_f = state.get("follow_idx", -1) if self._has_state else cfg.get("pose_follow_idx", -1)
             fidx = int(raw_f)
         except (TypeError, ValueError):
             fidx = -1
         self.follow_idx = fidx if 0 <= fidx < len(self.pose_objs) else -1
         self.follow_rot = bool(
-            state.get("follow_rot", False) if isinstance(state, dict) else cfg.get("pose_follow_rot", False)
+            state.get("follow_rot", False) if self._has_state else cfg.get("pose_follow_rot", False)
         )
 
         # Collapsible animated right config drawer (shared RightDrawerController with width clamping)
@@ -1104,8 +1112,12 @@ class PoseView(QWidget):
         self.toggle_btn = self._drawer_ctl.toggle_btn
         self._build_drawer()
 
-        self._obj_load(0)
-        if isinstance(state, dict):
+        self._refresh_obj_cb()
+        if self.pose_objs:
+            self._obj_load(0)
+        else:
+            self._obj_clear_ui()
+        if self._has_state:
             self.load_state(state)
         self._last_bound = tuple(self.watched_names())
         self.apply_theme()
@@ -1361,7 +1373,9 @@ class PoseView(QWidget):
             cb.blockSignals(False)
 
     def bind_variable(self, kind: str, var_name: str) -> None:
-        """Bind a symbol from right-click context menu onto the selected object."""
+        """Bind a symbol from right-click context menu onto the selected object (auto-adds 物体 1 when blank)."""
+        if not self.pose_objs:
+            self._obj_add()
         if kind.startswith("q_"):
             self.mode_cb.setCurrentText(MODE_Q4 if kind != "q_single" else MODE_Q1)
         elif kind.startswith("e_"):
@@ -1430,9 +1444,14 @@ class PoseView(QWidget):
     def _refresh_obj_cb(self) -> None:
         self.obj_cb.blockSignals(True)
         self.obj_cb.clear()
-        self.obj_cb.addItems([f"物体 {i + 1}" for i in range(len(self.pose_objs))])
-        self.pose_sel = max(0, min(self.pose_sel, len(self.pose_objs) - 1))
-        self.obj_cb.setCurrentIndex(self.pose_sel)
+        if not self.pose_objs:
+            self.obj_cb.addItem("空白 (点 + 添加物体)")
+            self.pose_sel = -1
+            self.obj_cb.setCurrentIndex(0)
+        else:
+            self.obj_cb.addItems([f"物体 {i + 1}" for i in range(len(self.pose_objs))])
+            self.pose_sel = max(0, min(self.pose_sel, len(self.pose_objs) - 1))
+            self.obj_cb.setCurrentIndex(self.pose_sel)
         self.obj_cb.blockSignals(False)
         self._refresh_follow_cb()
 
@@ -1464,7 +1483,7 @@ class PoseView(QWidget):
         self.canvas.update()
 
     def _on_obj_select(self, idx: int) -> None:
-        if idx < 0:
+        if idx < 0 or not self.pose_objs:
             return
         self.store_current()
         self.pose_sel = max(0, min(idx, len(self.pose_objs) - 1))
@@ -1484,9 +1503,12 @@ class PoseView(QWidget):
         self.redraw_now()
 
     def _obj_del(self) -> None:
-        if len(self.pose_objs) <= 1:
-            self.pose_objs[0] = default_pose_obj()
-            self.pose_sel = 0
+        if not self.pose_objs:
+            return
+        if len(self.pose_objs) == 1:
+            self.pose_objs.clear()
+            self.obj_trails.clear()
+            self.pose_sel = -1
             self.follow_idx = -1
         else:
             del_idx = self.pose_sel
@@ -1497,10 +1519,38 @@ class PoseView(QWidget):
             elif self.follow_idx > del_idx:
                 self.follow_idx -= 1
             self.pose_sel = max(0, min(self.pose_sel, len(self.pose_objs) - 1))
-        self.get_cfg()["pose_follow_idx"] = self.follow_idx
+        if not self._has_state:
+            self.get_cfg()["pose_follow_idx"] = self.follow_idx
         self._refresh_obj_cb()
-        self._obj_load(self.pose_sel)
+        if self.pose_objs:
+            self._obj_load(self.pose_sel)
+        else:
+            self._obj_clear_ui()
         self.redraw_now()
+
+    def _obj_clear_ui(self) -> None:
+        d = default_pose_obj()
+        self._loading = True
+        try:
+            self.file_path = ""
+            self.file_lbl.setText("未选")
+            self.mode_cb.setCurrentText(d["mode"])
+            for cb in (
+                self.q_cb, self.qw_cb, self.qx_cb, self.qy_cb, self.qz_cb,
+                self.e_cb, self.roll_cb, self.yaw_cb, self.pitch_cb,
+                self.r9_cb, self.m4_cb, self.px_cb, self.py_cb, self.pz_cb,
+            ):
+                cb.setCurrentText("")
+            self.size_spin.setValue(0.5)
+            self.model_cb.setCurrentText("正方体")
+            self.fill_cb.setCurrentText("实心")
+            self.tris_spin.setValue(8000)
+            self.trail_spin.setValue(1.0)
+            self._refresh_color_btns()
+        finally:
+            self._loading = False
+        self._on_mode_changed(self.mode_cb.currentText())
+        self._sync_file_visibility()
 
     def _current_dict(self) -> dict:
         cur = self.pose_objs[self.pose_sel] if 0 <= self.pose_sel < len(self.pose_objs) else {}
@@ -1829,8 +1879,6 @@ class PoseView(QWidget):
             d = self._current_dict() if idx == self.pose_sel else o
             pos, R, wait = self._solve_obj(d)
             items.append((idx, d, pos, R, wait))
-        if not items:
-            items = [(0, default_pose_obj(), np.zeros(3), None, "")]
         return items
 
     def watched_names(self) -> list[str]:
@@ -1881,9 +1929,9 @@ class PoseView(QWidget):
         self._loading = True
         try:
             objs = st.get("pose_objects")
-            if isinstance(objs, list) and objs:
+            if isinstance(objs, list):
                 self.pose_objs = [norm_pose_obj(o) for o in objs[:10]]
-            self.pose_sel = max(0, min(len(self.pose_objs) - 1, int(st.get("pose_sel", 0))))
+            self.pose_sel = max(0, min(len(self.pose_objs) - 1, int(st.get("pose_sel", 0)))) if self.pose_objs else -1
             self.follow_idx = int(st.get("follow_idx", -1))
             if not (0 <= self.follow_idx < len(self.pose_objs)):
                 self.follow_idx = -1
@@ -1904,7 +1952,10 @@ class PoseView(QWidget):
             self._refresh_obj_cb()
         finally:
             self._loading = False
-        self._obj_load(self.pose_sel)
+        if self.pose_objs:
+            self._obj_load(self.pose_sel)
+        else:
+            self._obj_clear_ui()
         self._last_bound = tuple(self.watched_names())
         self.canvas.update()
 

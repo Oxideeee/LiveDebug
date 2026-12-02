@@ -6,6 +6,8 @@ from typing import Callable
 
 import numpy as np
 
+from pathlib import Path
+
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -90,7 +93,7 @@ def _make_rate_spins(init_ms: float, min_w: int | None = None) -> tuple[QDoubleS
 
 
 class TargetPopover(QDialog):
-    """Target/ELF/SWD configuration dialog with M3-themed file picker."""
+    """Target/ELF/SWD configuration dialog with workspace presets and M3 file picker."""
 
     def __init__(
         self,
@@ -99,14 +102,25 @@ class TargetPopover(QDialog):
         on_apply: Callable[[dict], None],
         last_dir: Callable[[str], str],
         remember_dir: Callable[[str, str], None],
+        get_presets: Callable[[], dict[str, dict]] | None = None,
+        active_preset: str = "",
+        on_save_preset: Callable[[str, dict], None] | None = None,
+        on_apply_preset: Callable[[str], None] | None = None,
+        on_delete_preset: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("目标配置")
         self.setModal(True)
-        self.setFixedWidth(480)
+        self.setFixedWidth(510)
         self._on_apply = on_apply
         self._last_dir = last_dir
         self._remember_dir = remember_dir
+        self._get_presets = get_presets or (lambda: {})
+        self._on_save_preset = on_save_preset
+        self._on_apply_preset = on_apply_preset
+        self._on_delete_preset = on_delete_preset
+        self._loading_preset = False
+        self._preset_pending_apply = False
 
         st = get_state()
         lay = QVBoxLayout(self)
@@ -119,6 +133,32 @@ class TargetPopover(QDialog):
 
         form = QFormLayout()
         form.setSpacing(10)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        self.preset_cb = QComboBox()
+        self.preset_cb.setToolTip("工作区预设：包含目标 ELF/芯片/SWD、3D 模型与窗口/波形设置")
+        preset_row.addWidget(self.preset_cb, 1)
+
+        self.apply_preset_btn = QPushButton("应用")
+        self.apply_preset_btn.setAutoDefault(False)
+        self.apply_preset_btn.setToolTip("加载选中预设的目标配置与全部桌面组件")
+        self.apply_preset_btn.clicked.connect(self._apply_selected_preset)
+        preset_row.addWidget(self.apply_preset_btn)
+
+        self.save_preset_btn = QPushButton("保存预设")
+        self.save_preset_btn.setObjectName("primary")
+        self.save_preset_btn.setAutoDefault(False)
+        self.save_preset_btn.setToolTip("将当前目标参数、3D 物体及全部桌面组件与观测波形存为预设")
+        self.save_preset_btn.clicked.connect(self._save_current_as_preset)
+        preset_row.addWidget(self.save_preset_btn)
+
+        self.del_preset_btn = QPushButton("删除")
+        self.del_preset_btn.setObjectName("ghost")
+        self.del_preset_btn.setAutoDefault(False)
+        self.del_preset_btn.clicked.connect(self._delete_selected_preset)
+        preset_row.addWidget(self.del_preset_btn)
+        form.addRow("工作区预设", preset_row)
 
         elf_row = QHBoxLayout()
         self.elf_edit = QLineEdit(st["elf"])
@@ -157,6 +197,17 @@ class TargetPopover(QDialog):
         form.addRow("", self.mock_chk)
         lay.addLayout(form)
 
+        self._refresh_presets(active_preset)
+        self.preset_cb.currentIndexChanged.connect(self._on_preset_changed)
+        for sig in (
+            self.elf_edit.textEdited,
+            self.dev_cb.currentTextChanged,
+            self.speed_spin.valueChanged,
+            self.poll_spin.valueChanged,
+            self.mock_chk.toggled,
+        ):
+            sig.connect(self._mark_manual_edit)
+
         btns = QHBoxLayout()
         btns.addStretch(1)
         cancel_b = QPushButton("取消")
@@ -171,6 +222,97 @@ class TargetPopover(QDialog):
         btns.addWidget(ok_b)
         lay.addLayout(btns)
 
+    def _mark_manual_edit(self, *_args) -> None:
+        if not self._loading_preset:
+            self._preset_pending_apply = False
+
+    def _current_target_dict(self) -> dict:
+        return {
+            "elf": self.elf_edit.text().strip(),
+            "device": self.dev_cb.currentText().strip() or "STM32F407IG",
+            "speed": int(self.speed_spin.value()),
+            "poll_ms": float(self.poll_spin.value()),
+            "mock": bool(self.mock_chk.isChecked()),
+        }
+
+    def _refresh_presets(self, select_name: str = "") -> None:
+        presets = self._get_presets()
+        self._loading_preset = True
+        try:
+            self.preset_cb.blockSignals(True)
+            self.preset_cb.clear()
+            self.preset_cb.addItem("(当前 / 自定义)", "")
+            for name in sorted(presets.keys()):
+                self.preset_cb.addItem(name, name)
+            idx = self.preset_cb.findData(select_name) if select_name else 0
+            self.preset_cb.setCurrentIndex(max(0, idx))
+            self.preset_cb.blockSignals(False)
+            self._sync_preset_buttons()
+        finally:
+            self._loading_preset = False
+
+    def _sync_preset_buttons(self) -> None:
+        has_sel = bool(self.preset_cb.currentData())
+        self.apply_preset_btn.setEnabled(has_sel and self._on_apply_preset is not None)
+        self.del_preset_btn.setEnabled(has_sel and self._on_delete_preset is not None)
+        self.save_preset_btn.setEnabled(self._on_save_preset is not None)
+
+    def _on_preset_changed(self, _idx: int) -> None:
+        self._sync_preset_buttons()
+        name = str(self.preset_cb.currentData() or "")
+        if not name:
+            self._preset_pending_apply = False
+            return
+        preset = self._get_presets().get(name)
+        if not isinstance(preset, dict):
+            return
+        t = preset.get("target") or {}
+        self._loading_preset = True
+        try:
+            self.elf_edit.setText(str(t.get("elf", "")))
+            self.dev_cb.setCurrentText(str(t.get("device", "STM32F407IG")))
+            self.speed_spin.setValue(max(100, min(50000, int(t.get("speed", 4000)))))
+            self.poll_spin.setValue(max(0.10, min(5000.0, float(t.get("poll_ms", 4.0)))))
+            self.mock_chk.setChecked(bool(t.get("mock", False)))
+        finally:
+            self._loading_preset = False
+        self._preset_pending_apply = True
+
+    def _apply_selected_preset(self) -> None:
+        name = str(self.preset_cb.currentData() or "")
+        if not name or self._on_apply_preset is None:
+            return
+        self._on_apply_preset(name)
+        self.accept()
+
+    def _save_current_as_preset(self) -> None:
+        if self._on_save_preset is None:
+            return
+        cur_name = str(self.preset_cb.currentData() or "")
+        if not cur_name:
+            elf = self.elf_edit.text().strip()
+            cur_name = Path(elf).stem if elf else (f"Mock-{self.dev_cb.currentText().strip() or 'Demo'}")
+        name, ok = QInputDialog.getText(
+            self,
+            "保存工作区预设",
+            "输入预设名称（将保存目标 ELF/芯片/SWD、3D 模型与观测窗口）：",
+            text=cur_name,
+        )
+        name = name.strip()
+        if not ok or not name:
+            return
+        self._on_save_preset(name, self._current_target_dict())
+        self._refresh_presets(name)
+        self._preset_pending_apply = False
+
+    def _delete_selected_preset(self) -> None:
+        name = str(self.preset_cb.currentData() or "")
+        if not name or self._on_delete_preset is None:
+            return
+        self._on_delete_preset(name)
+        self._refresh_presets("")
+        self._preset_pending_apply = False
+
     def _browse_elf(self) -> None:
         path = ask_open_file(
             self, "选择固件 ELF", self._last_dir("elf"),
@@ -180,15 +322,14 @@ class TargetPopover(QDialog):
             self._remember_dir(path, "elf")
             self.elf_edit.setText(path)
             self.mock_chk.setChecked(False)
+            self._preset_pending_apply = False
 
     def _finish(self) -> None:
-        self._on_apply({
-            "elf": self.elf_edit.text().strip(),
-            "device": self.dev_cb.currentText().strip() or "STM32F407IG",
-            "speed": self.speed_spin.value(),
-            "poll_ms": float(self.poll_spin.value()),
-            "mock": self.mock_chk.isChecked(),
-        })
+        sel_name = str(self.preset_cb.currentData() or "")
+        if self._preset_pending_apply and sel_name and self._on_apply_preset is not None:
+            self._on_apply_preset(sel_name)
+        else:
+            self._on_apply(self._current_target_dict())
         self.accept()
 
 

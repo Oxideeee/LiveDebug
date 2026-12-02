@@ -215,7 +215,7 @@ _CFG_KEYS = (
     "axis", "trail_color", "trail_seconds", "pose_objects", "pose_follow_idx", "pose_follow_rot",
     "hud_x", "hud_y",
     "animations", "wave_line_width", "wave_style", "wave_subplots", "wave_normalize",
-    "workspace_windows",
+    "workspace_windows", "presets", "active_preset",
     "default_poll_ms", "default_speed_khz", "default_wave_hz", "csv_precision",
     "csv_mode", "jlink_hss",
 )
@@ -255,7 +255,8 @@ def load_config() -> dict:
     out = {}
     for k in _CFG_KEYS:
         if k in data and (isinstance(data[k], (str, int, float, bool))
-                          or (k in ("pose_objects", "workspace_windows") and isinstance(data[k], list))):
+                          or (k in ("pose_objects", "workspace_windows") and isinstance(data[k], list))
+                          or (k == "presets" and isinstance(data[k], dict))):
             out[k] = data[k]
     return out
 
@@ -296,6 +297,8 @@ def build_initial_config(available_families: set[str] | None = None,
         "wave_subplots": 1,
         "wave_normalize": False,
         "workspace_windows": [],
+        "presets": {},
+        "active_preset": "",
         "default_poll_ms": 4.0,
         "default_speed_khz": 4000,
         "default_wave_hz": 200,
@@ -311,7 +314,8 @@ def build_initial_config(available_families: set[str] | None = None,
     if int(saved.get("cfg_version", 1)) < 7:
         keep = ("theme", "theme_id", "font_family", "font_size", "log_size", "hist_seconds",
                 "archive", "last_dir", "last_dir_elf", "last_dir_model",
-                "last_dir_csv", "pose_objects", "workspace_windows", "trail_seconds",
+                "last_dir_csv", "pose_objects", "workspace_windows", "presets", "active_preset",
+                "trail_seconds",
                 "animations", "wave_line_width", "wave_style",
                 "default_poll_ms", "default_speed_khz", "default_wave_hz", "csv_precision",
                 "csv_mode", "jlink_hss")
