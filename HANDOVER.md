@@ -1,159 +1,210 @@
-# 交接文档 — live-debug（J-Link 实时变量调试器）
+# 交接文档 — live-debug（J-Link 实时变量调试与 3D 姿态可视化）
 
-> 生成时间：2026-12-01
-> 版本：0.2.0　│　目录：`/home/oxide/live_debug_app`
-> 定位：仿 Ozone 的桌面调试器，**不改固件**，用 J-Link 直接读 RAM，实时看变量 / 波形 / 3D 姿态
+> 本文档面向接手开发或测试的工程师与 AI Agent，记录项目截至代码提交 `0e5b941`（`main` 分支）的**当前进度、完整模块地图、已修改文件、关键技术决策与已知坑位、验证现状，以及下一阶段的剩余待办清单**。
 
 ---
 
-## 0. 一句话现状
+## 1. 项目概况与当前位置
 
-主体功能完整、20 个单测通过、深/浅主题与自绘文件对话框都已落地；
-**真实 J-Link 上的两种连接模式（Download/Attach）和 PyInstaller 打包尚未回归验证**，
-Windows/macOS 未测。
+- **仓库目录**：`/home/oxide/live_debug_app`
+- **版本与架构**：`v0.2.0`（已从早期的 Tkinter 单窗口原型全面演进为 **PySide6 + NumPy/SciPy + OpenGL** 多窗口桌面级调试工作区）
+- **当前代码基线**：`main` 分支最新代码提交为 `0e5b941`（其后提交更新本交接文档并推送至 `origin/main`）
+- **默认运行与测试环境**：
+  - 核心依赖（见 [pyproject.toml](pyproject.toml)）：`PySide6>=6.5`、`numpy>=1.24`、`scipy>=1.10`、`pyelftools>=0.30`；可选依赖 `[jlink]` 与 `[app]`（PyInstaller 打包）
+  - 启动入口：`live_debug.app:main`（`python -m live_debug` 或安装后的 CLI 脚本，详见 [app.py](live_debug/app.py) 与 [pyproject.toml](pyproject.toml)）
+  - 常用构建命令（见 [Makefile](Makefile)）：`make install`、`make install-jlink`、`make app`（`pyinstaller packaging/live_debug.spec`）、`make desktop`、`make uninstall-desktop`
+  - 本机验证环境：`/home/oxide/anaconda3/bin/python3`（无头测试需加 `QT_QPA_PLATFORM=offscreen`）
+  - 持久化配置版本：`build_initial_config()` 使用 `cfg_version=7`（含主题、采样与 `bg_*` 桌面背景及窗口画布透明度设置）
+
+> **Git 提交规范提醒**：后续仓库提交请统一使用**简体中文 commit message**，并在每次改动验证后及时提交并推送至 `origin/main`。
 
 ---
 
-## 1. 快速上手
+## 2. 功能与优化路线图总进度（对照 30 项规划表）
+
+> 对照此前整理的 30 项规划表，目前已彻底完成 **P0 全部 5 项（`#1`–`#5`）**、**P1 中的 `#6`、`#7`（含扩展拟合与频谱分析）、`#10`**，以及 **`#15` 的一半（Halt/Resume 内核暂停）**；并在路线图之外额外完成了**多窗口桌面工作区、3D 姿态渲染加速与异步加载、整体帧率深度优化、自定义桌面背景与画布半透明合成、完整采集生命周期控制**。
+
+| 编号 | 类别 | 功能 / 优化项 | 状态 | 说明与对应 Commit / 模块 |
+| :-: | :--- | :--- | :---: | :--- |
+| **#1** | 采样引擎 | 连续地址块合并读 + 32 位对齐 | **已完成** | `ReadRegion` + `coalesce_read_regions` + `JLinkBackend` `ReadMemEx`（`89e2647`） |
+| **#2** | 采样引擎 | 接入 `JLINK_HSS_*` 硬件高速采样 | **已完成** | 探针支持时启用硬件缓冲批量回传，不支持自动回退 `#1`（`89e2647`） |
+| **#3** | 采样引擎 | 突破 1 ms 周期限制 + 真实采样率/丢帧监控 | **已完成** | 支持目标 Hz / 亚毫秒周期 pacing，记录精确采样时间戳与真实速率监控（`89e2647`） |
+| **#4** | 波形渲染 | 连续 NumPy 存储 + `O(log N)` 二分切窗 + 向量化极值抽稀 | **已完成** | `WatchItem` 环形缓冲+归档+多级 Min/Max 金字塔，`decimate_watch_item`（`2ea6572`、`b6aefbf`、`016e58e`） |
+| **#5** | 历史精度 | 无损原始采样导出与历史缓存策略修复 | **已完成** | CSV/历史保留完整原始时间戳与全精度浮点；标尺高精度自适应 `fmt_dt_interval`（`2ea6572`） |
+| **#6** | 波形分析 | 多子图分栏（1–4 图联动）+ 单通道归一化（0–1） | **已完成** | 支持 1–4 联动子图、加减快捷按钮、空画布多子图网格预览与右键子图管理（`512670b`、`8ed4c4e`） |
+| **#7** | 波形分析 | A/B 双标尺区间测量 & 统计栏 | **已完成 + 扩展** | 支持 `Δt`、`1/Δt Hz`、`B - A`、`RMS/均值/峰峰值`（`dd4625c`）；并扩展了 **8 模型时间函数拟合** `CurveFitDialog`（`89dac4f`、`3510dcc`）与 **A/B 区间频谱分析** `IntervalSpectrumDialog`（`dff3474`） |
+| **#8** | 波形分析 | 示波器 Trigger 触发与 Pre-Trigger 预触发冻结 | **未开始** | 计划支持上升沿/下降沿/阈值/条件表达式触发与触发前后窗口锁存 |
+| **#9** | 波形分析 | 虚拟数学通道（Math Channels） | **未开始** | 计划支持上位机公式派生曲线（如 `a - b`、`atan2(y, x)`、`sqrt(id^2+iq^2)` 等） |
+| **#10** | 波形分析 | 实时 FFT 频谱图 + XY 相平面图 | **已完成** | `FFTView`（多高点自动居中、手动频段）与 `XYPlotView`（支持变量索引直接选通道）（`928e71e`、`def447f`、`54d06a1`） |
+| **#11** | 符号内存 | 多级指针解引用（Pointer Chasing） | **未开始** | [elfsyms.py](live_debug/elfsyms.py) 当前遇指针即止，需扩展动态地址追踪 |
+| **#12** | 符号内存 | 位域（Bitfield）& 枚举名（Enum）解码 | **未开始** | 需解析 `DW_TAG_enumeration_type` 与位偏移解码/写入 |
+| **#13** | 符号内存 | 多进制与特殊格式显示（Hex / Bin / ASCII / Q-format） | **未开始** | 需在 [backend.py](live_debug/backend.py) / [qt_hud.py](live_debug/qt_hud.py) 支持多进制与 Q15/Q24/Q31 定点数缩放 |
+| **#14** | 调参交互 | 安全调参面板（滑块 / `+/-` 步进 / Toggle / 硬限幅） | **未开始** | 替代双击文本改写，支持上下限保护与参数回滚 |
+| **#15** | 底层调试 | 内核控制（Halt / Run / Reset）+ HardFault 诊断 | **部分完成** | **已完成 Halt / Resume**：真机调用 `jlink.halt()`/`jlink.restart()` 与读取 `R15 PC`，Mock 冻结内部仿真时钟并按 `_t0 = now - _last_sample_t` 无断层续采（`0e5b941`）；**未完成**：单发 Reset（Run/Halt）与 HardFault `CFSR/HFSR/MMFAR/BFAR/PC/LR` 栈帧及 ELF 符号诊断 |
+| **#16** | 底层调试 | CMSIS-SVD 外设寄存器视图 & 原始 Memory Hex Dump | **未开始** | 待新增 `.svd` 解析及任意 RAM/Flash 十六进制监视窗口 |
+| **#17** | 工程效率 | ELF 自动监听热重载 + 多工程 Profile + 离线回放 | **未开始** | 待新增 `.elf` 文件变更监听、`.livedebug` 工程配置与 CSV 离线回放 |
+| **#18** | 独家壁垒 | 波形 ↔ 3D 姿态「时间轴双向同步回放（时光机）」 | **未开始** | 利用已有 `WaveView` + `PoseView` 实现游标拖放联动与倍速复盘 |
+| **#19** | 独家壁垒 | 免 ROS「URDF 多连杆关节树」DWARF 直驱数字孪生 | **未开始** | 扩展 [qt_pose.py](live_debug/qt_pose.py) 多关节运动学链 |
+| **#20** | 独家壁垒 | 3D 目标幽灵对照体 + 物理矢量动态箭头 | **未开始** | 扩展 [qt_pose.py](live_debug/qt_pose.py) 半透明幽灵体与力/推力箭头渲染 |
+| **#21** | 独家壁垒 | 控制回路阶跃自动评测 + 幽灵对比曲线（Tuning Studio） | **未开始** | 结合写入与 [qt_wave.py](live_debug/qt_wave.py) 自动计算上升时间/超调量/稳态误差及历史幽灵对比 |
+| **#22** | 独家壁垒 | 异常黑匣子 + Fault 自动写保护停机 + 一键诊断报告 | **未开始** | 依赖 `#8` 触发器 + `#10` FFT + `#15` Fault 捕获 |
+| **#23** | 协同生态 | DWARF 源码行直达 + 本地只读 AI / MCP 调试桥接 | **未开始** | 提取 `DW_AT_decl_file`/`line` 并提供只读本地摘要接口 |
+| **#24** | 探针/协议 | 接入 SEGGER RTT 双向日志 & 高速二进制帧流 | **未开始** | 启用 `vendor/pylink` `rtt_*` 接口 |
+| **#25** | 探针/协议 | 接入 SWO / ITM 硬件追踪（Trace Viewer） | **未开始** | 启用 `pylink` `swo_*` 接口 |
+| **#26** | 探针/协议 | 多探针扩展（`probe-rs` / CMSIS-DAP / ST-Link / OpenOCD） | **未开始** | 引入 `pyocd` / `probe-rs` |
+| **#27** | 探针/协议 | 接入 `XRDAP` 后端（`xrdap-ffi`）支持高采与真无线 | **未开始** | 绑定 `xrdap-ffi` 与硬件探针 |
+| **#28** | 探针/协议 | 串口 / CAN / TCP / UDP 流式协议后端 | **未开始** | 新增流式协议后端 |
+| **#29** | 固件配合 | 可选固件侧环形录制器（Recorder `c/h` 模块） | **未开始** | 面向无 SWO 芯片或电流环的超高速本地录制读出 |
+| **#30** | 底层重构 | 采集与计算内核下沉 Rust（`PyO3` + `gimli` + `probe-rs`） | **未开始** | 长期底层高性能重构目标 |
+
+### 路线图之外已完成的重要工作
+1. **桌面多窗口工作区重构**（`928e71e`、`def447f`、`54d06a1`）：从固定分栏升级为 `WorkspaceStage` + `WorkspaceSubWindow` 桌面系统，支持顶部窗口总栏、8 向拖放缩放、屏幕边缘贴靠分屏、几何动效、空白 3D 窗口、`TargetPopover` 目标工作区预设，以及 `HudWatchOverlay` 浮动观察胶囊（拖拽排序、行内写入、姿态绑定）。
+2. **整体渲染帧率深度优化**（`b6aefbf`、`2339a86`、`016e58e`、`b3589c2`、`c204d8d`）：
+   - 波形从 `QPainterPath` 切换至 `QLineF` 批量绘制，并新增 OpenGL GLSL 4x MSAA 实例化渲染 `_GLWaveRenderer`；
+   - 修复采样线程 GIL 自旋饥饿、消除冗余双重毛玻璃截图与 `O(N)` 表格重建；
+   - 3D 模型改为多进程异步解析与 `.npz` 磁盘缓存、`O(N)` 顶点聚类抽稀、单次合批渲染，并修复暂停时历史轨迹迁移异常；
+   - 整体降低浅色模式与桌面毛玻璃过度亮度，统一 Material 3 视觉体系。
+3. **主背景无条纹渲染与自定义背景设置 + 采集生命周期重塑**（`0e5b941`）：
+   - 解决深色放射渐变 8-bit 色阶条纹问题，引入向量化 `float32` + 交错梯度噪声（IGN）抖动算法；
+   - 在设置中新增 **「桌面背景」第 3 标签页**（图片导入、cover/contain/stretch/center 适应模式、模糊半径 `0–40 px`、背景透明与暗角蒙版、`bg_win_opacity` 子窗画布透明）；
+   - 彻底理顺采集按钮状态机与 MCU 内核级暂停语义。
+
+---
+
+## 3. 代码库全貌与近期已修改文件清单
+
+目前 `live_debug/` 与 `tests/` 合计 **20,818 行 Python 代码**（核心包 18,090 行 + 测试 2,728 行）。
+
+### 3.1 核心包模块地图（`live_debug/`）
+
+| 文件 | 行数 | 核心职责与主要类/符号 |
+| :--- | :---: | :--- |
+| [core.py](live_debug/core.py) | 2175 | 主题色板 `DARK_THEME` / `LIGHT_THEME` / `THEME_PRESETS`；配置持久化 `build_initial_config`（`cfg_version=7`，含 `bg_*`）/`load_config`/`save_config`；DWARF 成员展开 `children_of` / `expandable`；`WatchItem`（环形+归档+Min/Max 金字塔）与 `decimate_watch_item`；A/B 区间统计 `compute_interval_stats` / `fmt_dt_interval`；**8 模型时间函数拟合** `FIT_METHODS` / `extract_interval_xy` / `fit_interval_curve`；CSV 导出 |
+| [backend.py](live_debug/backend.py) | 759 | `Var`、`pack`/`unpack`、`ReadRegion`、`coalesce_read_regions`；`Backend` 协议；`MockBackend`（多频混合信号、`tick`/`halt_core`/`resume_core`/`reset_clock`）；`JLinkBackend`（SWD 合并块读 `ReadMemEx`、硬件高速采样 `JLINK_HSS_*`、`halt_core`/`resume_core`/`is_halted` 及 `R15 PC` 读取） |
+| [elfsyms.py](live_debug/elfsyms.py) | 329 | `Symbol`、`TypeNode`、`list_symbols`、`load_dwarf_types`、`infer_dtype` |
+| [mesh3mf.py](live_debug/mesh3mf.py) | 423 | 3MF/STL 解析、`O(N)` 顶点聚类抽稀、`.npz` 磁盘缓存 |
+| [qt_app.py](live_debug/qt_app.py) | 2146 | `LiveDebugMainWindow` 主控台：采集线程与 `_drain_queue`；连接/停止（不断开并冻结画面）/运行（先清零再开采）/断开（清图并自动恢复停核）；MCU 真停核暂停（`Space`）；多窗口生成、预设恢复与布局控制 |
+| [qt_workspace.py](live_debug/qt_workspace.py) | 1015 | `WorkspaceStage`（桌面背景绘制、环形剔除投影阴影、边缘贴靠提示、动画调度）与 `WorkspaceSubWindow`（标题栏、8 向缩放、半透明画布承载） |
+| [qt_wave.py](live_debug/qt_wave.py) | 2531 | `WaveView`、`WaveCanvasWidget`、OpenGL 实例化渲染 `_GLWaveRenderer`；1–4 联动子图与单通道 0–1 归一化；A/B 双标尺交互与底部统计/拟合/频谱栏；多子图拟合叠加过滤 |
+| [qt_plots.py](live_debug/qt_plots.py) | 1378 | `XYPlotView`（变量索引联动相图）、`FFTView`（多高点居中与手动频段）、`compute_fft_spectrum`、`extract_significant_peaks`、`compute_fft_auto_range` |
+| [qt_pose.py](live_debug/qt_pose.py) | 1978 | `PoseView`、`PoseCanvasWidget`；多进程模型加载、Painter 算法合批 3D 渲染、轨迹暂停迁移修复、空白/预设模型展示 |
+| [qt_hud.py](live_debug/qt_hud.py) | 1019 | `HudWatchOverlay` 悬浮观察胶囊（拖拽、排序、变量行内写入、3D 姿态绑定、从父工作区取半透明背景） |
+| [qt_dialogs.py](live_debug/qt_dialogs.py) | 2308 | `TargetPopover`、`SymbolPaletteDialog`、`HistoryDialog`、`SettingsDialog`（3 标签页：**主题与外观 / 桌面背景 / 采集与存储**）、`_ChannelComboBox` 与 `_sync_combo_items`、`CurveFitDialog`（8 模型参数编辑与防抖自动拟合）、`IntervalSpectrumDialog`（A/B 区间 FFT 与峰表） |
+| [qt_theme.py](live_debug/qt_theme.py) | 1639 | `build_qss`、M3 `QPalette`、`FrostedMenu`、`RightDrawerController`、`paint_frosted_glass`、`prepare_canvas_frame_pix`、`paint_canvas_backdrop` 与 `paint_desktop_backdrop`（`float32` IGN 抖动 + 图片模糊/遮罩缓存）、`invalidate_backdrop_caches` |
+| [app.py](live_debug/app.py) | 76 | `LiveDebugApp` 兼容导出与 `main()` 入口封装 |
+| [filedialog_theme.py](live_debug/filedialog_theme.py) | 289 | 历史 Tk 风格化文件对话框（保留兼容；Qt 端统一使用 `ask_open_file` / `ask_save_file`） |
+| [\_\_init\_\_.py](live_debug/__init__.py) / [\_\_main\_\_.py](live_debug/__main__.py) | 19 / 6 | 版本号 `__version__ = "0.2.0"`、内置 `vendor/` 回退路径配置、`python -m live_debug` 入口 |
+
+### 3.2 自动化测试模块（`tests/`）
+
+| 文件 | 行数 | 覆盖范围 |
+| :--- | :---: | :--- |
+| [test_backend.py](tests/test_backend.py) | 78 | `pack`/`unpack`、Mock 后台读取与变量写入基础校验 |
+| [test_dwarf.py](tests/test_dwarf.py) | 100 | DWARF 类型解析与结构体成员推导 |
+| [test_filedialog.py](tests/test_filedialog.py) | 22 | 历史文件对话框基础校验 |
+| [test_mesh3mf.py](tests/test_mesh3mf.py) | 129 | 3MF 解析与顶点聚类抽稀、缓存逻辑 |
+| [test_pose.py](tests/test_pose.py) | 84 | 欧拉角/四元数矩阵转换与姿态绑定 |
+| [test_sampling_engine.py](tests/test_sampling_engine.py) | 247 | 连续地址块合并读 `coalesce_read_regions`、Mock 时钟暂停/恢复语义 |
+| [test_wave_history_perf.py](tests/test_wave_history_perf.py) | 318 | `WatchItem` 存储/归档/Min-Max 金字塔抽稀、CSV 无损导出与性能基准 |
+| [test_qt_app.py](tests/test_qt_app.py) | 1750 | 主窗口全流程 UI 测试：多子图/归一化、桌面工作区、XY/FFT 视图、A/B 标尺、8 模型拟合、区间频谱、多子图通道下拉防抖、自定义桌面背景、停跑清零与停核暂停回归 |
+
+### 3.3 近期核心 Commit 脉络（从 PySide6 落地至当前）
+
+1. `9f6512d` / `255a9e1`：PySide6 HUD + 3D 姿态初始版本及 README 文档更新
+2. `2ea6572` / `89e2647`：P0 组合落地（`#1` 合并读、`#2` HSS、`#3` 亚毫秒 Hz、`#4` NumPy 金字塔、`#5` 无损历史导出）
+3. `b6aefbf` / `2339a86` / `016e58e` / `b3589c2`：波形 `QLineF`/GLSL 实例化渲染、消除 GIL 自旋与双重截图、多进程 3D 加载与 `.npz` 缓存
+4. `512670b` / `8ed4c4e`：`#6` 1–4 联动多子图分栏 + 单通道 0–1 归一化 + 空画布网格管理
+5. `928e71e` / `def447f` / `54d06a1` / `c204d8d`：桌面多窗口工作区、`#10` XY 相图 + FFT 频谱、暗夜微光背景与整体帧率大幅优化
+6. `dd4625c`：`#7` 波形 A/B 双标尺区间测量与底部统计栏
+7. `89dac4f`：在 A/B 区间统计栏新增 8 种时间函数模型拟合与波形叠加渲染
+8. `dff3474`：新增 A/B 区间频谱分析（`📊 频谱分析`），修复所有 `QAction.triggered(bool)` 参数陷阱并增强高斯/正弦/指数/幂函数拟合收敛精度
+9. `3510dcc`：修复多子图拟合后 15 Hz `_on_cursor_stats` 重置通道下拉框导致无法切换通道的 bug，并增加多子图拟合曲线按子图归属过滤
+10. `0e5b941`：修复主背景条纹、增加桌面背景设置第 3 标签页与画布半透明合成、重塑「停止/运行/断开」清零逻辑，并完成 `#15` MCU 内核级 Halt/Resume 暂停机制
+
+---
+
+## 4. 关键技术决策与已解决的重要坑位
+
+### 4.1 渲染、图像与合成体系
+1. **无条纹背景合成（Band-Free Backdrop）**：
+   - 原 `QRadialGradient` 8-bit 渲染在深色暗夜背景上会出现明显同心圆色阶条纹。
+   - 改为在 `paint_desktop_backdrop` / `paint_canvas_backdrop` 中采用 **向量化 `float32` 光晕计算 + 交错梯度噪声（Interleaved Gradient Noise, IGN）抖动** 后量化，彻底消除色阶环；
+   - 背景图与透明度/暗角蒙版分离缓存（`invalidate_backdrop_caches` / `_BG_IMG_CACHE`），拖动滑块时无需重复执行耗时的图片高斯模糊与重采样。
+2. **子窗画布半透明合成（`bg_win_opacity < 100`）**：
+   - 子窗画布半透明时，必须关闭 `WA_OpaquePaintEvent`，将离屏帧缓存 `_frame_pix` 以 `Qt.transparent` 填充，并在 `paint_canvas_backdrop` 中使用 `QPainter.CompositionMode_Source` 清透底色，否则残影会逐帧叠加；
+   - `WorkspaceStage` 对非矩形圆角子窗使用 **区域差集环形投影**（仅在窗口外围绘制阴影而不渗入半透明画布内部）；
+   - `HudWatchOverlay` 作为工作区悬浮胶囊，参考背景已修正为指向父级 `WorkspaceStage`，避免与底层子窗透明冲突。
+3. **高帧率保障要点**：
+   - 波形绘制在 CPU 端采用 `QLineF` 批量提交，GPU 端通过 `_GLWaveRenderer` 使用 4x MSAA 与 GLSL 实例化渲染；
+   - `WatchItem` 存储分层为 **高精度最近环形缓冲 + 历史归档段 + 多级 Min/Max 金字塔**，绘图与 A/B 截取均为 `O(log N)`；
+   - 3D 网格通过多进程预处理与 `.npz` 缓存落盘，彻底避免大 3MF/STL 解析阻塞主 UI 线程。
+
+### 4.2 Qt / PySide6 / Shiboken 坑位记录（后续修改务必注意）
+1. **`QMenu.addAction` Lambda 默认参数陷阱（`dff3474`）**：
+   - Qt 的 `QAction.triggered(bool checked = False)` 会向 Python lambda 传入第 1 个位置参数 `bool`。
+   - **规范**：所有菜单动作 lambda 若需绑定循环变量或默认参数，必须显式保留首位布尔占位（如 `lambda _chk=False, key=k: ...`），否则 `checked` 会覆盖第一个默认参数导致点击毫无反应（此前高斯拟合菜单无响应即由此引发）。
+2. **高频定时刷新冲毁下拉弹窗（`3510dcc`）**：
+   - `_on_cursor_stats` 以约 15 Hz 周期性执行，若直接调用 `var_cb.clear()` 重建选项，会在用户展开下拉菜单或切换通道的瞬间强行关闭弹出列表并重置索引。
+   - **规范**：使用 `_ChannelComboBox`、`view().isVisible()` 检测弹窗展开状态、`_sync_combo_items` 原地同步，并通过 `_last_ab_key` / `_last_ab_vars` 做变更差分门控；多子图叠加拟合线也按当前子图通道列表 `ov_name in sp_items` 过滤显示。
+3. **QSS 无选择器通配覆盖子控件（`0e5b941`）**：
+   - 在容器上写裸 `setStyleSheet("background: transparent;")` 会无差别继承并破坏内部的 `QPushButton#primary` 等控件样式；必须严格使用对象选择器限定作用域（例如 `QWidget#settingsTab { background: transparent; }`）。
+4. **测试补丁虚函数分派（`FrostedMenu.exec`）**：
+   - 由于 Shiboken 对 C++ 虚函数的分派机制，测试中不要去 monkeypatch 基类 `QMenu.exec`，而应直接 patch `FrostedMenu.exec`。
+
+### 4.3 数学拟合与频谱分析精度
+1. **A/B 区间 8 模型时间函数拟合（`core.py` `fit_interval_curve`）**：
+   - 统一以相对区间起点时间 `Δt = t - t_A` 建模，支持 `linear`、`poly`、`sine`、`damped_sine`、`exp`、`log`、`power`、`gaussian` 共 8 类模型；
+   - 针对 `sine` / `damped_sine` / `gaussian` / `exp` / `power` 等对初值敏感的非线性模型，引入**基于线性最小二乘或 FFT 主频的多种子预条件初始化 + 有界 `scipy.optimize.curve_fit`**，并在 `CurveFitDialog` 中做了参数调节防抖自动拟合。
+2. **A/B 区间频谱分析（`qt_dialogs.py` `IntervalSpectrumDialog`）**：
+   - 严格切片 `[t_a, t_b]` 区间内真实采样时间与数值执行去直流、加窗与高零填充 FFT，仅针对当下选中窗口片段识别显著频率峰值，不混入区间外历史波形。
+
+### 4.4 采集生命周期与 MCU 内核级暂停语义（`0e5b941`）
+- **停止（`■ 停止`）**：停止采集循环并冻结当前画面与统计数据，**保持探针/Mock 连接不断开**，方便随时查看历史或准备下一次重测。
+- **运行（`▶ 运行`）**：运行前先清零各视图旧曲线/历史缓存与时钟基准，再立即开始全新一轮采集。
+- **断开（`断开`）**：若 MCU 当前处于 Halt 停核状态则先自动恢复运行（`resume_core()`），随后关闭探针连接并清空绘图界面。
+- **暂停（`Space` / 暂停按钮）—— 真内核级停机**：
+  - `JLinkBackend` 调用 `jlink.halt()` 真正挂起单片机内核，记录当前 `R15 PC`；恢复时调用 `jlink.restart()`；
+  - `MockBackend` 冻结内部仿真时钟；
+  - 恢复采集时，以 `_t0 = now - _last_sample_t` 重新锚定时间基准，使得时间轴在暂停期间**零断层、零跳变**无缝衔接。
+
+---
+
+## 5. 当前验证状态
+
+自动化全量测试命令：
 
 ```bash
-cd /home/oxide/live_debug_app
-
-# 必须用系统 Python（Tk 8.6 需要 fontconfig，anaconda 的 Tk 中文会乱码）
-/usr/bin/python3 -m pip install -e .
-/usr/bin/python3 -m pip install -e ".[jlink]"     # 需要连真机时
-
-live-debug                                        # 或 /usr/bin/python3 -m live_debug
-live-debug --elf build/xxx.elf --theme dark
-python install_desktop.py                         # 装到应用菜单
+QT_QPA_PLATFORM=offscreen /home/oxide/anaconda3/bin/python3 -m unittest discover -s tests -v
 ```
+- 最近一次实测已确认全部 **50 项** 自动化测试通过（0 失败，0 跳过）。
 
-配置：`~/.config/live_debug/config.json`（29 个键，含 `cfg_version` 迁移）。
-
----
-
-## 2. 功能清单（当前）
-
-- **符号**：ELF `.symtab` + DWARF 类型，结构体/数组可展开（`demo_pid.Kp`、`q[0]`、嵌套结构体数组）。
-- **监视表**：双击加入；**值列内联编辑**（Enter 写入 / Esc 取消 / 失焦提交）；**颜色列**双击换色。
-- **连接**：`● 连接 ▾` 两个模式 —— `Download & Reset Program` / `Attach to Running Program`。
-- **波形**：原生 Canvas 绘制；显示频率 1–1000 Hz、Fit width、时间窗、每波颜色、描点/阶跃、拖动回看、悬停读数、Y 缩放三模式。
-- **历史**：默认全精确保存（可开"归档压缩"）；Ozone 格式 CSV 导出。
-- **3D 姿态**：6 种输入（四元数单变量/四分量的、欧拉角单变量/三分量、旋转矩阵 9 元、4×4 HTM 16 元）+ 位置；多物体 ≤10（正方体/球/文件）；3MF/STL 逐面材质色；每物体轨迹与颜色；左键旋转、右键平移、滚轮缩放。
-- **主题**：VS Code 深色/浅色，设置对话框可改字体/字号/颜色。
+**尚未在真实硬件 / 打包环境执行的验证项**：
+1. **真实 J-Link 硬件端到端联调**：`ReadMemEx` 合并读、`JLINK_HSS_*` 硬件采样退回路径、真芯片 `halt_core()` / `R15 PC` 读取 / `resume_core()`（`jlink.restart()`）表现。
+2. **跨平台打包验证**：`make app`（PyInstaller）成品可执行文件在 Linux / Windows / macOS 的启动与运行时验证（特别是 `bg_win_opacity` 半透明与 OpenGL 上下文兼容性）。
 
 ---
 
-## 3. 架构与数据流
+## 6. 剩余待办事项（按推荐优先级排序）
 
-```
-┌──────────── 主线程（Tk）────────────┐        ┌──── 轮询线程 ────┐
-│ UI 构建 / 绘制 / after 定时器        │◀──────│ backend.read()   │
-│ 波形、3D、表格都用 after 消费快照    │ 快照   │ 按 poll_ms 节拍   │
-└──────────────────────────────────────┘        └──────────────────┘
-        ▲                                              │
-        │ J-Link / Mock                                │
-   backend.py（JLinkBackend / MockBackend）────────────┘
-```
+### 近期最高优先级（紧接当前进度）
+1. **完成 `#15` 剩余一半：MCU Reset（Run/Halt）与 HardFault 一键诊断**
+   - 在 `Backend` / `JLinkBackend`（及 `MockBackend` 模拟桩）补充单片机复位能力与界面单发复位入口（区分 Reset & Run 与 Reset & Halt）；
+   - 新增 HardFault 现场读取与诊断：读取 Cortex-M `CFSR`、`HFSR`、`MMFAR`、`BFAR` 及异常压栈帧（`PC`、`LR` 等），结合已加载 `.elf` 的 DWARF/符号表解析所在函数与源码位置，给出可读故障报告。
+2. **真实 J-Link 实体芯片回归验证**：验证 `#1`–`#3`、`#15`（Halt / Resume / Reset）及高刷连续采集的稳定性。
 
-关键点：**Tk 只能在主线程碰**。轮询线程只往 `_snapshot` 写数据，主线程用 `after()` 取，避免 `RuntimeError: main thread is not in main loop` / `Tk var` 跨线程崩溃。
+### 中期高价值 P1 功能补齐（建议顺序）
+3. **`#8` 示波器 Trigger 触发与 Pre-Trigger 预触发冻结**：利用现有 `WatchItem` 环形缓冲能力，在采集引擎后置触发判断状态机（上升沿/下降沿/阈值/简单表达式），触发后采集完后窗长度即自动冻结并定位到触发零点。
+4. **`#9` 虚拟数学通道（Math Channels）**：基于安全 AST 表达式求值支持多变量运算、滤波与微积分，并直接参与波形绘制、XY 相图、FFT 与 A/B 统计拟合。
+5. **`#11`–`#13` DWARF 与符号格式增强**：在 [elfsyms.py](live_debug/elfsyms.py) / [qt_hud.py](live_debug/qt_hud.py) 中陆续补齐多级指针解引用、Bitfield 位域与 Enum 枚举名解码，以及 Hex / Bin / ASCII / Q-format（Q15/Q24/Q31）格式化切换与写入。
+6. **`#14` 安全调参面板**：提供步进微调、硬限幅上下限防飞车与一键回滚。
+7. **`#16` CMSIS-SVD 外设寄存器视图 & Memory Hex Dump** 与 **`#17` ELF 热重载 / `.livedebug` 工程文件 / 离线 CSV 回放**。
 
-### 模块地图
-
-| 文件 | 行数 | 职责 |
-|---|---|---|
-| `live_debug/app.py` | ~3700 | 全部 UI 与业务：`LiveDebugApp`（429）、`_build_ui`（596）、plots（848）、backend（1120）、DWARF（1344）、tree 展开（1419）、symbols（1503）、polling（1702）、plots 绘制（1916）、波形拖动（2260）、历史/CSV（2352）、多物体 3D（2978）、设置（3359/3526）、`main()`（3720+） |
-| `live_debug/backend.py` | 290 | `Var`、`pack_value/unpack_value`、`MockBackend`、`JLinkBackend` |
-| `live_debug/elfsyms.py` | 340 | `Symbol`、`TypeNode`、`list_symbols`、`load_dwarf_types`（DWARF 解析）、`infer_dtype` |
-| `live_debug/filedialog_theme.py` | 300 | 自绘主题化文件对话框 `ThemedFileDialog` + `ask_file()` |
-| `live_debug/mesh3mf.py` | 240 | 3MF/STL 解析、顶点聚类抽稀、逐面颜色 |
-| `tests/` | — | 20 个单测：DWARF/展开、3MF/STL、姿态数学、文件对话框 |
-
----
-
-## 4. 关键设计决策（含理由）
-
-1. **波形用 Tk Canvas 自绘，不用 matplotlib**
-   matplotlib 整图重绘实测 52 FPS，且在 250 Hz 轮询下 `draw_idle` 会被事件循环饿死；改 Canvas 后 113 FPS，且能逐像素列画 min/max 包络。
-
-2. **文件对话框自绘（`filedialog_theme.py`）**
-   Tk 原生 `TkFDialog` 的文件区是 Canvas + 大量经典控件，`option_add` 盖不住、`ttk` 样式也管不到；改成 `ttk.Toplevel` 自绘后深浅色完全一致。
-
-3. **值内联编辑而非弹窗**
-   需求原话："直接在值那个窗口内修改，这样也方便我从值内提取值"。用 `watch_tree.bbox(iid, "#3")` + `place()` 覆盖单元格；结构体行禁用（只读 hex）。
-
-4. **连接双模式**
-   `Download & Reset` = 连接后 `reset()` + `go()`；`Attach` = 只连接不复位。UI 上是一个 `tk.Button` + `tk_popup`（`tk.Menubutton` 在本机 Tk 下点了不弹，已踩过）。
-
-5. **3D 用 Canvas 正交投影，不用 matplotlib 3D**
-   需要拖拽旋转/平移、多物体、逐面着色、轨迹；matplotlib 3D 的交互和性能都不合适。
-
-6. **历史默认全精确**
-   保证任意时间窗、悬停、CSV 都是原始样本；内存换正确性。1000 Hz 下每变量约 0.8 GB/小时，需要时开"归档压缩"。
-
-7. **配置 29 键 + `cfg_version` 迁移**
-   主题色全部落盘，迁移时保留非颜色键、丢弃旧色值（否则换主题换不干净）。
-
-8. **轮询节拍对齐**
-   按 `poll_ms` 对齐计时，读慢时顺延、落后太多自动跳拍，不漂移、不追发。
-
----
-
-## 5. 最近改动（2026-11-20 这一批）
-
-| 文件 | 内容 |
-|---|---|
-| `live_debug/app.py` | ① 补 `import re`（修复"停止再开始后 3D 重绘报 `name 're' is not defined`"）；② `_last_dir(kind)`：ELF/模型/CSV 独立记忆；③ 连接菜单（Download/Attach）；④ 3D 右键平移 `_panx/_pany`；⑤ 值内联编辑；⑥ 色块改 22×14 Canvas（原 `tk.Button("■")` 字号一大就巨大，且与 `边长` 同排放不下点不到） |
-| `live_debug/filedialog_theme.py` | 新增：自绘主题化文件对话框，替代原生 `askopenfilename` |
-| `tests/test_filedialog.py` | 新增：模式匹配 + 大小格式化（修 1.6 MB 显示成 0.0 MB 的 ÷1024 错误） |
-| `README.md` | 补连接模式、内联编辑、3D 四种输入、独立目录、自绘对话框 |
-
----
-
-## 6. 验证状态
-
-- `python -m unittest discover -s tests -q` → **20 tests OK**
-- 截图：`media/filedialog_dark.png` / `filedialog_light.png` / `pose_swatch.png` / `app_vscode_dark.png` 等
-- Mock 后端下：连接、开始/暂停/停止、内联写值、3D 多物体、波形绘制均正常
-- **未验证**：真实 J-Link 的 Download/Attach 两模式、PyInstaller 产物、Windows/macOS
-
----
-
-## 7. 已知问题与限制
-
-1. **内存**：1000 Hz 全精确保存会线性增长，长时间采集需开归档压缩或缩短时间窗。
-2. **采样率**：J-Link 实读速率随变量数量下降，界面显示的"采样 Hz"才是真值。
-3. **自绘对话框**：不支持多选、没有侧边栏/最近位置；只按文件类型过滤。
-4. **HTM 位置 vs 位置栏**：HTM 模式会取矩阵 3/7/11 作为位置，但"位置"栏填了值时优先——文档里要提醒。
-5. **Tk 8.6 无 fontconfig**：必须用 `/usr/bin/python3`，否则中文方块。
-6. **`tk.Menubutton` 在本机 Tk 下不弹菜单**（已用 Button+popup 绕过）。
-7. **`choose_color` 的 grab**：窗口未映射时 `grab_set` 会抛 `TclError: grab failed: window not viewable`，必须 `wait_visibility` 后再 grab。
-
----
-
-## 8. 待办
-
-**P0（回归）**
-1. 真实 J-Link 上验证 Download & Reset / Attach 两种模式（尤其 Attach 不能复位目标）。
-2. 重新跑一次 PyInstaller 打包（`make app`），确认新加的 `filedialog_theme.py` 被打进去。
-3. 在 Windows 上至少跑一次（字体/桌面图标路径是 Linux 专用）。
-
-**P1（体验）**
-4. 波形分组/多 Y 轴、自动缩放、导出 PNG。
-5. 监视表搜索/过滤框。
-6. 自绘对话框记住上次目录、支持"最近位置"。
-7. 3D 轨迹点的抽稀（长时间采集轨迹会很长）。
-
-**P2（扩展）**
-8. 后端插件化（OpenOCD / pyOCD），现在只有 J-Link + Mock。
-9. 脚本接口（headless 读变量 / 批量导出），便于自动化测试。
-
----
-
-## 9. 陷阱清单
-
-- 截图必须用 `winfo_rootx/rooty` + `winfo_width/height` 取 bbox（`winfo_id` 不是顶层窗口）。
-- 冒烟测试要 `root.update()` 泵事件；`sleep` 会卡住 `after` 回调。
-- 原生文件对话框是模态、自带事件循环，测试时要用 `after()` 定时截图再 `destroy` 它。
-- 主题切换后要 `_apply_cfg()` 重新配置 ttk 样式（clam 的 Treeview 白边需 `lightcolor/darkcolor/bordercolor`）。
-- 值写入整型 dtype 前要 `int(round(v))`，否则 `struct.pack` 报 "required argument is not an integer"。
+### 长期壁垒 P2 & 架构扩展 P3
+8. **P2 波形+3D 独家协同功能**：
+   - `#18` 波形 ↔ 3D 姿态「时间轴双向同步回放（时光机）」
+   - `#19` URDF 多连杆关节树、`#20` 3D 目标幽灵对照体 + 物理矢量动态箭头
+   - `#21` 阶跃响应自动评测与幽灵对比曲线
+   - `#22` 异常黑匣子 + Fault 写保护停机 + 一键诊断报告
+   - `#23` DWARF 源码行直达 + 本地只读 AI/MCP 调试桥接
+9. **P3 多协议后端与内核重构**：
+   - `#24` SEGGER RTT、`#25` SWO/ITM Trace、`#26` 多探针（`probe-rs`/CMSIS-DAP/ST-Link）、`#27` XRDAP、`#28` 串口/CAN/TCP/UDP 流式协议、`#29` 固件录制器、`#30` Rust 核心下沉。
