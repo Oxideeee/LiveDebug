@@ -1139,6 +1139,101 @@ def sample_at(item: WatchItem, t: float, render_style: str = "阶跃") -> float 
     return sample_near(item, t)
 
 
+def fmt_dt_interval(dt_sec: float) -> tuple[str, str]:
+    """Format cursor time delta (signed) and equivalent frequency 1/|dt|."""
+    abs_dt = abs(float(dt_sec))
+    sign = "-" if dt_sec < -1e-12 else ("+" if dt_sec > 1e-12 else "")
+    if abs_dt < 1e-6:
+        dt_str = f"{sign}{abs_dt * 1e9:.1f} ns" if abs_dt >= 1e-9 else "0.00 ms"
+    elif abs_dt < 1e-3:
+        dt_str = f"{sign}{abs_dt * 1e6:.1f} µs"
+    elif abs_dt < 1.0:
+        dt_str = f"{sign}{abs_dt * 1e3:.2f} ms"
+    else:
+        dt_str = f"{sign}{abs_dt:.4f} s"
+    if abs_dt <= 1e-9:
+        freq_str = "∞ Hz"
+    else:
+        f_hz = 1.0 / abs_dt
+        if f_hz >= 1000.0:
+            freq_str = f"{f_hz / 1000.0:.2f} kHz"
+        elif f_hz >= 10.0:
+            freq_str = f"{f_hz:.2f} Hz"
+        else:
+            freq_str = f"{f_hz:.3f} Hz"
+    return dt_str, freq_str
+
+
+def compute_interval_stats(
+    item: WatchItem,
+    t_a: float,
+    t_b: float,
+    render_style: str = "阶跃",
+) -> dict[str, float | int | None] | None:
+    """Compute cursor values at t_a/t_b, B - A difference, and interval Mean/RMS/Min/Max/Pk-Pk."""
+    val_a = sample_at(item, t_a, render_style)
+    val_b = sample_at(item, t_b, render_style)
+    delta = (
+        float(val_b - val_a)
+        if (val_a is not None and val_b is not None and np.isfinite(val_a) and np.isfinite(val_b))
+        else None
+    )
+
+    t0, t1 = (float(t_a), float(t_b)) if t_a <= t_b else (float(t_b), float(t_a))
+    ts = item.times_view()
+    disp = item.disp_view()
+    vals = np.empty(0, dtype=np.float64)
+    if len(ts) > 0:
+        i0 = int(np.searchsorted(ts, t0, side="left"))
+        i1 = int(np.searchsorted(ts, t1, side="right"))
+        if i1 > i0:
+            sub = disp[i0:i1]
+            ok = np.isfinite(sub)
+            if ok.any():
+                vals = sub[ok]
+
+    filled = False
+    if len(vals) > 0:
+        vmin = float(vals.min())
+        vmax = float(vals.max())
+        mean_v = float(vals.mean())
+        rms_v = float(np.sqrt(np.mean(vals * vals)))
+        n_pts = int(len(vals))
+        filled = True
+    elif item._arch:
+        buckets = [b for b in item._arch if t0 <= b[0] <= t1]
+        if buckets:
+            vmin = float(min(b[1] for b in buckets))
+            vmax = float(max(b[2] for b in buckets))
+            l_arr = np.array([b[3] for b in buckets], dtype=np.float64)
+            mean_v = float(l_arr.mean())
+            rms_v = float(np.sqrt(np.mean(l_arr * l_arr)))
+            n_pts = len(buckets)
+            filled = True
+    if not filled:
+        pts = [v for v in (val_a, val_b) if v is not None and np.isfinite(v)]
+        if not pts:
+            return None
+        p_arr = np.array(pts, dtype=np.float64)
+        vmin = float(p_arr.min())
+        vmax = float(p_arr.max())
+        mean_v = float(p_arr.mean())
+        rms_v = float(np.sqrt(np.mean(p_arr * p_arr)))
+        n_pts = len(pts)
+
+    return {
+        "n": n_pts,
+        "val_a": val_a,
+        "val_b": val_b,
+        "delta": delta,
+        "mean": mean_v,
+        "rms": rms_v,
+        "min": vmin,
+        "max": vmax,
+        "p2p": float(vmax - vmin),
+    }
+
+
 def hist_rate(item: WatchItem, display_hz: float | None = None) -> tuple[float, float]:
     """Compute actual capture rate (and fallback/display rate when requested)."""
     ts = item.times_view()

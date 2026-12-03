@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -45,7 +46,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .core import WatchItem, _fmt_probe_val, _fmt_y, decimate_watch_item, sample_at
+from .core import (
+    WatchItem,
+    _fmt_probe_val,
+    _fmt_y,
+    compute_interval_stats,
+    decimate_watch_item,
+    fmt_dt_interval,
+    sample_at,
+)
 from .qt_theme import (
     RightDrawerController,
     choose_color_qt,
@@ -464,10 +473,16 @@ class WaveCanvasWidget(QWidget):
         self.channel_norm: dict[str, bool] = {}
         self.on_subplot_count_changed: Callable[[int], None] | None = None
         self.on_channel_meta_changed: Callable[[], None] | None = None
+        self.on_cursor_stats: Callable[[dict | None], None] | None = None
 
         self._pan_off = 0.0
         self._hover_x: float | None = None
         self._markers: list[float] = []
+        self._cursor_a: float | None = None
+        self._cursor_b: float | None = None
+        self._drag_marker_role: str | None = None
+        self._marker_badges: list[tuple[int, QRectF, float, str]] = []
+        self._last_stats_emit_t: float = 0.0
         self._drag: tuple[float, float] | None = None
         self._view: tuple[float, float, float, int, int, int, int] | None = None
         self._panes: list[tuple[int, float, float, float, float]] = []
@@ -611,8 +626,170 @@ class WaveCanvasWidget(QWidget):
         self._pan_off = 0.0
         self._hover_x = None
         self._markers.clear()
+        self._cursor_a = None
+        self._cursor_b = None
+        self._drag_marker_role = None
+        self._marker_badges.clear()
         self._view = None
+        self._emit_cursor_stats(force=True)
         self.update()
+
+    def _sync_ab_cursors(self) -> None:
+        """Keep A/B cursor timestamps valid against sorted _markers."""
+        if not self._markers:
+            self._cursor_a = None
+            self._cursor_b = None
+            return
+        if len(self._markers) == 1:
+            self._cursor_a = self._markers[0]
+            self._cursor_b = None
+            return
+
+        def _match(target: float | None) -> float | None:
+            if target is None:
+                return None
+            for tm in self._markers:
+                if abs(tm - target) <= 1e-12:
+                    return tm
+            return None
+
+        ma = _match(self._cursor_a)
+        mb = _match(self._cursor_b)
+        if ma is None:
+            ma = next((m for m in self._markers if mb is None or abs(m - mb) > 1e-12), self._markers[0])
+        if mb is None or abs(mb - ma) <= 1e-12:
+            mb = next((m for m in self._markers if abs(m - ma) > 1e-12), None)
+        self._cursor_a = ma
+        self._cursor_b = mb
+
+    def ab_pair(self) -> tuple[float, float] | None:
+        if self._cursor_a is not None and self._cursor_b is not None:
+            return self._cursor_a, self._cursor_b
+        return None
+
+    def _marker_role(self, idx: int, tm: float) -> str:
+        if self._cursor_a is not None and abs(tm - self._cursor_a) <= 1e-12:
+            return "A"
+        if self._cursor_b is not None and abs(tm - self._cursor_b) <= 1e-12:
+            return "B"
+        return f"M{idx + 1}"
+
+    def add_marker(self, tm: float) -> None:
+        t_val = float(tm)
+        self._markers.append(t_val)
+        self._markers.sort()
+        self._sync_ab_cursors()
+        self._emit_cursor_stats(force=True)
+        self.update()
+
+    def remove_marker(self, idx: int) -> None:
+        if 0 <= idx < len(self._markers):
+            self._markers.pop(idx)
+            self._sync_ab_cursors()
+            self._emit_cursor_stats(force=True)
+            self.update()
+
+    def clear_markers(self) -> None:
+        self._markers.clear()
+        self._cursor_a = None
+        self._cursor_b = None
+        self._drag_marker_role = None
+        self._marker_badges.clear()
+        self._emit_cursor_stats(force=True)
+        self.update()
+
+    def set_marker_role(self, idx: int, role: str) -> None:
+        if not (0 <= idx < len(self._markers)):
+            return
+        tm = self._markers[idx]
+        if role == "A":
+            if self._cursor_b is not None and abs(tm - self._cursor_b) <= 1e-12:
+                self._cursor_b = self._cursor_a
+            self._cursor_a = tm
+        elif role == "B":
+            if self._cursor_a is not None and abs(tm - self._cursor_a) <= 1e-12:
+                self._cursor_a = self._cursor_b
+            self._cursor_b = tm
+        self._sync_ab_cursors()
+        self._emit_cursor_stats(force=True)
+        self.update()
+
+    def swap_ab_cursors(self) -> None:
+        if self._cursor_a is not None and self._cursor_b is not None:
+            self._cursor_a, self._cursor_b = self._cursor_b, self._cursor_a
+            self._emit_cursor_stats(force=True)
+            self.update()
+
+    def place_default_ab(self) -> None:
+        """Place A and B cursors at 25% and 75% of visible signal span inside the current window."""
+        items = self._filtered_items(visible_only=True, with_data=True)
+        d_lo = d_hi = None
+        if items:
+            d_hi = max((float(it.times_view()[-1]) if it.sample_count > 0 else float(it._arch[-1][0])) for it in items)
+            d_lo = min(
+                (float(it._arch[0][0]) if it._arch else (float(it.times_view()[0]) if it.sample_count > 0 else 0.0))
+                for it in items
+            )
+        if self._view is not None:
+            v_lo, v_hi = float(self._view[0]), float(self._view[1])
+            if d_lo is not None and d_hi is not None:
+                eff_lo = max(v_lo, d_lo)
+                eff_hi = min(v_hi, d_hi)
+                if eff_hi > eff_lo + 1e-4:
+                    lo, hi = eff_lo, eff_hi
+                else:
+                    lo, hi = v_lo, v_hi
+            else:
+                lo, hi = v_lo, v_hi
+        elif d_lo is not None and d_hi is not None:
+            hi = d_hi
+            lo = max(d_lo, hi - max(0.2, self.win_secs))
+        else:
+            lo, hi = 0.0, max(0.2, self.win_secs)
+        span = max(1e-4, hi - lo)
+        self._markers = [lo + 0.25 * span, lo + 0.75 * span]
+        self._cursor_a = self._markers[0]
+        self._cursor_b = self._markers[1]
+        self._emit_cursor_stats(force=True)
+        self.update()
+
+    def measure_ab_snapshot(self, items: list[WatchItem] | None = None) -> dict | None:
+        """Compute A/B cursor header delta & per-channel interval metrics."""
+        pair = self.ab_pair()
+        if pair is None:
+            return None
+        t_a, t_b = pair
+        dt_sec = t_b - t_a
+        dt_str, freq_str = fmt_dt_interval(dt_sec)
+        if items is None:
+            items = self._filtered_items(visible_only=True, with_data=True)
+        rows: list[dict] = []
+        for it in items:
+            st = compute_interval_stats(it, t_a, t_b, self.render_style)
+            if st is None:
+                continue
+            rows.append({
+                "name": it.var.name,
+                "color": it.color,
+                **st,
+            })
+        return {
+            "t_a": t_a,
+            "t_b": t_b,
+            "dt": dt_sec,
+            "dt_str": dt_str,
+            "freq_str": freq_str,
+            "rows": rows,
+        }
+
+    def _emit_cursor_stats(self, items: list[WatchItem] | None = None, force: bool = False) -> None:
+        if self.on_cursor_stats is None:
+            return
+        now = time.monotonic()
+        if not force and (now - self._last_stats_emit_t) < 1.0 / 15.0:
+            return
+        self._last_stats_emit_t = now
+        self.on_cursor_stats(self.measure_ab_snapshot(items))
 
     def _pixel_to_time(self, x: float) -> float | None:
         if self._view is None:
@@ -621,6 +798,21 @@ class WaveCanvasWidget(QWidget):
         if not (left <= x <= self.width() - right) or xw <= 1.0:
             return None
         return lo + (x - left) / xw * (hi - lo)
+
+    def _pixel_to_time_clamped(self, x: float) -> float | None:
+        if self._view is None:
+            return None
+        lo, hi, xw, left, right, _top, _bot = self._view
+        if xw <= 1.0:
+            return None
+        cx = max(float(left), min(float(self.width() - right), float(x)))
+        return lo + (cx - left) / xw * (hi - lo)
+
+    def _hit_marker_badge(self, pos: QPointF) -> str | None:
+        for idx, rect, _tm, role in reversed(self._marker_badges):
+            if rect.adjusted(-4.0, -3.0, 4.0, 4.0).contains(pos):
+                return role if role in ("A", "B") else f"idx:{idx}"
+        return None
 
     def _find_near_marker(self, x: float, tol_px: float = 9.0) -> int:
         if self._view is None or not self._markers:
@@ -641,20 +833,28 @@ class WaveCanvasWidget(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
+            pos = event.position()
+            role = self._hit_marker_badge(pos)
+            if role is None and (event.modifiers() & Qt.ShiftModifier):
+                hit = self._find_near_marker(float(pos.x()), tol_px=8.0)
+                if hit >= 0:
+                    r = self._marker_role(hit, self._markers[hit])
+                    role = r if r in ("A", "B") else f"idx:{hit}"
+            if role is not None:
+                self._drag_marker_role = role
+                self.setCursor(Qt.SizeHorCursor)
+                return
             self._drag = (event.position().x(), self._pan_off)
             self.setCursor(Qt.ClosedHandCursor)
         elif event.button() == Qt.MiddleButton:
             x = float(event.position().x())
             hit = self._find_near_marker(x)
             if hit >= 0:
-                self._markers.pop(hit)
-                self.update()
+                self.remove_marker(hit)
             else:
                 tm = self._pixel_to_time(x)
                 if tm is not None:
-                    self._markers.append(tm)
-                    self._markers.sort()
-                    self.update()
+                    self.add_marker(tm)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         cfg = self._get_cfg()
@@ -664,13 +864,19 @@ class WaveCanvasWidget(QWidget):
         pane_idx = self._pane_at_y(y)
         hit = self._find_near_marker(x)
         if hit >= 0:
-            menu.addAction("删除此时间标记", lambda idx=hit: (self._markers.pop(idx), self.update()))
+            if len(self._markers) >= 2:
+                menu.addAction("设为标尺 A", lambda idx=hit: self.set_marker_role(idx, "A"))
+                menu.addAction("设为标尺 B", lambda idx=hit: self.set_marker_role(idx, "B"))
+            menu.addAction("删除此时间标记", lambda idx=hit: self.remove_marker(idx))
         else:
             tm = self._pixel_to_time(x)
             if tm is not None:
-                menu.addAction("标记此处时间点 (中键)", lambda t=tm: (self._markers.append(t), self._markers.sort(), self.update()))
+                menu.addAction("标记此处时间点 (中键)", lambda t=tm: self.add_marker(t))
+        menu.addAction("放置 A/B 双标尺（测量区间）", self.place_default_ab)
+        if self.ab_pair() is not None:
+            menu.addAction("交换标尺 A / B", self.swap_ab_cursors)
         if self._markers:
-            menu.addAction(f"清除全部标记 ({len(self._markers)})", lambda: (self._markers.clear(), self.update()))
+            menu.addAction(f"清除全部标记 ({len(self._markers)})", self.clear_markers)
         menu.addSeparator()
         add_act = menu.addAction(f"添加子图 ({self.subplot_count}/4)", self.add_subplot)
         add_act.setEnabled(self.subplot_count < 4)
@@ -708,17 +914,51 @@ class WaveCanvasWidget(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
+            if self._drag_marker_role is not None:
+                self._drag_marker_role = None
+                self._emit_cursor_stats(force=True)
             self._drag = None
             self.unsetCursor()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        x = event.position().x()
+        pos = event.position()
+        x = pos.x()
         self._hover_x = x
+        if self._drag_marker_role is not None:
+            new_t = self._pixel_to_time_clamped(x)
+            if new_t is not None and self._markers:
+                role = self._drag_marker_role
+                old_idx = -1
+                if role == "A" and self._cursor_a is not None:
+                    old_idx = next((i for i, m in enumerate(self._markers) if abs(m - self._cursor_a) <= 1e-12), -1)
+                elif role == "B" and self._cursor_b is not None:
+                    old_idx = next((i for i, m in enumerate(self._markers) if abs(m - self._cursor_b) <= 1e-12), -1)
+                elif role.startswith("idx:"):
+                    old_idx = int(role.split(":", 1)[1])
+                if 0 <= old_idx < len(self._markers):
+                    self._markers[old_idx] = new_t
+                    self._markers.sort()
+                    if role == "A":
+                        self._cursor_a = new_t
+                    elif role == "B":
+                        self._cursor_b = new_t
+                    else:
+                        new_i = next((i for i, m in enumerate(self._markers) if abs(m - new_t) <= 1e-12), old_idx)
+                        self._drag_marker_role = f"idx:{new_i}"
+                    self._sync_ab_cursors()
+                    self._emit_cursor_stats(force=False)
+            self.update()
+            return
         if self._drag is not None and self._view is not None:
             x0, p0 = self._drag
             lo, hi, xw, *_ = self._view
             dt = (x - x0) / max(1.0, xw) * (hi - lo)
             self._pan_off = max(0.0, p0 + dt)
+        elif self._drag is None:
+            if self._hit_marker_badge(pos) is not None:
+                self.setCursor(Qt.SizeHorCursor)
+            else:
+                self.unsetCursor()
         self.update()
 
     def leaveEvent(self, _event) -> None:  # noqa: N802
@@ -775,6 +1015,8 @@ class WaveCanvasWidget(QWidget):
         yh = max(10.0, float(h - top - bot))
 
         if not items:
+            self._marker_badges.clear()
+            self._emit_cursor_stats(items=[], force=False)
             k_sub = max(1, min(4, int(self.subplot_count)))
             gap = 12.0 if k_sub > 1 else 0.0
             usable_h = max(16.0 * k_sub, yh - gap * (k_sub - 1))
@@ -975,6 +1217,22 @@ class WaveCanvasWidget(QWidget):
 
         p.save()
         p.setClipRect(left, top, int(xw), int(yh))
+        ab_now = self.ab_pair()
+        if ab_now is not None and (hi - lo) > 1e-12:
+            t_a, t_b = ab_now
+            ax0 = left + (min(t_a, t_b) - lo) / (hi - lo) * xw
+            ax1 = left + (max(t_a, t_b) - lo) / (hi - lo) * xw
+            sx0 = max(float(left), ax0)
+            sx1 = min(float(w - right), ax1)
+            if sx1 - sx0 >= 1.0:
+                is_dark = cfg.get("theme", "dark") == "dark"
+                band_col = QColor(cfg.get("accent", "#6EA8FE" if is_dark else "#2B5FD9"))
+                band_col.setAlpha(20 if is_dark else 26)
+                p.setPen(Qt.NoPen)
+                p.setBrush(band_col)
+                for sp in sub_specs:
+                    p.drawRect(QRectF(sx0, float(sp["sub_top"]), sx1 - sx0, float(sp["sub_h"])))
+
         rw = max(2, min(4096, int(math.ceil(xw * dpr))))
         rh = max(2, min(4096, int(math.ceil(yh * dpr))))
         lw = rw / dpr
@@ -1064,19 +1322,70 @@ class WaveCanvasWidget(QWidget):
                 p.restore()
         p.restore()
 
-        # Pinned middle-click time markers (vertical line + top timestamp + intersection values)
+        # Pinned A/B & extra time markers (vertical line + role badge + intersection values)
+        self._marker_badges.clear()
         pinned_xs: list[float] = []
         span_t = hi - lo
+        is_dark = cfg.get("theme", "dark") == "dark"
         if span_t > 1e-12:
-            for t_m in self._markers:
+            last_badge_r = float(left) - 10.0
+            for idx_m, t_m in enumerate(self._markers):
                 if lo <= t_m <= hi:
                     mx = left + (t_m - lo) / span_t * xw
                     pinned_xs.append(mx)
-                    self._draw_time_probe(
+                    role = self._marker_role(idx_m, t_m)
+                    if role == "A":
+                        r_col = QColor("#60A5FA" if is_dark else "#1D5FD6")
+                    elif role == "B":
+                        r_col = QColor("#F5B841" if is_dark else "#C46300")
+                    else:
+                        r_col = QColor(cfg.get("accent", "#8AB4F8" if is_dark else "#2B5FD9"))
+                    badge_rect, last_badge_r = self._draw_time_probe(
                         p, mx, t_m, sub_specs,
                         left, right, top, bot, w, h, xw, yh,
                         cfg, fg_col, muted_col, pinned=True,
+                        role_label=role, role_color=r_col, min_badge_x=last_badge_r + 4.0,
                     )
+                    if badge_rect is not None:
+                        self._marker_badges.append((idx_m, badge_rect, t_m, role))
+
+            # Draw A/B top caliper span & delta-t / frequency badge
+            if ab_now is not None:
+                t_a, t_b = ab_now
+                ax = left + (t_a - lo) / span_t * xw
+                bx = left + (t_b - lo) / span_t * xw
+                sx0 = max(float(left), min(ax, bx))
+                sx1 = min(float(w - right), max(ax, bx))
+                if sx1 - sx0 >= 14.0:
+                    dt_str, freq_str = fmt_dt_interval(t_b - t_a)
+                    cal_txt = f"Δt {dt_str} · {freq_str}"
+                    cal_col = QColor(cfg.get("accent", "#8AB4F8" if is_dark else "#2B5FD9"))
+                    cal_pen = QColor(cal_col)
+                    cal_pen.setAlpha(190)
+                    p.setPen(QPen(cal_pen, 1.3, Qt.SolidLine))
+                    cy = float(top + 13.0)
+                    p.drawLine(QPointF(sx0, cy), QPointF(sx1, cy))
+                    for ex, is_left in ((sx0, True), (sx1, False)):
+                        if float(left) <= ex <= float(w - right):
+                            dx = 5.0 if is_left else -5.0
+                            p.drawLine(QPointF(ex, cy), QPointF(ex + dx, cy - 3.2))
+                            p.drawLine(QPointF(ex, cy), QPointF(ex + dx, cy + 3.2))
+                    cfont = QFont("JetBrains Mono", 8, QFont.Bold)
+                    p.setFont(cfont)
+                    cfm = QFontMetricsF(cfont)
+                    cw = cfm.horizontalAdvance(cal_txt) + 14.0
+                    if sx1 - sx0 >= cw + 18.0:
+                        cx = 0.5 * (sx0 + sx1) - cw * 0.5
+                    else:
+                        cx = max(float(left + 4), min(float(w - right) - cw - 4.0, 0.5 * (sx0 + sx1) - cw * 0.5))
+                    crect = QRectF(cx, cy - 9.0, cw, 18.0)
+                    cbg = QColor(cfg.get("card_bg", "#1C212E" if is_dark else "#EDF0F7"))
+                    cbg.setAlpha(235)
+                    p.setBrush(cbg)
+                    p.setPen(QPen(cal_pen, 1.0))
+                    p.drawRoundedRect(crect, 7.0, 7.0)
+                    p.setPen(cal_col if is_dark else fg_col)
+                    p.drawText(crect, Qt.AlignCenter, cal_txt)
 
         # Transient mouse hover crosshair (skipped if directly on top of a pinned marker)
         if self._hover_x is not None and left <= self._hover_x <= w - right:
@@ -1094,6 +1403,8 @@ class WaveCanvasWidget(QWidget):
         sp = QPainter(self)
         sp.drawPixmap(0, 0, self._frame_pix)
         self._tick_fps()
+        if ab_now is not None:
+            self._emit_cursor_stats(items, force=False)
 
     def _draw_time_probe(
         self,
@@ -1113,9 +1424,12 @@ class WaveCanvasWidget(QWidget):
         fg_col: QColor,
         muted_col: QColor,
         pinned: bool,
-    ) -> None:
+        role_label: str = "",
+        role_color: QColor | None = None,
+        min_badge_x: float = 0.0,
+    ) -> tuple[QRectF | None, float]:
         is_dark = cfg.get("theme", "dark") == "dark"
-        accent_col = QColor(cfg.get("accent", "#6EA8FE" if is_dark else "#2B5FD9"))
+        accent_col = QColor(role_color) if role_color is not None else QColor(cfg.get("accent", "#6EA8FE" if is_dark else "#2B5FD9"))
         card_bg = QColor(cfg.get("card_bg", "#1C212E" if is_dark else "#EDF0F7"))
         badge_bg = QColor(card_bg)
         badge_bg.setAlpha(234 if pinned else 224)
@@ -1135,19 +1449,24 @@ class WaveCanvasWidget(QWidget):
         val_font = QFont("JetBrains Mono", 9, QFont.Bold)
         p.setFont(time_font)
         fm_t = QFontMetricsF(time_font)
-        t_txt = f"t = {t_cur:.4f}s"
+        prefix = f"{role_label}  " if (pinned and role_label) else ""
+        t_txt = f"{prefix}t = {t_cur:.4f}s"
         tw = fm_t.horizontalAdvance(t_txt) + 12.0
-        tx = max(float(left + 2), min(float(w - right) - tw - 2.0, hx - tw / 2.0))
+        tx_pref = hx - tw / 2.0
+        if pinned and min_badge_x > float(left + 2):
+            tx_pref = max(tx_pref, min_badge_x)
+        tx = max(float(left + 2), min(float(w - right) - tw - 2.0, tx_pref))
         ty = 3.0 if pinned else float(top + 4)
         t_rect = QRectF(tx, ty, tw, 18.0)
 
         p.setBrush(badge_bg)
         if pinned:
             t_edge = QColor(accent_col)
-            t_edge.setAlpha(200)
-            p.setPen(QPen(t_edge, 1.2))
+            t_edge.setAlpha(215)
+            p.setPen(QPen(t_edge, 1.3))
             p.drawRoundedRect(t_rect, 7.0, 7.0)
-            p.drawLine(QPointF(hx, ty + 18.0), QPointF(hx, float(top)))
+            stem_x = max(t_rect.left() + 4.0, min(t_rect.right() - 4.0, hx))
+            p.drawLine(QPointF(hx, float(top)), QPointF(stem_x, ty + 18.0))
             p.setPen(accent_col if is_dark else fg_col)
         else:
             border_m = QColor(muted_col)
@@ -1197,7 +1516,7 @@ class WaveCanvasWidget(QWidget):
             if not hits:
                 continue
             hits.sort(key=lambda h_it: h_it[0])
-            top_pad = 10.0 if (pinned or sp["idx"] > 0) else 28.0
+            top_pad = 28.0 if sp["idx"] == 0 else 10.0
             y_min_lbl = st + top_pad
             y_max_lbl = st + sh - 11.0
             if y_max_lbl < y_min_lbl:
@@ -1246,6 +1565,8 @@ class WaveCanvasWidget(QWidget):
                 p.drawRoundedRect(pill_rect, 7.0, 7.0)
                 p.setPen(wcol)
                 p.drawText(pill_rect, Qt.AlignCenter, val_txt)
+
+        return (t_rect if pinned else None), t_rect.right()
 
     def _draw_grid_only(self, p: QPainter, x0: int, y0: int, x1: int, y1: int, grid_col: QColor) -> None:
         p.setPen(QPen(grid_col, 1))
@@ -1304,6 +1625,14 @@ class WaveView(QWidget):
             self.canvas.selected_vars = [str(v) for v in vlist if v] if isinstance(vlist, list) else []
         root.addWidget(self.canvas, 1)
 
+        self._last_cursor_snap: dict | None = None
+        self._cursor_folded = False
+        self._stat_rows: dict[str, dict] = {}
+        self._stat_rows_order: list[str] = []
+        self.cursor_bar = self._build_cursor_bar()
+        self.cursor_bar.setVisible(False)
+        root.addWidget(self.cursor_bar, 0)
+
         self._drawer_ctl = RightDrawerController(
             self, self.canvas, get_cfg, closed_label="⚙ 波形", target_width=344,
         )
@@ -1315,6 +1644,7 @@ class WaveView(QWidget):
         self.canvas.on_norm_changed = self._sync_norm_chk
         self.canvas.on_subplot_count_changed = self._sync_subplot_controls
         self.canvas.on_channel_meta_changed = self.refresh_var_list
+        self.canvas.on_cursor_stats = self._on_cursor_stats
         self._sync_subplot_controls(self.canvas.subplot_count)
         if isinstance(state, dict):
             self.load_state(state)
@@ -1396,6 +1726,8 @@ class WaveView(QWidget):
         self.refresh_var_list()
         if added and self._on_watch_meta is not None:
             self._on_watch_meta()
+        if self.canvas.ab_pair() is not None:
+            self.canvas._emit_cursor_stats(force=True)
         self.canvas.update()
 
     def remove_var(self, name: str) -> None:
@@ -1406,6 +1738,8 @@ class WaveView(QWidget):
             self.refresh_var_list()
             if self._on_watch_meta is not None:
                 self._on_watch_meta()
+            if self.canvas.ab_pair() is not None:
+                self.canvas._emit_cursor_stats(force=True)
             self.canvas.update()
 
     def _build_drawer(self) -> None:
@@ -1541,6 +1875,11 @@ class WaveView(QWidget):
         rst_btn.setObjectName("ghost")
         rst_btn.clicked.connect(self.canvas.reset_view)
         act_row.addWidget(rst_btn)
+        self.ab_btn = QPushButton("A/B 标尺")
+        self.ab_btn.setObjectName("ghost")
+        self.ab_btn.setToolTip("放置或清除 A/B 双标尺测量区间（也可在画布中键点击两次放置）")
+        self.ab_btn.clicked.connect(self._on_ab_btn)
+        act_row.addWidget(self.ab_btn)
         act_row.addStretch(1)
         bl.addLayout(act_row)
         bl.addStretch(1)
@@ -1548,6 +1887,230 @@ class WaveView(QWidget):
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
         self.refresh_var_list()
+
+    def _on_ab_btn(self) -> None:
+        if self.canvas.ab_pair() is not None:
+            self.canvas.clear_markers()
+        else:
+            self.canvas.place_default_ab()
+
+    _COL_STRETCHES = (18, 11, 11, 12, 11, 11, 12)
+
+    def _build_cursor_bar(self) -> QFrame:
+        bar = QFrame(self)
+        bar.setObjectName("cursorStatsBar")
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(4)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(8)
+        self._ab_a_lbl = QLabel("A  —")
+        self._ab_b_lbl = QLabel("B  —")
+        self._ab_dt_lbl = QLabel("Δt  —")
+        self._ab_freq_lbl = QLabel("1/Δt  —")
+        for lbl in (self._ab_a_lbl, self._ab_b_lbl, self._ab_dt_lbl, self._ab_freq_lbl):
+            hdr.addWidget(lbl)
+        hdr.addStretch(1)
+
+        self._ab_swap_btn = QPushButton("⇄ 交换")
+        self._ab_swap_btn.setObjectName("ghost")
+        self._ab_swap_btn.setToolTip("交换 A / B 标尺方向 (影响 B − A 符号)")
+        self._ab_swap_btn.clicked.connect(self.canvas.swap_ab_cursors)
+        hdr.addWidget(self._ab_swap_btn)
+
+        self._ab_fold_btn = QPushButton("▾")
+        self._ab_fold_btn.setObjectName("ghost")
+        self._ab_fold_btn.setFixedWidth(26)
+        self._ab_fold_btn.setToolTip("收起或展开区间统计表")
+        self._ab_fold_btn.clicked.connect(self._toggle_cursor_fold)
+        hdr.addWidget(self._ab_fold_btn)
+
+        self._ab_clear_btn = QPushButton("✕ 清除")
+        self._ab_clear_btn.setObjectName("ghost")
+        self._ab_clear_btn.setToolTip("清除全部时间标尺")
+        self._ab_clear_btn.clicked.connect(self.canvas.clear_markers)
+        hdr.addWidget(self._ab_clear_btn)
+        lay.addLayout(hdr)
+
+        self._ab_body = QWidget(bar)
+        body_lay = QVBoxLayout(self._ab_body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(2)
+
+        col_hdr = QHBoxLayout()
+        col_hdr.setContentsMargins(6, 2, 6, 2)
+        col_hdr.setSpacing(6)
+        headers = ("通道", "A 值", "B 值", "B − A", "均值 Mean", "RMS", "峰峰值 Pk-Pk")
+        for idx, (title, st) in enumerate(zip(headers, self._COL_STRETCHES)):
+            hl = QLabel(title)
+            hl.setObjectName("muted")
+            hl.setMinimumWidth(0)
+            hl.setAlignment((Qt.AlignLeft if idx == 0 else Qt.AlignRight) | Qt.AlignVCenter)
+            hl.setStyleSheet("font-size: 8pt; font-weight: 600;")
+            col_hdr.addWidget(hl, st)
+        body_lay.addLayout(col_hdr)
+
+        self._ab_scroll = QScrollArea(self._ab_body)
+        self._ab_scroll.setWidgetResizable(True)
+        self._ab_scroll.setFrameShape(QFrame.NoFrame)
+        self._ab_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._ab_scroll.setMaximumHeight(92)
+        self._ab_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self._ab_scroll.viewport().setStyleSheet("background: transparent;")
+
+        self._ab_rows_host = QWidget()
+        self._ab_rows_host.setStyleSheet("background: transparent;")
+        self._ab_rows_lay = QVBoxLayout(self._ab_rows_host)
+        self._ab_rows_lay.setContentsMargins(0, 0, 0, 0)
+        self._ab_rows_lay.setSpacing(2)
+        self._ab_rows_lay.addStretch(1)
+        self._ab_scroll.setWidget(self._ab_rows_host)
+        body_lay.addWidget(self._ab_scroll)
+        lay.addWidget(self._ab_body)
+        return bar
+
+    def _toggle_cursor_fold(self) -> None:
+        self._cursor_folded = not self._cursor_folded
+        self._ab_body.setVisible(not self._cursor_folded)
+        self._ab_fold_btn.setText("▸" if self._cursor_folded else "▾")
+        self._raise_overlays()
+
+    def _raise_overlays(self) -> None:
+        if self._drawer_ctl.drawer.isVisible():
+            self._drawer_ctl.drawer.raise_()
+        self._drawer_ctl.toggle_btn.raise_()
+
+    @staticmethod
+    def _set_lbl_if_changed(lbl: QLabel, text: str) -> None:
+        if lbl.text() != text:
+            lbl.setText(text)
+
+    def _sync_stat_rows_structure(self, rows: list[dict]) -> None:
+        names = [r["name"] for r in rows]
+        if names == self._stat_rows_order:
+            return
+        while self._ab_rows_lay.count() > 1:
+            it = self._ab_rows_lay.takeAt(0)
+            if it.widget() is not None:
+                it.widget().deleteLater()
+        self._stat_rows.clear()
+        self._stat_rows_order = names
+
+        cfg = self._get_cfg()
+        eb = hex_to_rgba(cfg.get("entry_bg", "#23293A"), 96)
+        mono_css = "font-family: 'JetBrains Mono', monospace; font-size: 8.5pt;"
+        for r in rows:
+            rw = QWidget(self._ab_rows_host)
+            rw.setStyleSheet(f"background-color: {eb}; border-radius: 6px;")
+            rl = QHBoxLayout(rw)
+            rl.setContentsMargins(6, 3, 6, 3)
+            rl.setSpacing(6)
+
+            name_box = QWidget(rw)
+            name_box.setMinimumWidth(0)
+            name_box.setStyleSheet("background: transparent;")
+            nbl = QHBoxLayout(name_box)
+            nbl.setContentsMargins(0, 0, 0, 0)
+            nbl.setSpacing(5)
+            dot = QLabel("●", name_box)
+            dot.setFixedWidth(10)
+            dot.setStyleSheet(f"color: {r['color']}; font-size: 8.5pt;")
+            nlbl = QLabel(r["name"], name_box)
+            nlbl.setMinimumWidth(0)
+            nlbl.setToolTip(r["name"])
+            nlbl.setStyleSheet("font-size: 8.5pt; font-weight: 600;")
+            nbl.addWidget(dot)
+            nbl.addWidget(nlbl, 1)
+            rl.addWidget(name_box, self._COL_STRETCHES[0])
+
+            val_lbls: list[QLabel] = []
+            for st in self._COL_STRETCHES[1:]:
+                vl = QLabel("—", rw)
+                vl.setMinimumWidth(0)
+                vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                vl.setStyleSheet(mono_css)
+                rl.addWidget(vl, st)
+                val_lbls.append(vl)
+
+            self._ab_rows_lay.insertWidget(self._ab_rows_lay.count() - 1, rw)
+            self._stat_rows[r["name"]] = {"dot": dot, "row": rw, "vals": val_lbls}
+
+    def _on_cursor_stats(self, snap: dict | None) -> None:
+        self._last_cursor_snap = snap
+        if snap is None:
+            if self.cursor_bar.isVisible():
+                self.cursor_bar.setVisible(False)
+                self._raise_overlays()
+            if hasattr(self, "ab_btn"):
+                self._set_lbl_if_changed(self.ab_btn, "A/B 标尺")
+            return
+
+        was_hidden = not self.cursor_bar.isVisible()
+        if was_hidden:
+            self.cursor_bar.setVisible(True)
+            self._raise_overlays()
+        if hasattr(self, "ab_btn"):
+            self._set_lbl_if_changed(self.ab_btn, "清除 A/B")
+
+        self._set_lbl_if_changed(self._ab_a_lbl, f"A  {snap['t_a']:.4f}s")
+        self._set_lbl_if_changed(self._ab_b_lbl, f"B  {snap['t_b']:.4f}s")
+        self._set_lbl_if_changed(self._ab_dt_lbl, f"Δt  {snap['dt_str']}")
+        self._set_lbl_if_changed(self._ab_freq_lbl, f"1/Δt  {snap['freq_str']}")
+
+        rows = snap.get("rows", [])
+        self._sync_stat_rows_structure(rows)
+        for r in rows:
+            entry = self._stat_rows.get(r["name"])
+            if entry is None:
+                continue
+            entry["dot"].setStyleSheet(f"color: {r['color']}; font-size: 8.5pt;")
+            p2p_v = float(r.get("p2p") or 0.0)
+            span = p2p_v if p2p_v > 1e-12 else max(1.0, abs(float(r.get("mean") or 0.0)))
+            fmt_cells = (
+                _fmt_probe_val(r["val_a"], span) if r.get("val_a") is not None else "—",
+                _fmt_probe_val(r["val_b"], span) if r.get("val_b") is not None else "—",
+                (
+                    ("+" if r["delta"] > 0 else "") + _fmt_probe_val(r["delta"], span)
+                    if r.get("delta") is not None
+                    else "—"
+                ),
+                _fmt_probe_val(r["mean"], span) if r.get("mean") is not None else "—",
+                _fmt_probe_val(r["rms"], span) if r.get("rms") is not None else "—",
+                _fmt_probe_val(r["p2p"], span) if r.get("p2p") is not None else "—",
+            )
+            for lbl, txt in zip(entry["vals"], fmt_cells):
+                self._set_lbl_if_changed(lbl, txt)
+
+    def _apply_cursor_bar_theme(self) -> None:
+        cfg = self._get_cfg()
+        is_dark = cfg.get("theme", "dark") == "dark"
+        bg = cfg.get("head_bg", "#191E2B" if is_dark else "#D5DBE8")
+        border = cfg.get("border", "#3E4761" if is_dark else "#9EA8BE")
+        accent = cfg.get("accent", "#6EA8FE" if is_dark else "#2B5FD9")
+        fg = cfg.get("fg", "#E2E6F2" if is_dark else "#181C26")
+        self.cursor_bar.setStyleSheet(
+            f"QFrame#cursorStatsBar {{ background-color: {bg}; border-top: 1px solid {border}; }}"
+        )
+        col_a = "#60A5FA" if is_dark else "#1D5FD6"
+        col_b = "#F5B841" if is_dark else "#C46300"
+        mono = "font-family: 'JetBrains Mono', monospace; font-size: 8.5pt; font-weight: 700; padding: 2px 8px; border-radius: 7px;"
+        self._ab_a_lbl.setStyleSheet(
+            f"{mono} color: {col_a}; background-color: {hex_to_rgba(col_a, 34)};"
+        )
+        self._ab_b_lbl.setStyleSheet(
+            f"{mono} color: {col_b}; background-color: {hex_to_rgba(col_b, 34)};"
+        )
+        self._ab_dt_lbl.setStyleSheet(
+            f"{mono} color: {fg}; background-color: {hex_to_rgba(accent, 42)};"
+        )
+        self._ab_freq_lbl.setStyleSheet(
+            f"{mono} color: {accent}; background-color: {hex_to_rgba(accent, 26)};"
+        )
+        self._stat_rows_order = []
+        if self._last_cursor_snap is not None:
+            self._on_cursor_stats(self._last_cursor_snap)
 
     def _request_add_var(self) -> None:
         if self._on_pick_add is not None:
@@ -1694,6 +2257,7 @@ class WaveView(QWidget):
 
     def apply_theme(self) -> None:
         self._drawer_ctl.sync_theme()
+        self._apply_cursor_bar_theme()
         self.refresh_var_list()
         self.canvas.update()
 

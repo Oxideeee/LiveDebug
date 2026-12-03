@@ -1114,6 +1114,96 @@ class TestQtAppIntegration(unittest.TestCase):
                 else:
                     os.environ["XDG_CONFIG_HOME"] = old_xdg
 
+    def test_ab_dual_cursors_stats_and_drag(self) -> None:
+        import math
+        import numpy as np
+        from PySide6.QtCore import Qt
+        from live_debug.core import WatchItem, compute_interval_stats, fmt_dt_interval
+        from live_debug.qt_wave import WaveView
+
+        # 1. Exact analytical checks on compute_interval_stats & fmt_dt_interval
+        var = Var(name="sine10", addr=0x20001000, size=4, dtype="f32")
+        it = WatchItem(var=var, maxlen=4000, color="#8AB4F8", visible=True)
+        for k in range(1001):
+            tk = k * 0.001  # 1000 Hz over [0.0, 1.0]
+            it.append_sample(tk, [math.sin(2.0 * math.pi * 10.0 * tk)], b"")
+
+        # Full 10 Hz period [0.1, 0.2] -> val_a=0, val_b=0, mean~0, rms~1/sqrt(2), p2p~2.0
+        st = compute_interval_stats(it, 0.100, 0.200, render_style="折线")
+        self.assertIsNotNone(st)
+        self.assertAlmostEqual(float(st["val_a"]), 0.0, places=3)
+        self.assertAlmostEqual(float(st["val_b"]), 0.0, places=3)
+        self.assertAlmostEqual(float(st["delta"]), 0.0, places=3)
+        self.assertAlmostEqual(float(st["mean"]), 0.0, delta=0.01)
+        self.assertAlmostEqual(float(st["rms"]), math.sqrt(0.5), delta=0.01)
+        self.assertAlmostEqual(float(st["p2p"]), 2.0, delta=0.02)
+
+        # Quarter period [0.000, 0.025] -> A=0, B=1 -> B - A = +1.0; swapped [0.025, 0.000] -> -1.0
+        st_q = compute_interval_stats(it, 0.000, 0.025, render_style="折线")
+        self.assertAlmostEqual(float(st_q["delta"]), 1.0, places=3)
+        st_rev = compute_interval_stats(it, 0.025, 0.000, render_style="折线")
+        self.assertAlmostEqual(float(st_rev["delta"]), -1.0, places=3)
+
+        dt_s, fq_s = fmt_dt_interval(0.100)
+        self.assertIn("100.00 ms", dt_s)
+        self.assertIn("10.00 Hz", fq_s)
+
+        # 2. WaveView dual A/B cursor interaction, stats bar & horizontal badge drag
+        cfg = dict(DARK_THEME)
+        cfg["animations"] = False
+        wv = WaveView(get_watch=lambda: [it], get_cfg=lambda: cfg)
+        wv.resize(780, 480)
+        wv.show()
+        QTest.qWaitForWindowExposed(wv, 1000)
+        self.qapp.processEvents()
+        wv.canvas.win_secs = 1.0
+        wv.canvas.render_style = "折线"
+        wv.canvas.repaint()
+        self.qapp.processEvents()
+        self.assertFalse(wv.cursor_bar.isVisible())
+
+        # Middle-click two positions on canvas -> creates A & B cursors and displays stats bar
+        x_a = int(wv.canvas.width() * 0.35)
+        x_b = int(wv.canvas.width() * 0.70)
+        y_mid = int(wv.canvas.height() * 0.5)
+        QTest.mouseClick(wv.canvas, Qt.MiddleButton, Qt.NoModifier, QPoint(x_a, y_mid))
+        self.qapp.processEvents()
+        self.assertEqual(len(wv.canvas._markers), 1)
+        self.assertFalse(wv.cursor_bar.isVisible())
+
+        QTest.mouseClick(wv.canvas, Qt.MiddleButton, Qt.NoModifier, QPoint(x_b, y_mid))
+        self.qapp.processEvents()
+        wv.canvas.repaint()
+        self.qapp.processEvents()
+        self.assertEqual(len(wv.canvas._markers), 2)
+        self.assertTrue(wv.cursor_bar.isVisible())
+        self.assertIn("sine10", wv._stat_rows)
+        self.assertIn("Hz", wv._ab_freq_lbl.text())
+
+        # Swap A / B reverses delta sign
+        dt_before = float(wv._last_cursor_snap["dt"])
+        self.assertGreater(dt_before, 0.0)
+        wv._ab_swap_btn.click()
+        self.qapp.processEvents()
+        self.assertAlmostEqual(float(wv._last_cursor_snap["dt"]), -dt_before, places=6)
+
+        # Drag cursor A's top badge horizontally -> updates A timestamp cleanly
+        badge_a = next((rect, tm) for _idx, rect, tm, role in wv.canvas._marker_badges if role == "A")
+        b_center = badge_a[0].center().toPoint()
+        t_a_old = float(wv.canvas._cursor_a)
+        QTest.mousePress(wv.canvas, Qt.LeftButton, Qt.NoModifier, b_center)
+        QTest.mouseMove(wv.canvas, QPoint(b_center.x() - 40, b_center.y()))
+        QTest.mouseRelease(wv.canvas, Qt.LeftButton, Qt.NoModifier, QPoint(b_center.x() - 40, b_center.y()))
+        self.qapp.processEvents()
+        self.assertLess(float(wv.canvas._cursor_a), t_a_old)
+
+        # Clear removes all markers & hides stats bar
+        wv._ab_clear_btn.click()
+        self.qapp.processEvents()
+        self.assertEqual(len(wv.canvas._markers), 0)
+        self.assertFalse(wv.cursor_bar.isVisible())
+        wv.close()
+
 
 if __name__ == "__main__":
     unittest.main()
