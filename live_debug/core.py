@@ -309,16 +309,23 @@ def build_initial_config(available_families: set[str] | None = None,
         "pose_follow_rot": False,
         "hud_x": -1,
         "hud_y": -1,
+        "bg_image_path": "",
+        "bg_fit": "cover",
+        "bg_blur": 0,
+        "bg_opacity": 85,
+        "bg_dim": 25,
+        "bg_win_opacity": 100,
     })
     saved = load_config()
     if int(saved.get("cfg_version", 1)) < 7:
         keep = ("theme", "theme_id", "font_family", "font_size", "log_size", "hist_seconds",
                 "archive", "last_dir", "last_dir_elf", "last_dir_model",
-                "last_dir_csv", "pose_objects", "workspace_windows", "presets", "active_preset",
+                "last_dir_csv", "last_dir_bg", "pose_objects", "workspace_windows", "presets", "active_preset",
                 "trail_seconds",
                 "animations", "wave_line_width", "wave_style",
                 "default_poll_ms", "default_speed_khz", "default_wave_hz", "csv_precision",
-                "csv_mode", "jlink_hss")
+                "csv_mode", "jlink_hss", "bg_image_path", "bg_fit", "bg_blur", "bg_opacity",
+                "bg_dim", "bg_win_opacity")
         for k in list(saved):
             if k not in keep:
                 del saved[k]

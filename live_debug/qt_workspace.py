@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -370,12 +370,14 @@ class WorkspaceSubWindow(QFrame):
         cfg = self._get_cfg()
         is_dark = cfg.get("theme", "dark") == "dark"
         bg = cfg.get("head_bg", "#191E2B" if is_dark else "#D5DBE8")
+        win_op = max(40, min(100, int(cfg.get("bg_win_opacity", 100))))
+        bg_css = bg if win_op >= 100 else hex_to_rgba(bg, max(40, int(round(win_op * 2.55))))
         accent = cfg.get("accent", "#8AB4F8" if is_dark else "#2B5BB5")
         border = hex_to_rgba(accent, 210 if self._active else 72) if self._active else cfg.get("border", "#3E4761")
         bw = "1.5px" if self._active else "1px"
         rad = "0px" if self.snap_zone == "full" else "12px"
         self.setStyleSheet(
-            f"QFrame#workspaceSubWin {{ background-color: {bg}; border: {bw} solid {border}; border-radius: {rad}; }}"
+            f"QFrame#workspaceSubWin {{ background-color: {bg_css}; border: {bw} solid {border}; border-radius: {rad}; }}"
         )
         badge_bg = hex_to_rgba(accent, 42 if is_dark else 36)
         self.title_bar.badge_lbl.setStyleSheet(
@@ -514,6 +516,7 @@ class WorkspaceStage(QWidget):
         self._z_order: list[str] = []
         self._active_id: str | None = None
         self.hud = None
+        self._desktop_pix: QPixmap | None = None
 
         self._snap_preview = _SnapPreviewOverlay(self, get_cfg)
         self._top_snap_bar = _TopSnapBar(self, get_cfg)
@@ -597,6 +600,9 @@ class WorkspaceStage(QWidget):
                 return w
         return None
 
+    def desktop_backdrop_pixmap(self) -> QPixmap | None:
+        return self._desktop_pix
+
     def currentWidget(self) -> QWidget | None:
         """Backdrop helper: return content widget only when one visible window covers full stage."""
         vis = [w for w in self.windows if not w.minimized and w.isVisible()]
@@ -605,13 +611,22 @@ class WorkspaceStage(QWidget):
         return None
 
     def backdrop_sig(self, t_bucket: int) -> tuple:
+        cfg = self._get_cfg()
+        bg_sig = (
+            str(cfg.get("bg_image_path", "") or ""),
+            str(cfg.get("bg_fit", "cover") or "cover"),
+            int(cfg.get("bg_blur", 0)),
+            int(cfg.get("bg_opacity", 85)),
+            int(cfg.get("bg_dim", 25)),
+            int(cfg.get("bg_win_opacity", 100)),
+        )
         vis = [w for w in self.windows if not w.minimized and w.isVisible()]
         sigs = []
         for w in vis:
             c = getattr(w.content, "canvas", None)
             cgen = getattr(c, "_paint_gen", 0) if c is not None else 0
             sigs.append((w.win_id, w.x(), w.y(), w.width(), w.height(), w.snap_zone, cgen if cgen <= 1 else t_bucket))
-        return (tuple(sigs), self._active_id)
+        return (tuple(sigs), self._active_id, bg_sig)
 
     def _next_cascade_rect(self) -> QRect:
         n = len(self.windows)
@@ -977,8 +992,8 @@ class WorkspaceStage(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         cfg = self._get_cfg()
-        paint_desktop_backdrop(p, QRectF(self.rect()), cfg)
-        # Paint lightweight stage-side depth shadows so live plot children never suffer offscreen QGraphicsEffect blur
+        self._desktop_pix = paint_desktop_backdrop(p, QRectF(self.rect()), cfg)
+        # Paint ring-clipped outer depth shadows so translucent windows never muddy underneath
         is_dark = cfg.get("theme", "dark") == "dark"
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setPen(Qt.NoPen)
@@ -988,7 +1003,13 @@ class WorkspaceStage(QWidget):
             if w.minimized or not w.isVisible() or w.snap_zone == "full":
                 continue
             r = QRectF(w.geometry())
+            inner = QPainterPath()
+            inner.addRoundedRect(r, 12.0, 12.0)
+            p1 = QPainterPath()
+            p1.addRoundedRect(r.adjusted(-4.0, -1.0, 4.0, 7.0), 15.0, 15.0)
             p.setBrush(c1)
-            p.drawRoundedRect(r.adjusted(-4.0, -1.0, 4.0, 7.0), 15.0, 15.0)
+            p.drawPath(p1 - inner)
+            p2 = QPainterPath()
+            p2.addRoundedRect(r.adjusted(-1.5, 0.5, 1.5, 3.5), 13.0, 13.0)
             p.setBrush(c2)
-            p.drawRoundedRect(r.adjusted(-1.5, 0.5, 1.5, 3.5), 13.0, 13.0)
+            p.drawPath(p2 - inner)

@@ -63,6 +63,7 @@ from .qt_theme import (
     is_frosted_grab,
     make_themed_menu,
     paint_canvas_backdrop,
+    prepare_canvas_frame_pix,
 )
 
 
@@ -455,7 +456,7 @@ class WaveCanvasWidget(QWidget):
         self._get_cfg = get_cfg
         self._on_fps = on_fps
         self._on_watch_meta = on_watch_meta
-        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, int(get_cfg().get("bg_win_opacity", 100)) >= 100)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setMouseTracking(True)
 
@@ -1012,12 +1013,8 @@ class WaveCanvasWidget(QWidget):
             sp.drawPixmap(0, 0, self._frame_pix)
             return
 
-        if self._frame_pix is None or self._frame_key != f_key:
-            self._frame_pix = QPixmap(pw, ph)
-            self._frame_pix.setDevicePixelRatio(dpr)
-            self._frame_key = f_key
-
         cfg = self._get_cfg()
+        prepare_canvas_frame_pix(self, cfg, pw, ph, dpr)
         p = QPainter(self._frame_pix)
         p.setRenderHint(QPainter.Antialiasing, True)
         paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
@@ -2448,6 +2445,7 @@ class WaveView(QWidget):
         self.canvas.update()
 
     def apply_theme(self) -> None:
+        self.canvas.setAttribute(Qt.WA_OpaquePaintEvent, int(self._get_cfg().get("bg_win_opacity", 100)) >= 100)
         self._drawer_ctl.sync_theme()
         self._apply_cursor_bar_theme()
         if getattr(self, "_fit_dlg", None) is not None:

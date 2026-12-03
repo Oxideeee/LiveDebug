@@ -1535,6 +1535,216 @@ class TestQtAppIntegration(unittest.TestCase):
         wv.cleanup()
         wv.close()
 
+    def test_backdrop_dithered_custom_image_blur_and_translucency(self) -> None:
+        from PySide6.QtGui import QImage
+
+        win = LiveDebugMainWindow(theme_override="dark")
+        try:
+            win.resize(1100, 700)
+            win.show()
+            self.qapp.processEvents()
+
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                img_path = tf.name
+            try:
+                img = QImage(320, 180, QImage.Format_RGB32)
+                img.fill(QColor("#3B5998"))
+                self.assertTrue(img.save(img_path))
+
+                sdlg = SettingsDialog(win, win.cfg, win._apply_cfg, win._log)
+                tab_titles = [sdlg.tabs.tabText(i) for i in range(sdlg.tabs.count())]
+                self.assertIn("桌面背景", tab_titles)
+
+                sdlg._bg_image_path = img_path
+                sdlg.bg_path_edit.setText(img_path)
+                sdlg.bg_fit_cb.setCurrentIndex(sdlg.bg_fit_cb.findData("contain"))
+                sdlg.bg_blur_spin.setValue(16)
+                sdlg.bg_opacity_spin.setValue(88)
+                sdlg.bg_dim_spin.setValue(30)
+                sdlg.bg_win_op_spin.setValue(76)
+                sdlg._apply()
+                self.qapp.processEvents()
+
+                self.assertEqual(win.cfg["bg_image_path"], img_path)
+                self.assertEqual(win.cfg["bg_fit"], "contain")
+                self.assertEqual(win.cfg["bg_blur"], 16)
+                self.assertEqual(win.cfg["bg_opacity"], 88)
+                self.assertEqual(win.cfg["bg_dim"], 30)
+                self.assertEqual(win.cfg["bg_win_opacity"], 76)
+
+                wv = win.wave_view
+                self.assertIsNotNone(wv)
+                wv.canvas.repaint()
+                self.qapp.processEvents()
+                self.assertFalse(wv.canvas.testAttribute(Qt.WA_OpaquePaintEvent))
+                self.assertIsNotNone(wv.canvas._frame_pix)
+                self.assertTrue(wv.canvas._frame_pix.hasAlphaChannel())
+
+                win.stage.repaint()
+                self.qapp.processEvents()
+                dpix = win.stage.desktop_backdrop_pixmap()
+                self.assertIsNotNone(dpix)
+                self.assertFalse(dpix.isNull())
+
+                sdlg._reset()
+                self.qapp.processEvents()
+                self.assertEqual(win.cfg["bg_image_path"], "")
+                self.assertEqual(win.cfg["bg_win_opacity"], 100)
+                wv.canvas.repaint()
+                self.assertTrue(wv.canvas.testAttribute(Qt.WA_OpaquePaintEvent))
+                sdlg.close()
+            finally:
+                if os.path.exists(img_path):
+                    os.unlink(img_path)
+        finally:
+            win.close()
+
+    def test_stop_keeps_connection_rerun_clears_and_disconnect_clears(self) -> None:
+        win = LiveDebugMainWindow(theme_override="dark")
+        try:
+            win.resize(1100, 700)
+            win.mock_mode = True
+            win.poll_ms = 2.0
+            win.show()
+            win._toggle_connect("attach")
+            sym = resolve_var("sin_5hz", win.symbols)
+            self.assertIsNotNone(sym)
+            win._add_watch(sym)
+            self.qapp.processEvents()
+
+            win._start_polling()
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.35 and win.watch[0].sample_count < 8:
+                self.qapp.processEvents()
+                time.sleep(0.01)
+            n_first = win.watch[0].sample_count
+            self.assertGreaterEqual(n_first, 8)
+
+            # Stop via stop_btn: MUST keep backend connected and keep waveform data visible!
+            QTest.mouseClick(win.stop_btn, Qt.LeftButton)
+            self.qapp.processEvents()
+            self.assertFalse(win._running)
+            self.assertIsNotNone(win.backend)
+            self.assertTrue(win.backend.connected)
+            self.assertEqual(win.conn_btn.text(), "断开")
+            self.assertTrue(win.start_btn.isEnabled())
+            self.assertEqual(win.watch[0].sample_count, n_first)
+
+            # Re-run: MUST zero/clear old samples first before collecting fresh t ≈ 0 samples
+            win._start_polling()
+            self.assertEqual(win.watch[0].sample_count, 0)
+            t1 = time.monotonic()
+            while time.monotonic() - t1 < 0.35 and win.watch[0].sample_count < 6:
+                self.qapp.processEvents()
+                time.sleep(0.01)
+            self.assertGreaterEqual(win.watch[0].sample_count, 6)
+            self.assertLess(float(win.watch[0].times_view()[0]), 0.15)
+
+            # Disconnect: MUST clear plots & watch values cleanly
+            QTest.mouseClick(win.conn_btn, Qt.LeftButton)
+            self.qapp.processEvents()
+            self.assertFalse(win._running)
+            self.assertIsNone(win.backend)
+            self.assertEqual(win.conn_btn.text(), "连接 ▾")
+            self.assertEqual(win.watch[0].sample_count, 0)
+            self.assertEqual(win.watch[0].last_vals, [])
+        finally:
+            win.close()
+
+    def test_real_mcu_halt_and_resume_pause_mode(self) -> None:
+        from types import SimpleNamespace
+        from live_debug.backend import JLinkBackend, pack_value
+
+        # 1. MockBackend freeze & seamless resume clock
+        win = LiveDebugMainWindow(theme_override="dark")
+        try:
+            win.resize(1100, 700)
+            win.mock_mode = True
+            win.poll_ms = 2.0
+            win.show()
+            win._toggle_connect("attach")
+            cnt_sym = resolve_var("counter", win.symbols)
+            self.assertIsNotNone(cnt_sym)
+            win._add_watch(cnt_sym)
+            win._start_polling()
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.35 and win.watch[0].sample_count < 6:
+                self.qapp.processEvents()
+                time.sleep(0.01)
+
+            QTest.mouseClick(win.pause_btn, Qt.LeftButton)
+            self.qapp.processEvents()
+            self.assertTrue(win._paused)
+            self.assertTrue(win.backend.is_halted())
+            self.assertEqual(win.pause_btn.text(), "▶ 恢复")
+
+            raw_frozen = win.backend.read(cnt_sym.addr, cnt_sym.total_bytes)
+            time.sleep(0.06)
+            win.backend.tick()
+            self.assertEqual(win.backend.read(cnt_sym.addr, cnt_sym.total_bytes), raw_frozen)
+            t_last_paused = float(win.watch[0].times_view()[-1])
+
+            QTest.qWait(90)
+            QTest.mouseClick(win.pause_btn, Qt.LeftButton)
+            self.qapp.processEvents()
+            self.assertFalse(win._paused)
+            self.assertFalse(win.backend.is_halted())
+            self.assertEqual(win.pause_btn.text(), "暂停")
+
+            n_before_resumed = win.watch[0].sample_count
+            t1 = time.monotonic()
+            while time.monotonic() - t1 < 0.35 and win.watch[0].sample_count <= n_before_resumed + 2:
+                self.qapp.processEvents()
+                time.sleep(0.01)
+            t_after_resumed = float(win.watch[0].times_view()[n_before_resumed])
+            self.assertLess(t_after_resumed - t_last_paused, 0.06)
+
+            # 2. JLinkBackend hardware Halt / Restart verification + clean resume on disconnect
+            win._stop_session()
+            events: list[str] = []
+            halted_state = {"val": False}
+
+            def _halt():
+                halted_state["val"] = True
+                events.append("halt")
+
+            def _restart():
+                halted_state["val"] = False
+                events.append("restart")
+
+            jb = JLinkBackend(device="STM32F407IG")
+            jb._jlink = SimpleNamespace(
+                halt=_halt,
+                halted=lambda: halted_state["val"],
+                restart=_restart,
+                register_read=lambda reg: 0x08001234 if reg == 15 else 0,
+                memory_read=lambda addr, sz: pack_value(cnt_sym, [42]),
+                memory_write=lambda addr, data: None,
+                close=lambda: events.append("close"),
+            )
+            jb._connected = True
+            win.backend = jb
+            win.start_btn.setEnabled(True)
+            win.pause_btn.setEnabled(True)
+
+            QTest.mouseClick(win.pause_btn, Qt.LeftButton)
+            self.qapp.processEvents()
+            self.assertEqual(events, ["halt"])
+            self.assertTrue(win._paused)
+            self.assertIn("0x08001234", win._status_text)
+
+            QTest.mouseClick(win.pause_btn, Qt.LeftButton)
+            self.qapp.processEvents()
+            self.assertEqual(events, ["halt", "restart"])
+            self.assertFalse(win._paused)
+
+            # Pausing again and disconnecting must resume MCU cleanly before close
+            QTest.mouseClick(win.pause_btn, Qt.LeftButton)
+            win._stop_session()
+            self.assertEqual(events, ["halt", "restart", "halt", "restart", "close"])
+        finally:
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

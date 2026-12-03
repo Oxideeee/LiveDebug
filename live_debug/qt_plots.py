@@ -31,6 +31,7 @@ from .qt_theme import (
     is_frosted_grab,
     make_themed_menu,
     paint_canvas_backdrop,
+    prepare_canvas_frame_pix,
 )
 
 
@@ -301,7 +302,7 @@ class XYPlotCanvasWidget(QWidget):
         self._get_watch = get_watch
         self._get_cfg = get_cfg
         self._on_fps = on_fps
-        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, int(get_cfg().get("bg_win_opacity", 100)) >= 100)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setMouseTracking(True)
 
@@ -330,12 +331,8 @@ class XYPlotCanvasWidget(QWidget):
             sp = QPainter(self)
             sp.drawPixmap(0, 0, self._frame_pix)
             return
-        if self._frame_pix is None or self._frame_key != f_key:
-            self._frame_pix = QPixmap(pw, ph)
-            self._frame_pix.setDevicePixelRatio(dpr)
-            self._frame_key = f_key
-
         cfg = self._get_cfg()
+        prepare_canvas_frame_pix(self, cfg, pw, ph, dpr)
         p = QPainter(self._frame_pix)
         p.setRenderHint(QPainter.Antialiasing, True)
         paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
@@ -753,6 +750,7 @@ class XYPlotView(QWidget):
         self.canvas.update()
 
     def apply_theme(self) -> None:
+        self.canvas.setAttribute(Qt.WA_OpaquePaintEvent, int(self._get_cfg().get("bg_win_opacity", 100)) >= 100)
         self._drawer_ctl.sync_theme()
         self.canvas.update()
 
@@ -774,7 +772,7 @@ class FFTCanvasWidget(QWidget):
         self._get_watch = get_watch
         self._get_cfg = get_cfg
         self._on_fps = on_fps
-        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, int(get_cfg().get("bg_win_opacity", 100)) >= 100)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setMouseTracking(True)
 
@@ -894,12 +892,8 @@ class FFTCanvasWidget(QWidget):
             sp = QPainter(self)
             sp.drawPixmap(0, 0, self._frame_pix)
             return
-        if self._frame_pix is None or self._frame_key != f_key:
-            self._frame_pix = QPixmap(pw, ph)
-            self._frame_pix.setDevicePixelRatio(dpr)
-            self._frame_key = f_key
-
         cfg = self._get_cfg()
+        prepare_canvas_frame_pix(self, cfg, pw, ph, dpr)
         p = QPainter(self._frame_pix)
         p.setRenderHint(QPainter.Antialiasing, True)
         paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
@@ -1374,6 +1368,7 @@ class FFTView(QWidget):
         self.canvas.update()
 
     def apply_theme(self) -> None:
+        self.canvas.setAttribute(Qt.WA_OpaquePaintEvent, int(self._get_cfg().get("bg_win_opacity", 100)) >= 100)
         self._drawer_ctl.sync_theme()
         self.refresh_var_list()
         self.canvas.update()

@@ -82,6 +82,7 @@ from .qt_theme import (
     choose_color_qt,
     is_frosted_grab,
     paint_canvas_backdrop,
+    prepare_canvas_frame_pix,
 )
 
 
@@ -449,7 +450,7 @@ class PoseCanvasWidget(QWidget):
 
     def __init__(self, pose_view: "PoseView", on_fps: Callable[[int], None] | None = None) -> None:
         super().__init__()
-        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, int(pose_view.get_cfg().get("bg_win_opacity", 100)) >= 100)
         self.setFocusPolicy(Qt.ClickFocus)
         self._pv = pose_view
         self._on_fps = on_fps
@@ -528,12 +529,8 @@ class PoseCanvasWidget(QWidget):
             return
 
         t0 = time.monotonic()
-        if self._frame_pix is None or self._frame_key != f_key:
-            self._frame_pix = QPixmap(pw, ph)
-            self._frame_pix.setDevicePixelRatio(dpr)
-            self._frame_key = f_key
-
         cfg = self._pv.get_cfg()
+        prepare_canvas_frame_pix(self, cfg, pw, ph, dpr)
         p = QPainter(self._frame_pix)
         p.setRenderHint(QPainter.Antialiasing, True)
         paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
@@ -1144,6 +1141,7 @@ class PoseView(QWidget):
 
     def apply_theme(self) -> None:
         """Apply theme-matched tinted frosted glass gradient to drawer and dock handle."""
+        self.canvas.setAttribute(Qt.WA_OpaquePaintEvent, int(self.get_cfg().get("bg_win_opacity", 100)) >= 100)
         self._drawer_ctl.sync_theme()
         self.canvas.update()
 

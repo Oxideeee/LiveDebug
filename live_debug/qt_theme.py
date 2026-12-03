@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import os
 import time
 from pathlib import Path
 from typing import Callable
@@ -12,6 +14,7 @@ from PySide6.QtGui import (
     QColor,
     QIcon,
     QImage,
+    QImageReader,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -51,7 +54,16 @@ _ASSETS = Path(__file__).resolve().parent.parent / "assets"
 _FROSTED_GRAB_DEPTH = 0
 _BACKDROP_PIX_CACHE: dict[tuple, QPixmap] = {}
 _DESKTOP_PIX_CACHE: dict[tuple, QPixmap] = {}
+_BG_IMG_CACHE: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
 _STATIC_GLASS_PIX_CACHE: dict[tuple, QPixmap] = {}
+
+
+def invalidate_backdrop_caches() -> None:
+    """Clear cached rendered desktop, canvas, image, and frosted-glass pixmaps."""
+    _BACKDROP_PIX_CACHE.clear()
+    _DESKTOP_PIX_CACHE.clear()
+    _BG_IMG_CACHE.clear()
+    _STATIC_GLASS_PIX_CACHE.clear()
 
 
 def is_frosted_grab() -> bool:
@@ -83,16 +95,33 @@ def _backdrop_state_sig(backdrop: QWidget | None) -> tuple:
 
 
 def _fast_copy_canvas_backdrop(backdrop: QWidget, src: QRect, cfg: dict | None = None) -> QPixmap | None:
-    """Copy backdrop crop directly from rendered canvas _frame_pix (avoids slow QWidget.grab)."""
+    """Copy backdrop crop directly from rendered canvas _frame_pix or desktop wallpaper pixmap."""
     canvas = backdrop if hasattr(backdrop, "_frame_pix") else None
     mapped_src = src
     top_fill = None
     if canvas is None:
+        dpix_fn = getattr(backdrop, "desktop_backdrop_pixmap", None)
         cur_fn = getattr(backdrop, "currentWidget", None)
-        if not callable(cur_fn):
+        cur = cur_fn() if callable(cur_fn) else None
+        if cur is None and callable(dpix_fn):
+            dpix = dpix_fn()
+            if dpix is not None and not dpix.isNull():
+                inter = src.intersected(backdrop.rect())
+                if inter.width() >= 2 and inter.height() >= 2:
+                    fdpr = float(dpix.devicePixelRatio()) or 1.0
+                    psrc = QRect(
+                        max(0, int(round(inter.x() * fdpr))),
+                        max(0, int(round(inter.y() * fdpr))),
+                        max(1, int(round(inter.width() * fdpr))),
+                        max(1, int(round(inter.height() * fdpr))),
+                    ).intersected(dpix.rect())
+                    if psrc.width() >= 2 and psrc.height() >= 2:
+                        out = dpix.copy(psrc)
+                        out.setDevicePixelRatio(fdpr)
+                        return out
+        if not callable(cur_fn) or cur is None:
             return None
-        cur = cur_fn()
-        c = getattr(cur, "canvas", None) if cur is not None else None
+        c = getattr(cur, "canvas", None)
         if c is None or getattr(c, "_frame_pix", None) is None:
             return None
         drw = getattr(cur, "drawer", None)
@@ -396,8 +425,143 @@ def paint_frosted_glass(
     _paint_glass_layers(painter, draw_backdrop=True)
 
 
+def _hex_rgb_f32(hex_col: str, fallback: str = "#131722") -> np.ndarray:
+    c = QColor(hex_col)
+    if not c.isValid():
+        c = QColor(fallback)
+    return np.array([float(c.red()), float(c.green()), float(c.blue())], dtype=np.float32)
+
+
+def _rgb_to_dithered_pixmap(rgb_f32: np.ndarray, dpr: float, alpha_byte: int = 255) -> QPixmap:
+    """Quantize float32 RGB buffer to QPixmap using Interleaved Gradient Noise to eliminate 8-bit banding."""
+    h, w, _ = rgb_f32.shape
+    gy = np.arange(h, dtype=np.float32)[:, None]
+    gx = np.arange(w, dtype=np.float32)[None, :]
+    ign = np.modf(52.9829189 * np.modf(0.06711056 * gx + 0.00583715 * gy)[0])[0]
+    dither = (ign - 0.5) * 1.15
+    rgb_d = np.clip(rgb_f32 + dither[:, :, None], 0.0, 255.0)
+    rgba = np.empty((h, w, 4), dtype=np.uint8)
+    a_b = max(0, min(255, int(alpha_byte)))
+    if a_b >= 255:
+        rgba[:, :, :3] = rgb_d.astype(np.uint8)
+        rgba[:, :, 3] = 255
+        qimg = QImage(rgba.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+    else:
+        a_f = a_b / 255.0
+        rgba[:, :, :3] = np.clip(rgb_d * a_f, 0.0, 255.0).astype(np.uint8)
+        rgba[:, :, 3] = a_b
+        qimg = QImage(rgba.data, w, h, w * 4, QImage.Format_RGBA8888_Premultiplied).copy()
+    pix = QPixmap.fromImage(qimg)
+    pix.setDevicePixelRatio(dpr)
+    return pix
+
+
+def _blur_rgba_f32(img: QImage, blur_px: int, target_w: int, target_h: int) -> QImage:
+    """Fast edge-clamped multi-pass separable Gaussian-like blur on RGBA image."""
+    r = max(1, int(blur_px))
+    ds = max(1, min(12, int(math.ceil(r / 3.5))))
+    bw = max(12, target_w // ds)
+    bh = max(12, target_h // ds)
+    small = img.scaled(bw, bh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(
+        QImage.Format_RGBA8888_Premultiplied
+    )
+    bpl = small.bytesPerLine()
+    raw = np.frombuffer(small.constBits(), dtype=np.uint8, count=bh * bpl)
+    arr = raw.reshape(bh, bpl)[:, : bw * 4].reshape(bh, bw, 4).astype(np.float32)
+
+    passes = max(2, min(6, 2 + r // 8))
+    px = np.empty((bh, bw + 4, 4), dtype=np.float32)
+    py = np.empty((bh + 4, bw, 4), dtype=np.float32)
+    for _ in range(passes):
+        px[:, 2:-2] = arr
+        px[:, :2] = arr[:, :1]
+        px[:, -2:] = arr[:, -1:]
+        arr = (px[:, :-4] + px[:, 1:-3] + px[:, 2:-2] + px[:, 3:-1] + px[:, 4:]) * 0.2
+
+        py[2:-2, :] = arr
+        py[:2, :] = arr[:1, :]
+        py[-2:, :] = arr[-1:, :]
+        arr = (py[:-4, :] + py[1:-3, :] + py[2:-2, :] + py[3:-1, :] + py[4:, :]) * 0.2
+
+    out = np.ascontiguousarray(np.clip(arr, 0.0, 255.0).astype(np.uint8))
+    q_blur = QImage(out.data, bw, bh, bw * 4, QImage.Format_RGBA8888_Premultiplied).copy()
+    return q_blur.scaled(target_w, target_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+
+def _get_processed_bg_array(
+    path_str: str, pw: int, ph: int, fit_mode: str, blur_px: int,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    p_str = str(path_str or "").strip()
+    if not p_str:
+        return None
+    try:
+        st = os.stat(p_str)
+    except OSError:
+        return None
+    key = (p_str, int(st.st_mtime_ns), pw, ph, str(fit_mode or "cover"), max(0, min(40, int(blur_px))))
+    cached = _BG_IMG_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    reader = QImageReader(p_str)
+    reader.setAutoTransform(True)
+    src_img = reader.read()
+    if src_img.isNull() or src_img.width() <= 0 or src_img.height() <= 0:
+        return None
+
+    fitted = QImage(pw, ph, QImage.Format_RGBA8888_Premultiplied)
+    fitted.fill(Qt.transparent)
+    fp = QPainter(fitted)
+    fp.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    fm = str(fit_mode or "cover").lower()
+    if fm == "stretch":
+        scaled = src_img.scaled(pw, ph, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        fp.drawImage(0, 0, scaled)
+    elif fm == "contain":
+        scaled = src_img.scaled(pw, ph, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        fp.drawImage((pw - scaled.width()) // 2, (ph - scaled.height()) // 2, scaled)
+    elif fm == "center":
+        fp.drawImage((pw - src_img.width()) // 2, (ph - src_img.height()) // 2, src_img)
+    else:  # cover
+        scaled = src_img.scaled(pw, ph, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        sx = max(0, (scaled.width() - pw) // 2)
+        sy = max(0, (scaled.height() - ph) // 2)
+        fp.drawImage(QRect(0, 0, pw, ph), scaled, QRect(sx, sy, pw, ph))
+    fp.end()
+
+    if int(blur_px) > 0:
+        fitted = _blur_rgba_f32(fitted, int(blur_px), pw, ph)
+    rgba_img = fitted.convertToFormat(QImage.Format_RGBA8888)
+    bpl = rgba_img.bytesPerLine()
+    raw = np.frombuffer(rgba_img.constBits(), dtype=np.uint8, count=ph * bpl)
+    arr = raw.reshape(ph, bpl)[:, : pw * 4].reshape(ph, pw, 4).astype(np.float32)
+    res = (np.ascontiguousarray(arr[:, :, :3]), np.ascontiguousarray(arr[:, :, 3:4] * (1.0 / 255.0)))
+    if len(_BG_IMG_CACHE) >= 4:
+        _BG_IMG_CACHE.clear()
+    _BG_IMG_CACHE[key] = res
+    return res
+
+
+def prepare_canvas_frame_pix(widget: QWidget, cfg: dict, pw: int, ph: int, dpr: float) -> QPixmap:
+    """Allocate or reuse canvas backing QPixmap with accurate DPR and alpha-translucency support."""
+    translucent = int(cfg.get("bg_win_opacity", 100)) < 100
+    if widget.testAttribute(Qt.WA_OpaquePaintEvent) == translucent:
+        widget.setAttribute(Qt.WA_OpaquePaintEvent, not translucent)
+        widget.update()
+    f_key = (pw, ph, round(dpr, 2), translucent)
+    fpix = getattr(widget, "_frame_pix", None)
+    if fpix is None or getattr(widget, "_frame_key", None) != f_key:
+        fpix = QPixmap(pw, ph)
+        fpix.setDevicePixelRatio(dpr)
+        if translucent:
+            fpix.fill(Qt.transparent)
+        widget._frame_pix = fpix
+        widget._frame_key = f_key
+    return fpix
+
+
 def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
-    """Paint subtle low-delta blurred ambient gradient on Wave/Pose plot canvas (cached QPixmap)."""
+    """Paint band-free dithered ambient gradient (and optional window translucency) on plot canvases."""
     w_i, h_i = int(round(rect.width())), int(round(rect.height()))
     if w_i <= 0 or h_i <= 0:
         return
@@ -406,131 +570,121 @@ def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
     win_bg = cfg.get("win_bg", "#10131A" if is_dark else "#DDE2EE")
     tint = cfg.get("primary_container") or cfg.get("accent") or ("#264170" if is_dark else "#BACDF7")
     accent = cfg.get("accent") or tint
+    win_op = max(40, min(100, int(cfg.get("bg_win_opacity", 100))))
+    alpha_b = 255 if win_op >= 100 else max(32, int(round(win_op * 2.55)))
     dev = painter.device()
     dpr = float(dev.devicePixelRatioF()) if dev is not None and hasattr(dev, "devicePixelRatioF") else 1.0
-    key = (w_i, h_i, round(dpr, 2), is_dark, plot_bg, win_bg, tint, accent)
+    key = (w_i, h_i, round(dpr, 2), is_dark, plot_bg, win_bg, tint, accent, alpha_b)
     cached = _BACKDROP_PIX_CACHE.get(key)
     if cached is not None:
+        painter.save()
+        if alpha_b < 255:
+            painter.setCompositionMode(QPainter.CompositionMode_Source)
         painter.drawPixmap(QPoint(int(round(rect.x())), int(round(rect.y()))), cached)
+        painter.restore()
         return
 
     pw, ph = max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr)))
-    pix = QPixmap(pw, ph)
-    pix.setDevicePixelRatio(dpr)
-    base_fill = QColor(plot_bg)
-    pix.fill(base_fill if base_fill.isValid() else QColor("#131722" if is_dark else "#E4E8F1"))
-    gp = QPainter(pix)
-    gp.setRenderHint(QPainter.Antialiasing, False)
+    c_mid = _hex_rgb_f32(plot_bg, "#131722" if is_dark else "#C5CCD9")
+    c_tl = _hex_rgb_f32(_blend_hex(plot_bg, win_bg, 0.22).name())
+    c_br = _hex_rgb_f32(_blend_hex(plot_bg, tint, 0.05 if is_dark else 0.06).name())
 
-    w, h = float(w_i), float(h_i)
-    c_tl = _blend_hex(plot_bg, win_bg, 0.22)
-    c_mid = QColor(plot_bg)
-    c_br = _blend_hex(plot_bg, tint, 0.045 if is_dark else 0.055)
+    yy = np.linspace(0.0, 1.0, ph, dtype=np.float32)[:, None]
+    xx = np.linspace(0.0, 1.0, pw, dtype=np.float32)[None, :]
+    u = 0.5 * (xx + yy)
+    w_tl = np.clip(1.0 - u / 0.55, 0.0, 1.0)[:, :, None]
+    w_br = np.clip((u - 0.55) / 0.45, 0.0, 1.0)[:, :, None]
+    rgb = c_mid[None, None, :] * (1.0 - w_tl - w_br) + c_tl[None, None, :] * w_tl + c_br[None, None, :] * w_br
 
-    base_grad = QLinearGradient(0.0, 0.0, w, h)
-    base_grad.setColorAt(0.0, c_tl)
-    base_grad.setColorAt(0.55, c_mid)
-    base_grad.setColorAt(1.0, c_br)
-    gp.fillRect(QRectF(0.0, 0.0, w, h), base_grad)
+    # Smooth exponential radial corner blooms (dithered in float32 -> zero 8-bit banding)
+    aspect = pw / max(1.0, float(ph))
+    d1 = ((xx - 0.18) * aspect) ** 2 + (yy - 0.20) ** 2
+    d2 = ((xx - 0.82) * aspect) ** 2 + (yy - 0.80) ** 2
+    b1_rgb = _hex_rgb_f32(_blend_hex(tint, accent, 0.30).name())
+    b2_rgb = _hex_rgb_f32(_blend_hex(accent, tint, 0.45).name())
+    a1 = (0.048 if is_dark else 0.044) * np.exp(-3.4 * d1)[:, :, None]
+    a2 = (0.032 if is_dark else 0.032) * np.exp(-3.8 * d2)[:, :, None]
+    rgb = rgb * (1.0 - a1 - a2) + b1_rgb[None, None, :] * a1 + b2_rgb[None, None, :] * a2
 
-    # Wide diffuse radial blooms (ultra-subtle ~4% veil so component curves stay high contrast)
-    span = max(w, h, 100.0)
-    b1 = _blend_hex(tint, accent, 0.30)
-    b1.setAlpha(12 if is_dark else 11)
-    g1 = QRadialGradient(w * 0.18, h * 0.20, span * 0.72)
-    g1.setColorAt(0.0, b1)
-    g1.setColorAt(1.0, QColor(b1.red(), b1.green(), b1.blue(), 0))
-    gp.fillRect(QRectF(0.0, 0.0, w, h), g1)
-
-    b2 = _blend_hex(accent, tint, 0.45)
-    b2.setAlpha(8 if is_dark else 8)
-    g2 = QRadialGradient(w * 0.82, h * 0.80, span * 0.66)
-    g2.setColorAt(0.0, b2)
-    g2.setColorAt(1.0, QColor(b2.red(), b2.green(), b2.blue(), 0))
-    gp.fillRect(QRectF(0.0, 0.0, w, h), g2)
-    gp.end()
-
+    pix = _rgb_to_dithered_pixmap(rgb, dpr, alpha_byte=alpha_b)
     if len(_BACKDROP_PIX_CACHE) >= 8:
         _BACKDROP_PIX_CACHE.clear()
     _BACKDROP_PIX_CACHE[key] = pix
+    painter.save()
+    if alpha_b < 255:
+        painter.setCompositionMode(QPainter.CompositionMode_Source)
     painter.drawPixmap(QRectF(rect.x(), rect.y(), float(w_i), float(h_i)), pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+    painter.restore()
 
 
-def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
-    """Paint Gemini-style deep dark desktop backdrop with soft central atmospheric glow."""
+def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> QPixmap | None:
+    """Paint band-free Gemini desktop aura + optional custom blurred/translucent wallpaper image."""
     w_i, h_i = int(round(rect.width())), int(round(rect.height()))
     if w_i <= 0 or h_i <= 0:
-        return
+        return None
     is_dark = cfg.get("theme", "dark") == "dark"
     win_bg = cfg.get("win_bg", "#10131A" if is_dark else "#DDE2EE")
     tint = cfg.get("primary_container") or ("#264170" if is_dark else "#BACDF7")
     accent = cfg.get("accent") or ("#8AB4F8" if is_dark else "#2B5BB5")
+    bg_path = str(cfg.get("bg_image_path", "") or "").strip()
+    bg_fit = str(cfg.get("bg_fit", "cover") or "cover")
+    bg_blur = max(0, min(40, int(cfg.get("bg_blur", 0))))
+    bg_op = max(0, min(100, int(cfg.get("bg_opacity", 85))))
+    bg_dim = max(0, min(85, int(cfg.get("bg_dim", 25))))
+    img_mtime = 0
+    if bg_path:
+        try:
+            img_mtime = int(os.stat(bg_path).st_mtime_ns)
+        except OSError:
+            bg_path = ""
+
     dev = painter.device()
     dpr = float(dev.devicePixelRatioF()) if dev is not None and hasattr(dev, "devicePixelRatioF") else 1.0
-    key = (w_i, h_i, round(dpr, 2), is_dark, win_bg, tint, accent)
+    key = (w_i, h_i, round(dpr, 2), is_dark, win_bg, tint, accent, bg_path, img_mtime, bg_fit, bg_blur, bg_op, bg_dim)
     cached = _DESKTOP_PIX_CACHE.get(key)
     if cached is not None:
         painter.drawPixmap(QPoint(int(round(rect.x())), int(round(rect.y()))), cached)
-        return
+        return cached
 
     pw, ph = max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr)))
-    pix = QPixmap(pw, ph)
-    pix.setDevicePixelRatio(dpr)
-    stage_fill = QColor(win_bg)
-    pix.fill(stage_fill if stage_fill.isValid() else QColor("#06080C" if is_dark else "#DDE2EE"))
-    gp = QPainter(pix)
-    gp.setRenderHint(QPainter.Antialiasing, False)
+    span = max(float(pw), float(ph), 100.0)
+    yy = np.arange(ph, dtype=np.float32)[:, None]
+    xx = np.arange(pw, dtype=np.float32)[None, :]
 
-    w, h = float(w_i), float(h_i)
     if is_dark:
-        edge_col = _blend_hex("#06080C", win_bg, 0.22)
-        gp.fillRect(QRectF(0.0, 0.0, w, h), edge_col)
-
-        # Wide centered atmospheric glow (Gemini cobalt-indigo aura fading softly into deep dark edges)
-        glow_col = _blend_hex("#142D6E", _blend_hex(tint, accent, 0.35), 0.45)
-        gp.save()
-        gp.translate(w * 0.50, h * 0.47)
-        gp.scale(1.22, 0.88)
-        r_outer = max(w, h) * 0.46
-        g_main = QRadialGradient(0.0, 0.0, r_outer)
-        c0 = QColor(glow_col); c0.setAlpha(74)
-        c1 = QColor(glow_col); c1.setAlpha(38)
-        c2 = QColor(glow_col); c2.setAlpha(12)
-        c3 = QColor(glow_col); c3.setAlpha(0)
-        g_main.setColorAt(0.0, c0)
-        g_main.setColorAt(0.38, c1)
-        g_main.setColorAt(0.72, c2)
-        g_main.setColorAt(1.0, c3)
-        gp.fillRect(QRectF(-w, -h, w * 2.0, h * 2.0), g_main)
-
-        # Soft inner core bloom
-        core_col = _blend_hex(glow_col, accent, 0.30)
-        g_core = QRadialGradient(0.0, -h * 0.03, r_outer * 0.56)
-        k0 = QColor(core_col); k0.setAlpha(34)
-        k1 = QColor(core_col); k1.setAlpha(0)
-        g_core.setColorAt(0.0, k0)
-        g_core.setColorAt(1.0, k1)
-        gp.fillRect(QRectF(-w, -h, w * 2.0, h * 2.0), g_core)
-        gp.restore()
+        edge_rgb = _hex_rgb_f32(_blend_hex("#06080C", win_bg, 0.22).name(), "#07090F")
+        glow_hex = _blend_hex("#142D6E", _blend_hex(tint, accent, 0.35), 0.45)
+        glow_rgb = _hex_rgb_f32(glow_hex.name())
+        core_rgb = _hex_rgb_f32(_blend_hex(glow_hex.name(), accent, 0.30).name())
+        rx = max(40.0, span * 0.46 * 1.22)
+        ry = max(40.0, span * 0.46 * 0.88)
+        d2 = ((xx - pw * 0.50) / rx) ** 2 + ((yy - ph * 0.47) / ry) ** 2
+        d2_core = ((xx - pw * 0.50) / (rx * 0.56)) ** 2 + ((yy - ph * 0.44) / (ry * 0.56)) ** 2
+        a_main = 0.30 * np.exp(-2.3 * d2)[:, :, None]
+        a_core = 0.14 * np.exp(-2.6 * d2_core)[:, :, None]
+        rgb = edge_rgb[None, None, :] * (1.0 - a_main) + glow_rgb[None, None, :] * a_main
+        rgb = rgb * (1.0 - a_core) + core_rgb[None, None, :] * a_core
     else:
-        edge_col = _blend_hex(win_bg, "#68748B", 0.32)
-        gp.fillRect(QRectF(0.0, 0.0, w, h), edge_col)
-        glow_col = _blend_hex(win_bg, accent, 0.16)
-        gp.save()
-        gp.translate(w * 0.50, h * 0.46)
-        gp.scale(1.20, 0.88)
-        r_outer = max(w, h) * 0.48
-        g_main = QRadialGradient(0.0, 0.0, r_outer)
-        c0 = QColor(glow_col); c0.setAlpha(90)
-        c1 = QColor(glow_col); c1.setAlpha(34)
-        c2 = QColor(glow_col); c2.setAlpha(0)
-        g_main.setColorAt(0.0, c0)
-        g_main.setColorAt(0.50, c1)
-        g_main.setColorAt(1.0, c2)
-        gp.fillRect(QRectF(-w, -h, w * 2.0, h * 2.0), g_main)
-        gp.restore()
+        edge_rgb = _hex_rgb_f32(_blend_hex(win_bg, "#68748B", 0.30).name(), "#A8B2C4")
+        glow_rgb = _hex_rgb_f32(_blend_hex(win_bg, accent, 0.18).name())
+        rx = max(40.0, span * 0.48 * 1.20)
+        ry = max(40.0, span * 0.48 * 0.88)
+        d2 = ((xx - pw * 0.50) / rx) ** 2 + ((yy - ph * 0.46) / ry) ** 2
+        a_main = 0.36 * np.exp(-2.2 * d2)[:, :, None]
+        rgb = edge_rgb[None, None, :] * (1.0 - a_main) + glow_rgb[None, None, :] * a_main
 
-    gp.end()
+    if bg_path and bg_op > 0:
+        img_res = _get_processed_bg_array(bg_path, pw, ph, bg_fit, bg_blur)
+        if img_res is not None:
+            img_rgb, img_a = img_res
+            w_blend = img_a * (bg_op / 100.0)
+            rgb = rgb * (1.0 - w_blend) + img_rgb * w_blend
+            if bg_dim > 0:
+                veil = np.array([5.0, 7.0, 12.0] if is_dark else [196.0, 204.0, 218.0], dtype=np.float32)
+                d_f = (bg_dim / 100.0) * img_a
+                rgb = rgb * (1.0 - d_f) + veil[None, None, :] * d_f
+
+    pix = _rgb_to_dithered_pixmap(rgb, dpr, alpha_byte=255)
     if len(_DESKTOP_PIX_CACHE) >= 6:
         _DESKTOP_PIX_CACHE.clear()
     _DESKTOP_PIX_CACHE[key] = pix
@@ -539,6 +693,7 @@ def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
         pix,
         QRectF(0.0, 0.0, float(pix.width()), float(pix.height())),
     )
+    return pix
 
 
 def make_pause_icon(color_hex: str) -> QIcon:

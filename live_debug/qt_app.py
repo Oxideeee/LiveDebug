@@ -72,6 +72,7 @@ from .qt_theme import (
     ask_save_file,
     build_qss,
     ensure_popup_filter,
+    invalidate_backdrop_caches,
     make_pause_icon,
     make_themed_menu,
     style_menu,
@@ -227,7 +228,7 @@ class LiveDebugMainWindow(QWidget):
 
         self.pause_btn = QPushButton("暂停")
         self.pause_btn.setFocusPolicy(Qt.NoFocus)
-        self.pause_btn.setToolTip("暂停/恢复 (Space)")
+        self.pause_btn.setToolTip("暂停/恢复 MCU 内核运行 (Space，如同 STM32CubeIDE Suspend)")
         self.pause_btn.setEnabled(False)
         self.pause_btn.clicked.connect(self._toggle_pause)
         self._sync_pause_btn()
@@ -235,8 +236,9 @@ class LiveDebugMainWindow(QWidget):
 
         self.stop_btn = QPushButton("■ 停止")
         self.stop_btn.setFocusPolicy(Qt.NoFocus)
+        self.stop_btn.setToolTip("停止采集（保持探针连接，重新运行将清零窗口）")
         self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self._stop_session)
+        self.stop_btn.clicked.connect(self._stop_polling)
         tl.addWidget(self.stop_btn)
 
         self.settings_btn = QPushButton("⚙")
@@ -334,7 +336,7 @@ class LiveDebugMainWindow(QWidget):
         QShortcut(QKeySequence("Space"), self, activated=self._shortcut_pause)
 
     def _shortcut_pause(self) -> None:
-        if self._running:
+        if self._running or (self.backend is not None and self.backend.connected):
             self._toggle_pause()
 
     @property
@@ -665,6 +667,7 @@ class LiveDebugMainWindow(QWidget):
         self._sync_hud_and_views()
 
     def _apply_cfg(self) -> None:
+        invalidate_backdrop_caches()
         app = QApplication.instance()
         if app is not None:
             apply_qt_palette(app, self.cfg)
@@ -682,6 +685,7 @@ class LiveDebugMainWindow(QWidget):
         for fv in self._all_views(FFTView):
             fv.apply_theme()
         self._rebuild_taskbar()
+        self.update()
         if self._settings_dlg is not None and self._settings_dlg.isVisible():
             self._settings_dlg.sync_theme()
         self._update_status_bar()
@@ -1051,6 +1055,9 @@ class LiveDebugMainWindow(QWidget):
                 self.conn_btn.style().unpolish(self.conn_btn)
                 self.conn_btn.style().polish(self.conn_btn)
                 self.start_btn.setEnabled(True)
+                self.pause_btn.setEnabled(True)
+                self._paused = False
+                self._sync_pause_btn()
                 self._update_status_bar()
                 self._log("已连接 (Mock)", "ok")
                 self._load_symbols_from_backend()
@@ -1064,12 +1071,15 @@ class LiveDebugMainWindow(QWidget):
                 raise RuntimeError("连接失败")
             self.backend = backend
             kind = "Reset" if mode == "download" else "Attach"
-            self._status_text = f"已连接 · {kind}"
+            self._paused = bool(backend.is_halted()) if hasattr(backend, "is_halted") else False
+            self._status_text = "MCU 已暂停 (Halt)" if self._paused else f"已连接 · {kind}"
             self.conn_btn.setObjectName("connected")
             self.conn_btn.setText("断开")
             self.conn_btn.style().unpolish(self.conn_btn)
             self.conn_btn.style().polish(self.conn_btn)
             self.start_btn.setEnabled(True)
+            self.pause_btn.setEnabled(True)
+            self._sync_pause_btn()
             self._update_status_bar()
             self._log(f"J-Link 已连接 ({backend.probe_info}, {kind})", "ok")
             self._load_symbols_from_backend()
@@ -1453,6 +1463,12 @@ class LiveDebugMainWindow(QWidget):
             data = pack_value(var, values)
             self.backend.write(var.addr, data)
             self._pose_var_cache.pop(var.name, None)
+            if self._paused:
+                for it in self.watch:
+                    if it.var.name == var.name:
+                        it.last_vals = list(values)
+                        it.last_raw = data
+                self._sync_hud_and_views()
             self._log(f"写入 {var.name} = {format_values(values)}", "ok")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "写入失败", str(exc))
@@ -1512,6 +1528,15 @@ class LiveDebugMainWindow(QWidget):
                 self._queue.get_nowait()
             except queue.Empty:
                 break
+        if hasattr(self.backend, "is_halted") and self.backend.is_halted():
+            try:
+                self.backend.resume_core()
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"恢复 MCU 运行失败: {exc}", "warn")
+        if hasattr(self.backend, "reset_clock"):
+            self.backend.reset_clock()
+        self._clear_plots()
+        self._sync_hud_and_views()
         self._running = True
         self._paused = False
         self._pause_t0 = None
@@ -1522,6 +1547,7 @@ class LiveDebugMainWindow(QWidget):
         self._poll_val = max(0.1, float(self.poll_ms))
         self._smp_t0 = time.monotonic()
         self._smp_n = 0
+        self._smp_last = 0
         self._acq_mode = ""
         self._skip_count = 0
         self._skip_warned = False
@@ -1549,53 +1575,106 @@ class LiveDebugMainWindow(QWidget):
             self.pause_btn.setText("暂停")
 
     def _toggle_pause(self) -> None:
-        if not self._running:
+        if self.backend is None or not self.backend.connected:
             return
-        self._paused = not self._paused
-        if self._paused:
+        target_pause = not self._paused
+        if target_pause:
+            self._paused = True
             self._pause_t0 = time.monotonic()
             for pv in self._all_views(PoseView):
                 pv.set_paused(True)
+            detail = ""
+            if hasattr(self.backend, "halt_core"):
+                try:
+                    _ok, detail = self.backend.halt_core()
+                except Exception as exc:  # noqa: BLE001
+                    self._paused = False
+                    self._pause_t0 = None
+                    for pv in self._all_views(PoseView):
+                        pv.set_paused(False)
+                    self._log(f"暂停 MCU 内核失败: {exc}", "error")
+                    QMessageBox.warning(self, "暂停失败", str(exc))
+                    return
+            self._status_text = f"MCU 已暂停 ({detail})" if detail else "MCU 已暂停 (Halt)"
+            self._log(f"MCU 内核已暂停{f' ({detail})' if detail else ''}", "warn")
         else:
+            if hasattr(self.backend, "resume_core"):
+                try:
+                    self.backend.resume_core()
+                except Exception as exc:  # noqa: BLE001
+                    self._log(f"恢复 MCU 运行失败: {exc}", "error")
+                    QMessageBox.warning(self, "恢复失败", str(exc))
+                    return
             if self._pause_t0 is not None:
                 dt = max(0.0, time.monotonic() - self._pause_t0)
+                if self._running:
+                    # Anchor timeline directly to last plotted sample so paused wait or discarded queue gaps never jump
+                    self._t0 = time.monotonic() - max(0.0, float(self._last_sample_t))
                 for pv in self._all_views(PoseView):
                     pv.shift_trails(dt)
                 self._pause_t0 = None
+            self._paused = False
+            self._pose_var_cache.clear()
             for pv in self._all_views(PoseView):
                 pv.set_paused(False)
             self._smp_t0 = time.monotonic()
             self._smp_n = 0
+            self._status_text = "采集中" if self._running else "已连接 · 就绪"
+            self._log("MCU 内核已恢复运行", "ok")
         self._sync_pause_btn()
-        self._status_text = "已暂停" if self._paused else "采集中"
         self._update_status_bar()
 
     def _stop_polling(self) -> None:
+        was_running = self._running
         self._running = False
-        self._paused = False
-        self._pause_t0 = None
-        for pv in self._all_views(PoseView):
-            pv.set_paused(False)
         self._drain_timer.stop()
         t = self._thread
         if t is not None and t.is_alive():
             t.join(timeout=0.5)
         self._thread = None
+        if self._paused and self.backend is not None and self.backend.connected:
+            if hasattr(self.backend, "resume_core"):
+                try:
+                    self.backend.resume_core()
+                except Exception:  # noqa: BLE001
+                    pass
+        self._paused = False
+        self._pause_t0 = None
+        for pv in self._all_views(PoseView):
+            pv.set_paused(False)
         self._acq_mode = ""
         connected = self.backend is not None and self.backend.connected
         self.start_btn.setEnabled(connected)
-        self.pause_btn.setEnabled(False)
+        self.pause_btn.setEnabled(connected)
         self._sync_pause_btn()
         self.stop_btn.setEnabled(False)
+        if connected:
+            self._status_text = "已停止 · 已连接"
+            if was_running:
+                self._log("已停止采集（保持探针连接）", "info")
+        else:
+            self._status_text = "就绪"
         self._update_status_bar()
 
     def _stop_session(self) -> None:
         self._stop_polling()
         self._pose_var_cache.clear()
         if self.backend is not None:
+            try:
+                if self.backend.connected and hasattr(self.backend, "is_halted") and self.backend.is_halted():
+                    self.backend.resume_core()
+            except Exception:  # noqa: BLE001
+                pass
             self.backend.disconnect()
             self.backend = None
+        self._clear_plots()
+        self._last_sample_t = 0.0
+        self._smp_n = 0
+        self._smp_last = 0
+        self._sync_hud_and_views()
         self.start_btn.setEnabled(False)
+        self.pause_btn.setEnabled(False)
+        self._sync_pause_btn()
         self._status_text = "就绪"
         self.conn_btn.setObjectName("primary")
         self.conn_btn.setText("连接 ▾")
@@ -1670,6 +1749,7 @@ class LiveDebugMainWindow(QWidget):
                     if is_jlink and self.backend.hss_active:
                         self.backend.hss_stop()
                         hss_key = None
+                    last_t = max(0.0, float(self._last_sample_t))
                     pacing_ready = False
                     next_t = time.monotonic() + period
                     time.sleep(0.02)

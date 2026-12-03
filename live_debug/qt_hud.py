@@ -615,7 +615,7 @@ class HudWatchOverlay(QFrame):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
-        backdrop = getattr(self.parentWidget(), "stack", None)
+        backdrop = self.parentWidget()
         paint_frosted_glass(
             self,
             p,

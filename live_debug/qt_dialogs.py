@@ -9,7 +9,7 @@ import numpy as np
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QLineF, QModelIndex, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSlider,
     QSpinBox,
     QStackedWidget,
     QTableView,
@@ -58,7 +59,15 @@ from .core import (
 )
 from .qt_hud import populate_pose_submenu
 from .qt_plots import compute_fft_auto_range, compute_fft_spectrum, extract_significant_peaks
-from .qt_theme import ask_open_file, hex_to_rgba, make_themed_menu, paint_canvas_backdrop, paint_frosted_glass
+from .qt_theme import (
+    ask_open_file,
+    hex_to_rgba,
+    invalidate_backdrop_caches,
+    make_themed_menu,
+    paint_canvas_backdrop,
+    paint_desktop_backdrop,
+    paint_frosted_glass,
+)
 
 
 def _make_rate_spins(init_ms: float, min_w: int | None = None) -> tuple[QDoubleSpinBox, QDoubleSpinBox, QHBoxLayout]:
@@ -776,7 +785,7 @@ class SettingsDialog(QDialog):
         hl.setSpacing(8)
         title_lbl = QLabel("设置")
         title_lbl.setObjectName("section")
-        sub_lbl = QLabel("主题 · 外观 · 采集")
+        sub_lbl = QLabel("主题 · 外观 · 背景 · 采集")
         sub_lbl.setObjectName("muted")
         cls_top = QPushButton("✕")
         cls_top.setObjectName("ghost")
@@ -794,7 +803,8 @@ class SettingsDialog(QDialog):
 
         # Tab 1: Themes, Appearance & Waveform (no manual color pickers)
         tab_ui = QWidget()
-        tab_ui.setStyleSheet("background: transparent;")
+        tab_ui.setObjectName("settingsTab")
+        tab_ui.setStyleSheet("QWidget#settingsTab { background: transparent; }")
         ui_lay = QVBoxLayout(tab_ui)
         ui_lay.setContentsMargins(14, 14, 14, 14)
         ui_lay.setSpacing(10)
@@ -875,7 +885,8 @@ class SettingsDialog(QDialog):
 
         # Tab 2: Capture & Storage
         tab_cap = QWidget()
-        tab_cap.setStyleSheet("background: transparent;")
+        tab_cap.setObjectName("settingsTab")
+        tab_cap.setStyleSheet("QWidget#settingsTab { background: transparent; }")
         f2 = QFormLayout(tab_cap)
         f2.setContentsMargins(16, 16, 16, 16)
         f2.setSpacing(10)
@@ -931,10 +942,86 @@ class SettingsDialog(QDialog):
         self.csv_prec_spin.setValue(int(cfg.get("csv_precision", 9)))
         f2.addRow("CSV 小数精度", self.csv_prec_spin)
 
+        # Tab 3: Custom Main Desktop Background (image, fit, blur, opacity, dim, window translucency)
+        tab_bg = QWidget()
+        tab_bg.setObjectName("settingsTab")
+        tab_bg.setStyleSheet("QWidget#settingsTab { background: transparent; }")
+        bg_lay = QVBoxLayout(tab_bg)
+        bg_lay.setContentsMargins(16, 14, 16, 14)
+        bg_lay.setSpacing(10)
+
+        self._bg_live_timer = QTimer(self)
+        self._bg_live_timer.setSingleShot(True)
+        self._bg_live_timer.setInterval(35)
+        self._bg_live_timer.timeout.connect(self._apply_bg_live)
+
+        self.bg_preview_lbl = QLabel()
+        self.bg_preview_lbl.setFixedHeight(104)
+        self.bg_preview_lbl.setAlignment(Qt.AlignCenter)
+        self.bg_preview_lbl.setStyleSheet("border-radius: 10px;")
+        bg_lay.addWidget(self.bg_preview_lbl)
+
+        f3 = QFormLayout()
+        f3.setSpacing(9)
+        img_row = QHBoxLayout()
+        img_row.setSpacing(6)
+        self.bg_path_edit = QLineEdit()
+        self.bg_path_edit.setReadOnly(True)
+        self.bg_path_edit.setPlaceholderText("默认内置背景 (Gemini 柔光渐变)")
+        self._bg_image_path = str(cfg.get("bg_image_path", "") or "").strip()
+        self.bg_path_edit.setText(self._bg_image_path)
+        self.bg_pick_btn = QPushButton("导入图片…")
+        self.bg_pick_btn.setObjectName("primary")
+        self.bg_pick_btn.setAutoDefault(False)
+        self.bg_pick_btn.clicked.connect(self._pick_bg_image)
+        self.bg_clear_btn = QPushButton("清除图片")
+        self.bg_clear_btn.setObjectName("ghost")
+        self.bg_clear_btn.setAutoDefault(False)
+        self.bg_clear_btn.clicked.connect(self._clear_bg_image)
+        img_row.addWidget(self.bg_path_edit, 1)
+        img_row.addWidget(self.bg_pick_btn)
+        img_row.addWidget(self.bg_clear_btn)
+        f3.addRow("背景图片", img_row)
+
+        self.bg_fit_cb = QComboBox()
+        self.bg_fit_cb.addItem("填充裁切 (Cover)", "cover")
+        self.bg_fit_cb.addItem("完整适应 (Contain)", "contain")
+        self.bg_fit_cb.addItem("拉伸铺满 (Stretch)", "stretch")
+        self.bg_fit_cb.addItem("居中 (Center)", "center")
+        idx_fit = self.bg_fit_cb.findData(str(cfg.get("bg_fit", "cover")))
+        self.bg_fit_cb.setCurrentIndex(max(0, idx_fit))
+        self.bg_fit_cb.currentIndexChanged.connect(self._schedule_bg_live)
+        f3.addRow("铺放方式", self.bg_fit_cb)
+
+        self.bg_blur_slider, self.bg_blur_spin, r_blur = self._make_bg_slider_row(
+            0, 40, int(cfg.get("bg_blur", 0)), " px", "平滑高斯模糊半径 (0 为原图清晰)"
+        )
+        f3.addRow("背景模糊", r_blur)
+
+        self.bg_opacity_slider, self.bg_opacity_spin, r_op = self._make_bg_slider_row(
+            0, 100, int(cfg.get("bg_opacity", 85)), "%", "自定义图片与主题氛围底色的混合不透明度"
+        )
+        f3.addRow("图片透明度", r_op)
+
+        self.bg_dim_slider, self.bg_dim_spin, r_dim = self._make_bg_slider_row(
+            0, 85, int(cfg.get("bg_dim", 25)), "%", "叠加暗化/雾化遮罩以保证曲线与标签对比度"
+        )
+        f3.addRow("遮罩浓度", r_dim)
+
+        self.bg_win_op_slider, self.bg_win_op_spin, r_wop = self._make_bg_slider_row(
+            40, 100, int(cfg.get("bg_win_opacity", 100)), "%", "调低可透过波形 / 3D / XY / FFT 窗口看到主背景"
+        )
+        f3.addRow("窗口不透明度", r_wop)
+
+        bg_lay.addLayout(f3)
+        bg_lay.addStretch(1)
+
         self.tabs.addTab(tab_ui, "主题与外观")
+        self.tabs.addTab(tab_bg, "桌面背景")
         self.tabs.addTab(tab_cap, "采集与存储")
         self.tabs.currentChanged.connect(lambda _: self.update())
         lay.addWidget(self.tabs, 1)
+        self._refresh_bg_preview()
 
         btns = QHBoxLayout()
         rst_b = QPushButton("恢复默认")
@@ -1004,6 +1091,7 @@ class SettingsDialog(QDialog):
             self._theme_id = cur_tid
             for tid, card in self._theme_cards.items():
                 card.set_selected(tid == cur_tid)
+        self._refresh_bg_preview()
         self.update()
 
     def select_theme(self, theme_id: str, live: bool = True) -> None:
@@ -1042,10 +1130,102 @@ class SettingsDialog(QDialog):
         self.cfg["archive"] = self.archive_chk.isChecked()
         self.cfg["csv_mode"] = str(self.csv_mode_cb.currentData() or "raw")
         self.cfg["csv_precision"] = self.csv_prec_spin.value()
+        self._write_bg_cfg()
+        invalidate_backdrop_caches()
         self._on_apply()
         self.sync_theme()
+        self._refresh_bg_preview()
         save_config(self.cfg)
         self._log("配置已应用", "ok")
+
+    def _make_bg_slider_row(
+        self, lo: int, hi: int, val: int, suffix: str, tip: str,
+    ) -> tuple[QSlider, QSpinBox, QHBoxLayout]:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        sld = QSlider(Qt.Horizontal)
+        sld.setRange(lo, hi)
+        sld.setValue(max(lo, min(hi, int(val))))
+        sld.setToolTip(tip)
+        spn = QSpinBox()
+        spn.setRange(lo, hi)
+        spn.setSuffix(suffix)
+        spn.setFixedWidth(84)
+        spn.setValue(sld.value())
+        spn.setToolTip(tip)
+        sld.valueChanged.connect(spn.setValue)
+        spn.valueChanged.connect(sld.setValue)
+        spn.valueChanged.connect(self._schedule_bg_live)
+        row.addWidget(sld, 1)
+        row.addWidget(spn)
+        return sld, spn, row
+
+    def _write_bg_cfg(self) -> None:
+        self.cfg["bg_image_path"] = self._bg_image_path
+        self.cfg["bg_fit"] = str(self.bg_fit_cb.currentData() or "cover")
+        self.cfg["bg_blur"] = int(self.bg_blur_spin.value())
+        self.cfg["bg_opacity"] = int(self.bg_opacity_spin.value())
+        self.cfg["bg_dim"] = int(self.bg_dim_spin.value())
+        self.cfg["bg_win_opacity"] = int(self.bg_win_op_spin.value())
+
+    def _schedule_bg_live(self) -> None:
+        if hasattr(self, "_bg_live_timer"):
+            self._bg_live_timer.start()
+
+    def _apply_bg_live(self) -> None:
+        self._write_bg_cfg()
+        invalidate_backdrop_caches()
+        self._on_apply()
+        self._refresh_bg_preview()
+        save_config(self.cfg)
+
+    def _refresh_bg_preview(self) -> None:
+        if not hasattr(self, "bg_preview_lbl"):
+            return
+        w = max(240, self.bg_preview_lbl.width() if self.bg_preview_lbl.width() > 40 else 460)
+        h = max(84, self.bg_preview_lbl.height())
+        pix = QPixmap(w, h)
+        pix.fill(Qt.black)
+        tmp_cfg = dict(self.cfg)
+        tmp_cfg["bg_image_path"] = self._bg_image_path
+        tmp_cfg["bg_fit"] = str(self.bg_fit_cb.currentData() or "cover")
+        tmp_cfg["bg_blur"] = int(self.bg_blur_spin.value())
+        tmp_cfg["bg_opacity"] = int(self.bg_opacity_spin.value())
+        tmp_cfg["bg_dim"] = int(self.bg_dim_spin.value())
+        p = QPainter(pix)
+        paint_desktop_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), tmp_cfg)
+        p.end()
+        self.bg_preview_lbl.setPixmap(pix)
+
+    def _pick_bg_image(self) -> None:
+        start_dir = str(self.cfg.get("last_dir_bg", "") or Path.home())
+        if not Path(start_dir).is_dir():
+            start_dir = str(Path.home())
+        path = ask_open_file(
+            self,
+            "导入主背景图片",
+            start_dir,
+            "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*)",
+        )
+        if not path:
+            return
+        parent = str(Path(path).parent)
+        if Path(parent).is_dir():
+            self.cfg["last_dir_bg"] = parent
+        self._bg_image_path = path
+        self.bg_path_edit.setText(path)
+        if self.bg_opacity_spin.value() <= 5:
+            self.bg_opacity_spin.setValue(85)
+        if self.bg_win_op_spin.value() >= 100:
+            self.bg_win_op_spin.setValue(85)
+        self._apply_bg_live()
+        self._log(f"已导入主背景图片: {Path(path).name}", "ok")
+
+    def _clear_bg_image(self) -> None:
+        self._bg_image_path = ""
+        self.bg_path_edit.clear()
+        self._apply_bg_live()
+        self._log("已清除自定义背景图片", "info")
 
     def _reset(self) -> None:
         self._theme_id = "dark"
@@ -1063,6 +1243,13 @@ class SettingsDialog(QDialog):
         self.archive_chk.setChecked(False)
         self.csv_mode_cb.setCurrentIndex(0)
         self.csv_prec_spin.setValue(9)
+        self._bg_image_path = ""
+        self.bg_path_edit.clear()
+        self.bg_fit_cb.setCurrentIndex(0)
+        self.bg_blur_spin.setValue(0)
+        self.bg_opacity_spin.setValue(85)
+        self.bg_dim_spin.setValue(25)
+        self.bg_win_op_spin.setValue(100)
         self._apply()
 
 
@@ -1694,7 +1881,7 @@ class _IntervalSpectrumCanvas(QWidget):
         cfg = self._get_cfg()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
+        paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), {**cfg, "bg_win_opacity": 100})
         if w < 100 or h < 90:
             p.end()
             return

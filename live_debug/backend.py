@@ -191,6 +191,9 @@ class Backend(Protocol):
     def read(self, addr: int, size: int) -> bytes: ...
     def write(self, addr: int, data: bytes) -> None: ...
     def tick(self) -> None: ...
+    def halt_core(self) -> tuple[bool, str]: ...
+    def resume_core(self) -> bool: ...
+    def is_halted(self) -> bool: ...
     @property
     def connected(self) -> bool: ...
 
@@ -207,6 +210,8 @@ class MockBackend:
         self._vars: dict[str, Var] = {}
         self._t0 = time.monotonic()
         self._connected = False
+        self._halted = False
+        self._halt_t: float | None = None
         self._seed_symbols()
 
     def _seed_symbols(self) -> None:
@@ -283,13 +288,45 @@ class MockBackend:
 
     def connect(self, mode: str = "attach") -> bool:
         self._connected = True
+        self._halted = False
+        self._halt_t = None
         self._t0 = time.monotonic()
         return True
 
     def disconnect(self) -> None:
         self._connected = False
+        self._halted = False
+        self._halt_t = None
+
+    def reset_clock(self) -> None:
+        self._t0 = time.monotonic()
+        self._halted = False
+        self._halt_t = None
+
+    def halt_core(self) -> tuple[bool, str]:
+        if not self._connected:
+            raise RuntimeError("Mock 未连接")
+        if not self._halted:
+            self._halt_t = max(0.0, time.monotonic() - self._t0)
+            self._halted = True
+        return True, f"t={self._halt_t or 0.0:.3f}s"
+
+    def resume_core(self) -> bool:
+        if not self._connected:
+            return False
+        if self._halted:
+            if self._halt_t is not None:
+                self._t0 = time.monotonic() - self._halt_t
+            self._halted = False
+            self._halt_t = None
+        return True
+
+    def is_halted(self) -> bool:
+        return bool(self._halted)
 
     def tick(self) -> None:
+        if self._halted:
+            return
         t = time.monotonic() - self._t0
         quat = self._vars.get("imu_quat")
         if quat is not None:
@@ -492,6 +529,49 @@ class JLinkBackend:
 
     def tick(self) -> None:
         pass
+
+    def halt_core(self) -> tuple[bool, str]:
+        """Halt the MCU core directly via J-Link (equivalent to STM32CubeIDE Suspend)."""
+        with self._io_lock:
+            if not self._connected or self._jlink is None:
+                raise RuntimeError("J-Link 未连接")
+            self.hss_stop()
+            halt_fn = getattr(self._jlink, "halt", None)
+            if callable(halt_fn):
+                halt_fn()
+            pc_info = ""
+            reg_fn = getattr(self._jlink, "register_read", None)
+            if callable(reg_fn):
+                try:
+                    pc = int(reg_fn(15))
+                    pc_info = f"PC=0x{pc & 0xFFFFFFFF:08X}"
+                except Exception:  # noqa: BLE001
+                    pc_info = ""
+            return True, pc_info
+
+    def resume_core(self) -> bool:
+        """Resume halted MCU core execution via J-Link Go/Restart."""
+        with self._io_lock:
+            if not self._connected or self._jlink is None:
+                return False
+            restart_fn = getattr(self._jlink, "restart", None)
+            if callable(restart_fn):
+                halted_fn = getattr(self._jlink, "halted", None)
+                if not callable(halted_fn) or halted_fn():
+                    restart_fn()
+            return True
+
+    def is_halted(self) -> bool:
+        with self._io_lock:
+            if not self._connected or self._jlink is None:
+                return False
+            halted_fn = getattr(self._jlink, "halted", None)
+            if callable(halted_fn):
+                try:
+                    return bool(halted_fn())
+                except Exception:  # noqa: BLE001
+                    return False
+            return False
 
     def _raw_dll(self):
         if self._jlink is None:
