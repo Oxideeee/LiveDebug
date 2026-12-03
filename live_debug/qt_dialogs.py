@@ -11,11 +11,13 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -23,8 +25,10 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QStackedWidget,
     QTableView,
     QTabWidget,
     QTreeWidget,
@@ -36,11 +40,15 @@ from PySide6.QtWidgets import (
 from .backend import _SIZES, Var, format_values
 from .core import (
     DARK_THEME,
+    FIT_METHODS,
     LIGHT_THEME,
     THEME_PRESETS,
     WatchItem,
     children_of,
     expandable,
+    extract_interval_xy,
+    fit_interval_curve,
+    fmt_dt_interval,
     hist_rate,
     save_config,
     type_label,
@@ -1052,3 +1060,411 @@ class SettingsDialog(QDialog):
         self.csv_mode_cb.setCurrentIndex(0)
         self.csv_prec_spin.setValue(9)
         self._apply()
+
+
+class CurveFitDialog(QDialog):
+    """Interactive A/B interval curve-fitting dialog outputting time-domain mathematical functions."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        get_items: Callable[[], list[WatchItem]],
+        get_ab_pair: Callable[[], tuple[float, float] | None],
+        get_cfg: Callable[[], dict],
+        init_method: str = "poly",
+        on_apply_overlay: Callable[[str, dict], None] | None = None,
+        on_clear_overlay: Callable[[str | None], None] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._get_items = get_items
+        self._get_ab_pair = get_ab_pair
+        self._get_cfg = get_cfg
+        self._on_apply_overlay = on_apply_overlay
+        self._on_clear_overlay = on_clear_overlay
+        self._last_result: dict | None = None
+
+        self.setWindowTitle("A/B 区间函数拟合")
+        self.resize(640, 620)
+        self.setModal(False)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        self._interval_lbl = QLabel("")
+        self._interval_lbl.setObjectName("muted")
+        self._interval_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 9pt;")
+        lay.addWidget(self._interval_lbl)
+
+        # Target variable + fitting method selection
+        top_form = QFormLayout()
+        top_form.setSpacing(8)
+        self.var_cb = QComboBox()
+        self.var_cb.currentIndexChanged.connect(self._on_var_or_interval_changed)
+        top_form.addRow("拟合通道", self.var_cb)
+
+        self.method_cb = QComboBox()
+        for key, lbl, tpl in FIT_METHODS:
+            self.method_cb.addItem(f"{lbl}   ({tpl})", key)
+        self.method_cb.currentIndexChanged.connect(self._on_method_changed)
+        top_form.addRow("拟合方式", self.method_cb)
+
+        tb_row = QHBoxLayout()
+        tb_row.setSpacing(8)
+        self.tbase_cb = QComboBox()
+        self.tbase_cb.addItem("相对于区间起点 t₀ (τ = t − t₀，推荐)", "relative")
+        self.tbase_cb.addItem("全局绝对时间 (直接输出关于 t)", "absolute")
+        self.tbase_cb.currentIndexChanged.connect(self._on_time_base_changed)
+        tb_row.addWidget(self.tbase_cb, 1)
+
+        self.t0_spin = QDoubleSpinBox()
+        self.t0_spin.setRange(-1e9, 1e9)
+        self.t0_spin.setDecimals(4)
+        self.t0_spin.setSingleStep(0.1)
+        self.t0_spin.setSuffix(" s")
+        self.t0_spin.setFixedWidth(135)
+        self.t0_spin.setToolTip("时间参考零点 t₀（默认取 A/B 区间左端点）")
+        tb_row.addWidget(QLabel("t₀ ="))
+        tb_row.addWidget(self.t0_spin)
+        top_form.addRow("时间自变量", tb_row)
+        lay.addLayout(top_form)
+
+        # Method-specific parameters stack
+        self.param_card = QFrame()
+        self.param_card.setObjectName("fitParamCard")
+        pc_lay = QVBoxLayout(self.param_card)
+        pc_lay.setContentsMargins(12, 10, 12, 10)
+        pc_lay.setSpacing(6)
+        pc_title = QLabel("拟合参数")
+        pc_title.setStyleSheet("font-weight: 700; font-size: 9.5pt;")
+        pc_lay.addWidget(pc_title)
+
+        self.param_stack = QStackedWidget()
+        pc_lay.addWidget(self.param_stack)
+        self._build_param_pages()
+        lay.addWidget(self.param_card)
+
+        # Action row
+        act_row = QHBoxLayout()
+        act_row.setSpacing(8)
+        self.overlay_chk = QCheckBox("叠加拟合曲线到波形画布")
+        self.overlay_chk.setChecked(True)
+        act_row.addWidget(self.overlay_chk)
+        act_row.addStretch(1)
+        self.clear_ov_btn = QPushButton("清除画布叠加")
+        self.clear_ov_btn.setObjectName("ghost")
+        self.clear_ov_btn.clicked.connect(self._clear_overlay_clicked)
+        act_row.addWidget(self.clear_ov_btn)
+        self.run_btn = QPushButton("计算并输出函数")
+        self.run_btn.setObjectName("primary")
+        self.run_btn.setDefault(True)
+        self.run_btn.clicked.connect(self.run_fit)
+        act_row.addWidget(self.run_btn)
+        lay.addLayout(act_row)
+
+        # Output function card
+        self.res_card = QFrame()
+        self.res_card.setObjectName("fitResultCard")
+        rc_lay = QVBoxLayout(self.res_card)
+        rc_lay.setContentsMargins(12, 10, 12, 10)
+        rc_lay.setSpacing(6)
+
+        self.metrics_lbl = QLabel("等待执行拟合…")
+        self.metrics_lbl.setWordWrap(True)
+        self.metrics_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 9pt; font-weight: 600;")
+        rc_lay.addWidget(self.metrics_lbl)
+
+        self.formula_t_edit = QLineEdit()
+        self.formula_t_edit.setReadOnly(True)
+        self.formula_t_edit.setPlaceholderText("相对于时间 t 的函数 y(t) = ...")
+        self.formula_t_edit.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 9.5pt; font-weight: 700;")
+        row_ft = QHBoxLayout()
+        row_ft.setSpacing(6)
+        row_ft.addWidget(QLabel("函数 y(t):"))
+        row_ft.addWidget(self.formula_t_edit, 1)
+        self.copy_t_btn = QPushButton("复制")
+        self.copy_t_btn.setObjectName("ghost")
+        self.copy_t_btn.clicked.connect(lambda: self._copy_text(self.formula_t_edit.text(), self.copy_t_btn))
+        row_ft.addWidget(self.copy_t_btn)
+        rc_lay.addLayout(row_ft)
+
+        self.formula_tau_edit = QLineEdit()
+        self.formula_tau_edit.setReadOnly(True)
+        self.formula_tau_edit.setPlaceholderText("相对时间简写 y(τ) = ...")
+        self.formula_tau_edit.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 9pt;")
+        self._tau_row_w = QWidget()
+        row_tau = QHBoxLayout(self._tau_row_w)
+        row_tau.setContentsMargins(0, 0, 0, 0)
+        row_tau.setSpacing(6)
+        row_tau.addWidget(QLabel("简写 y(τ):"))
+        row_tau.addWidget(self.formula_tau_edit, 1)
+        self.copy_tau_btn = QPushButton("复制")
+        self.copy_tau_btn.setObjectName("ghost")
+        self.copy_tau_btn.clicked.connect(lambda: self._copy_text(self.formula_tau_edit.text(), self.copy_tau_btn))
+        row_tau.addWidget(self.copy_tau_btn)
+        rc_lay.addWidget(self._tau_row_w)
+
+        self.code_edit = QLineEdit()
+        self.code_edit.setReadOnly(True)
+        self.code_edit.setPlaceholderText("Python / C 数学表达式…")
+        self.code_edit.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 9pt;")
+        row_code = QHBoxLayout()
+        row_code.setSpacing(6)
+        row_code.addWidget(QLabel("代码式:"))
+        row_code.addWidget(self.code_edit, 1)
+        self.copy_code_btn = QPushButton("复制")
+        self.copy_code_btn.setObjectName("ghost")
+        self.copy_code_btn.clicked.connect(lambda: self._copy_text(self.code_edit.text(), self.copy_code_btn))
+        row_code.addWidget(self.copy_code_btn)
+        rc_lay.addLayout(row_code)
+
+        self.params_detail = QPlainTextEdit()
+        self.params_detail.setReadOnly(True)
+        self.params_detail.setMaximumHeight(92)
+        self.params_detail.setPlaceholderText("拟合参数与误差详情…")
+        self.params_detail.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 8.5pt;")
+        rc_lay.addWidget(self.params_detail)
+
+        lay.addWidget(self.res_card, 1)
+
+        self.sync_theme()
+        self.refresh_context(init_method=init_method, auto_run=True)
+
+    def _build_param_pages(self) -> None:
+        # 0: linear
+        p0 = QWidget()
+        l0 = QVBoxLayout(p0)
+        l0.setContentsMargins(0, 2, 0, 2)
+        h0 = QLabel("最小二乘直线拟合 y = a·τ + b，直接输出斜率 a（变化率）与截距 b。")
+        h0.setObjectName("muted")
+        h0.setWordWrap(True)
+        l0.addWidget(h0)
+        self.param_stack.addWidget(p0)
+
+        # 1: poly
+        p1 = QWidget()
+        f1 = QFormLayout(p1)
+        f1.setContentsMargins(0, 2, 0, 2)
+        self.poly_deg_spin = QSpinBox()
+        self.poly_deg_spin.setRange(1, 10)
+        self.poly_deg_spin.setValue(2)
+        self.poly_deg_spin.setToolTip("多项式最高次幂（1–10 阶）")
+        f1.addRow("多项式阶数", self.poly_deg_spin)
+        self.param_stack.addWidget(p1)
+
+        # 2: sine
+        p2 = QWidget()
+        f2 = QFormLayout(p2)
+        f2.setContentsMargins(0, 2, 0, 2)
+        self.sine_freq_spin = QDoubleSpinBox()
+        self.sine_freq_spin.setRange(0.0, 100000.0)
+        self.sine_freq_spin.setDecimals(3)
+        self.sine_freq_spin.setSingleStep(1.0)
+        self.sine_freq_spin.setSpecialValueText("自动 (FFT 峰值估计)")
+        self.sine_freq_spin.setSuffix(" Hz")
+        self.sine_freq_spin.setValue(0.0)
+        f2.addRow("初始频率 f₀", self.sine_freq_spin)
+        self.sine_fix_chk = QCheckBox("固定上述频率（仅求解幅值 A、相位 φ 与直流偏置 C）")
+        self.sine_fix_chk.toggled.connect(lambda chk: None if not chk else None)
+        f2.addRow("", self.sine_fix_chk)
+        self.param_stack.addWidget(p2)
+
+        # 3: exp
+        p3 = QWidget()
+        f3 = QFormLayout(p3)
+        f3.setContentsMargins(0, 2, 0, 2)
+        self.exp_off_chk = QCheckBox("包含常数稳态偏置 c   (a·e^(b·τ) + c)")
+        self.exp_off_chk.setChecked(True)
+        f3.addRow("模型形式", self.exp_off_chk)
+        self.exp_b_spin = QDoubleSpinBox()
+        self.exp_b_spin.setRange(-1000.0, 1000.0)
+        self.exp_b_spin.setDecimals(4)
+        self.exp_b_spin.setSingleStep(0.5)
+        self.exp_b_spin.setValue(0.0)
+        self.exp_b_spin.setToolTip("0 表示自动估计初值；负数为衰减（如 -2.0），正数为增长")
+        f3.addRow("衰减/增长率初值 b₀", self.exp_b_spin)
+        self.param_stack.addWidget(p3)
+
+        # 4: log
+        p4 = QWidget()
+        f4 = QFormLayout(p4)
+        f4.setContentsMargins(0, 2, 0, 2)
+        self.log_shift_spin = QDoubleSpinBox()
+        self.log_shift_spin.setRange(-1000.0, 10000.0)
+        self.log_shift_spin.setDecimals(4)
+        self.log_shift_spin.setSingleStep(0.25)
+        self.log_shift_spin.setValue(1.0)
+        self.log_shift_spin.setSuffix(" s")
+        self.log_shift_spin.setToolTip("保证对数自变量 τ + s > 0")
+        f4.addRow("正向偏移量 s", self.log_shift_spin)
+        self.param_stack.addWidget(p4)
+
+        # 5: power
+        p5 = QWidget()
+        f5 = QFormLayout(p5)
+        f5.setContentsMargins(0, 2, 0, 2)
+        self.pow_off_chk = QCheckBox("包含常数偏置 c   (a·(τ + s)^b + c)")
+        self.pow_off_chk.setChecked(False)
+        f5.addRow("模型形式", self.pow_off_chk)
+        self.pow_shift_spin = QDoubleSpinBox()
+        self.pow_shift_spin.setRange(0.0001, 10000.0)
+        self.pow_shift_spin.setDecimals(4)
+        self.pow_shift_spin.setSingleStep(0.1)
+        self.pow_shift_spin.setValue(0.1)
+        self.pow_shift_spin.setSuffix(" s")
+        f5.addRow("正向偏移量 s", self.pow_shift_spin)
+        self.param_stack.addWidget(p5)
+
+        # 6: gaussian
+        p6 = QWidget()
+        f6 = QFormLayout(p6)
+        f6.setContentsMargins(0, 2, 0, 2)
+        self.gauss_off_chk = QCheckBox("包含基线偏置 C   (A·exp(-(τ−μ)²/(2σ²)) + C)")
+        self.gauss_off_chk.setChecked(True)
+        f6.addRow("模型形式", self.gauss_off_chk)
+        self.gauss_mu_spin = QDoubleSpinBox()
+        self.gauss_mu_spin.setRange(-1.0, 10000.0)
+        self.gauss_mu_spin.setDecimals(4)
+        self.gauss_mu_spin.setSingleStep(0.05)
+        self.gauss_mu_spin.setSpecialValueText("自动 (区间峰值时刻)")
+        self.gauss_mu_spin.setSuffix(" s")
+        self.gauss_mu_spin.setValue(-1.0)
+        f6.addRow("中心位置初值 μ₀", self.gauss_mu_spin)
+        self.param_stack.addWidget(p6)
+
+    def sync_theme(self) -> None:
+        cfg = self._get_cfg()
+        is_dark = cfg.get("theme", "dark") == "dark"
+        bg = cfg.get("card_bg", "#1C212E" if is_dark else "#D6DCE9")
+        border = cfg.get("border", "#3E4761" if is_dark else "#9EA8BE")
+        css = f"QFrame#fitParamCard, QFrame#fitResultCard {{ background-color: {bg}; border: 1px solid {border}; border-radius: 10px; }}"
+        self.param_card.setStyleSheet(css)
+        self.res_card.setStyleSheet(css)
+
+    def set_method(self, method: str) -> None:
+        idx = self.method_cb.findData(method)
+        if idx >= 0:
+            self.method_cb.setCurrentIndex(idx)
+
+    def refresh_context(self, init_method: str | None = None, auto_run: bool = False) -> None:
+        cur_var = str(self.var_cb.currentData() or "")
+        items = self._get_items()
+        self.var_cb.blockSignals(True)
+        self.var_cb.clear()
+        for it in items:
+            self.var_cb.addItem(it.var.name, it.var.name)
+        if cur_var:
+            vi = self.var_cb.findData(cur_var)
+            if vi >= 0:
+                self.var_cb.setCurrentIndex(vi)
+        self.var_cb.blockSignals(False)
+
+        pair = self._get_ab_pair()
+        if pair is not None:
+            t0 = min(pair[0], pair[1])
+            t1 = max(pair[0], pair[1])
+            dt_s, fq_s = fmt_dt_interval(pair[1] - pair[0])
+            self._interval_lbl.setText(f"当前测量区间: [{t0:.4f}s, {t1:.4f}s]   Δt = {dt_s}   1/Δt = {fq_s}")
+            if self.tbase_cb.currentData() == "relative":
+                self.t0_spin.setValue(t0)
+        else:
+            self._interval_lbl.setText("当前未激活 A/B 双标尺（请先在波形画布放置两根标尺）")
+
+        if init_method is not None:
+            self.set_method(init_method)
+        self._on_method_changed()
+        self._on_time_base_changed()
+        if auto_run and pair is not None and self.var_cb.count() > 0:
+            self.run_fit()
+
+    def _on_var_or_interval_changed(self) -> None:
+        pass
+
+    def _on_method_changed(self) -> None:
+        idx = max(0, min(self.param_stack.count() - 1, self.method_cb.currentIndex()))
+        self.param_stack.setCurrentIndex(idx)
+
+    def _on_time_base_changed(self) -> None:
+        is_rel = (self.tbase_cb.currentData() == "relative")
+        self.t0_spin.setEnabled(is_rel)
+
+    def _collect_params(self) -> dict:
+        m = str(self.method_cb.currentData() or "linear")
+        p: dict = {
+            "time_base": str(self.tbase_cb.currentData() or "relative"),
+            "t0": float(self.t0_spin.value()),
+        }
+        if m == "poly":
+            p["degree"] = int(self.poly_deg_spin.value())
+        elif m == "sine":
+            p["freq_hz"] = float(self.sine_freq_spin.value())
+            p["fix_freq"] = bool(self.sine_fix_chk.isChecked())
+        elif m == "exp":
+            p["with_offset"] = bool(self.exp_off_chk.isChecked())
+            p["b_init"] = float(self.exp_b_spin.value())
+        elif m == "log":
+            p["x_shift"] = float(self.log_shift_spin.value())
+        elif m == "power":
+            p["with_offset"] = bool(self.pow_off_chk.isChecked())
+            p["x_shift"] = float(self.pow_shift_spin.value())
+        elif m == "gaussian":
+            p["with_offset"] = bool(self.gauss_off_chk.isChecked())
+            p["mu_init"] = float(self.gauss_mu_spin.value())
+        return p
+
+    def run_fit(self) -> dict | None:
+        pair = self._get_ab_pair()
+        if pair is None:
+            self.metrics_lbl.setText("未找到 A/B 双标尺，请先在画布中键点击两处设置区间。")
+            return None
+        vname = str(self.var_cb.currentData() or "")
+        item = next((it for it in self._get_items() if it.var.name == vname), None)
+        if item is None:
+            self.metrics_lbl.setText("请先选择需要拟合的通道变量。")
+            return None
+
+        ts, ys = extract_interval_xy(item, pair[0], pair[1])
+        method = str(self.method_cb.currentData() or "linear")
+        res = fit_interval_curve(ts, ys, method, self._collect_params())
+        self._last_result = res
+        if not res.get("ok"):
+            self.metrics_lbl.setText(f"拟合失败: {res.get('error', '未知错误')}")
+            self.formula_t_edit.clear()
+            self.formula_tau_edit.clear()
+            self.code_edit.clear()
+            self.params_detail.setPlainText("")
+            return res
+
+        note_s = f"   |   {res['note']}" if res.get("note") else ""
+        self.metrics_lbl.setText(
+            f"{res['method_label']}   ·   N = {res['n']}   ·   R² = {res['r2']:.6f}   ·   RMSE = {res['rmse']:.6g}{note_s}"
+        )
+        self.formula_t_edit.setText(res["formula_t"])
+        self.formula_t_edit.setCursorPosition(0)
+        show_tau = abs(float(res["t_ref"])) > 1e-12
+        self._tau_row_w.setVisible(show_tau)
+        self.formula_tau_edit.setText(res["formula_tau"])
+        self.formula_tau_edit.setCursorPosition(0)
+        self.code_edit.setText(res["code_expr"])
+        self.code_edit.setCursorPosition(0)
+
+        detail_lines = [f"{k} = {v:.8g}" for k, v in res.get("params", {}).items()]
+        detail_lines.append(f"MAE = {res['mae']:.6g}    最大残差 = {res['max_err']:.6g}")
+        self.params_detail.setPlainText("\n".join(detail_lines))
+
+        if self.overlay_chk.isChecked() and self._on_apply_overlay is not None:
+            self._on_apply_overlay(vname, res)
+        return res
+
+    def _clear_overlay_clicked(self) -> None:
+        if self._on_clear_overlay is not None:
+            self._on_clear_overlay(None)
+
+    def _copy_text(self, text: str, btn: QPushButton) -> None:
+        if not text:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+        btn.setText("✓ 已复制")
+        QTimer.singleShot(1200, lambda b=btn: b.setText("复制"))

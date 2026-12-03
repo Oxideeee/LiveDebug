@@ -1234,6 +1234,535 @@ def compute_interval_stats(
     }
 
 
+FIT_METHODS: tuple[tuple[str, str, str], ...] = (
+    ("linear", "线性拟合", "y(t) = a·τ + b"),
+    ("poly", "多项式拟合", "y(t) = Σ cₖ·τᵏ"),
+    ("sine", "正弦波拟合", "y(t) = A·sin(2πf·τ + φ) + C"),
+    ("exp", "指数拟合", "y(t) = a·e^(b·τ) + c"),
+    ("log", "对数拟合", "y(t) = a·ln(τ + s) + b"),
+    ("power", "幂函数拟合", "y(t) = a·(τ + s)^b + c"),
+    ("gaussian", "高斯脉冲拟合", "y(t) = A·e^(-(τ−μ)²/(2σ²)) + C"),
+)
+
+
+def extract_interval_xy(
+    item: WatchItem,
+    t_a: float,
+    t_b: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract finite sorted (timestamps, values) inside interval [min(t_a, t_b), max(t_a, t_b)]."""
+    t0, t1 = (float(t_a), float(t_b)) if t_a <= t_b else (float(t_b), float(t_a))
+    ts = item.times_view()
+    disp = item.disp_view()
+    if len(ts) > 0:
+        i0 = int(np.searchsorted(ts, t0, side="left"))
+        i1 = int(np.searchsorted(ts, t1, side="right"))
+        if i1 > i0:
+            sub_t = np.asarray(ts[i0:i1], dtype=np.float64)
+            sub_y = np.asarray(disp[i0:i1], dtype=np.float64)
+            ok = np.isfinite(sub_t) & np.isfinite(sub_y)
+            if ok.any():
+                return sub_t[ok], sub_y[ok]
+    if item._arch:
+        buckets = [b for b in item._arch if t0 <= b[0] <= t1]
+        if buckets:
+            at = np.array([b[0] for b in buckets], dtype=np.float64)
+            ay = np.array([b[3] for b in buckets], dtype=np.float64)
+            ok = np.isfinite(at) & np.isfinite(ay)
+            if ok.any():
+                return at[ok], ay[ok]
+    empty = np.empty(0, dtype=np.float64)
+    return empty, empty
+
+
+def _fmt_c(v: float) -> str:
+    fv = 0.0 if abs(float(v)) < 1e-14 else float(v)
+    return f"{fv:.6g}"
+
+
+def _signed_term(coef: float, body: str, first: bool = False) -> str:
+    fv = 0.0 if abs(float(coef)) < 1e-14 else float(coef)
+    if not first and fv == 0.0:
+        return ""
+    mag = _fmt_c(abs(fv))
+    if first:
+        return f"-{mag}{body}" if fv < 0 else f"{mag}{body}"
+    return f" - {mag}{body}" if fv < 0 else f" + {mag}{body}"
+
+
+def _format_poly_expr(coeffs_desc: np.ndarray, var_math: str, var_code: str) -> tuple[str, str]:
+    """Build human-readable & Python/C expressions for polynomial coefficients (highest power first)."""
+    deg = len(coeffs_desc) - 1
+    sup_map = {"0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹"}
+
+    def _sup(k: int) -> str:
+        return "".join(sup_map[ch] for ch in str(k))
+
+    m_parts: list[str] = []
+    c_parts: list[str] = []
+    for idx, c in enumerate(coeffs_desc):
+        p = deg - idx
+        if len(m_parts) > 0 and abs(float(c)) < 1e-14:
+            continue
+        is_first = (len(m_parts) == 0)
+        if p == 0:
+            m_parts.append(_signed_term(c, "", first=is_first))
+            c_parts.append(_signed_term(c, "", first=is_first))
+        elif p == 1:
+            m_parts.append(_signed_term(c, f"·{var_math}", first=is_first))
+            c_parts.append(_signed_term(c, f"*{var_code}", first=is_first))
+        else:
+            m_parts.append(_signed_term(c, f"·{var_math}{_sup(p)}", first=is_first))
+            c_parts.append(_signed_term(c, f"*({var_code}**{p})", first=is_first))
+    m_str = "".join(m_parts) or "0"
+    c_str = "".join(c_parts) or "0.0"
+    return m_str, c_str
+
+
+def fit_interval_curve(
+    ts: np.ndarray,
+    ys: np.ndarray,
+    method: str,
+    params: dict | None = None,
+) -> dict:
+    """Fit curve y(t) on interval samples and return time-referenced formula, metrics & plot grid."""
+    cfg_p = dict(params or {})
+    t_arr = np.asarray(ts, dtype=np.float64)
+    y_arr = np.asarray(ys, dtype=np.float64)
+    ok = np.isfinite(t_arr) & np.isfinite(y_arr)
+    t_arr = t_arr[ok]
+    y_arr = y_arr[ok]
+    if len(t_arr) < 2:
+        return {"ok": False, "error": "区间内有效采样点不足（至少需要 2 个点）"}
+
+    order = np.argsort(t_arr, kind="mergesort")
+    t_arr = t_arr[order]
+    y_arr = y_arr[order]
+    n_pts = int(len(t_arr))
+    t_min = float(t_arr[0])
+    t_max = float(t_arr[-1])
+    span = t_max - t_min
+    if span <= 1e-12:
+        return {"ok": False, "error": "区间时间跨度过窄（需 Δt > 0）"}
+
+    time_base = str(cfg_p.get("time_base", "relative"))  # "relative" | "absolute"
+    if time_base == "absolute":
+        t_ref = 0.0
+    else:
+        t_ref = float(cfg_p.get("t0", t_min))
+        if not math.isfinite(t_ref):
+            t_ref = t_min
+
+    label_map = {m: lbl for m, lbl, _ in FIT_METHODS}
+    method_label = label_map.get(method, method)
+    t_grid = np.linspace(t_min, t_max, max(160, min(600, n_pts * 2)))
+    note_parts: list[str] = []
+    fit_params: dict[str, float] = {}
+    eff_ref = t_ref
+
+    def _var_tokens(ref: float) -> tuple[str, str]:
+        if abs(ref) <= 1e-12:
+            return "t", "t"
+        s_disp = f"(t {'-' if ref >= 0 else '+'} {abs(ref):.4f})"
+        s_code = f"(t {'-' if ref >= 0 else '+'} {abs(ref):.6g})"
+        return s_disp, s_code
+
+    try:
+        if method in ("linear", "poly"):
+            deg = 1 if method == "linear" else max(1, min(10, int(cfg_p.get("degree", 2))))
+            if n_pts <= deg:
+                return {"ok": False, "error": f"{deg} 阶多项式拟合至少需要 {deg + 1} 个点（当前 {n_pts} 个）"}
+            if time_base == "absolute" and (deg == 1 or (deg <= 4 and max(abs(t_min), abs(t_max)) <= 200.0)):
+                eff_ref = 0.0
+            elif time_base == "absolute":
+                eff_ref = t_min
+                note_parts.append(f"高阶/大时刻全局拟合以 t₀={eff_ref:.4f}s 中心化保证数值精度")
+            else:
+                eff_ref = t_ref
+            x_fit = t_arr - eff_ref
+            coeffs = np.polyfit(x_fit, y_arr, deg)
+            y_pred = np.polyval(coeffs, x_fit)
+            y_grid = np.polyval(coeffs, t_grid - eff_ref)
+            vm, vc = _var_tokens(eff_ref)
+            expr_math, code_expr = _format_poly_expr(coeffs, vm, vc)
+            if abs(eff_ref) > 1e-12:
+                expr_tau, _ = _format_poly_expr(coeffs, "τ", "tau")
+            else:
+                expr_tau = expr_math
+            for i, cv in enumerate(coeffs):
+                fit_params[f"c{deg - i}"] = float(cv)
+
+        elif method == "sine":
+            if n_pts < 4:
+                return {"ok": False, "error": "正弦波拟合至少需要 4 个采样点"}
+            u = t_arr - t_min
+            y_mean = float(np.mean(y_arr))
+            y_amp0 = max(1e-9, 0.5 * float(np.max(y_arr) - np.min(y_arr)))
+            f_user = float(cfg_p.get("freq_hz", 0.0))
+            fix_freq = bool(cfg_p.get("fix_freq", False))
+            if f_user > 0.0:
+                f0 = f_user
+            else:
+                m_grid = min(4096, max(64, n_pts * 2))
+                tu = np.linspace(0.0, span, m_grid)
+                yu = np.interp(tu, u, y_arr) - y_mean
+                win = np.hanning(m_grid)
+                spec = np.abs(np.fft.rfft(yu * win))
+                freqs = np.fft.rfftfreq(m_grid, d=span / max(1, m_grid - 1))
+                if len(spec) > 1:
+                    spec[0] = 0.0
+                    k_pk = int(np.argmax(spec))
+                    f0 = max(0.05 / span, float(freqs[k_pk]))
+                else:
+                    f0 = 1.0 / span
+
+            def _lin_sine_at_freq(freq_hz: float) -> tuple[float, float, float, np.ndarray]:
+                w_rad = 2.0 * math.pi * freq_hz
+                design = np.column_stack((np.sin(w_rad * u), np.cos(w_rad * u), np.ones_like(u)))
+                beta, *_ = np.linalg.lstsq(design, y_arr, rcond=None)
+                s_c, c_c, dc_c = float(beta[0]), float(beta[1]), float(beta[2])
+                amp = math.hypot(s_c, c_c)
+                phi = math.atan2(c_c, s_c)
+                yhat = design @ beta
+                return amp, phi, dc_c, yhat
+
+            amp_v, phi_u, off_v, y_lin = _lin_sine_at_freq(f0)
+            f_fit = f0
+            if not fix_freq:
+                from scipy.optimize import curve_fit
+
+                dt_med = float(np.median(np.diff(u))) if n_pts >= 3 else span / n_pts
+                f_nyq = 0.5 / max(dt_med, 1e-6)
+                f_lo = max(1e-4, f0 * 0.2)
+                f_hi = max(f0 * 2.5 + 1.0, min(f_nyq * 1.15, max(f0 * 3.0, f0 + 25.0)))
+
+                def _sine_fn(x: np.ndarray, amp: float, freq: float, phi: float, dc: float) -> np.ndarray:
+                    return amp * np.sin(2.0 * math.pi * freq * x + phi) + dc
+
+                best_sse = float(np.sum((y_arr - y_lin) ** 2))
+                for f_seed in (f0, max(f_lo, f0 * 0.9), min(f_hi, f0 * 1.1)):
+                    a_s, p_s, c_s, _ = _lin_sine_at_freq(f_seed)
+                    try:
+                        popt, _ = curve_fit(
+                            _sine_fn,
+                            u,
+                            y_arr,
+                            p0=[max(1e-9, a_s), f_seed, p_s, c_s],
+                            bounds=(
+                                [0.0, f_lo, -4.0 * math.pi, -np.inf],
+                                [np.inf, f_hi, 4.0 * math.pi, np.inf],
+                            ),
+                            maxfev=5000,
+                        )
+                        yhat_cf = _sine_fn(u, *popt)
+                        sse_cf = float(np.sum((y_arr - yhat_cf) ** 2))
+                        if sse_cf < best_sse:
+                            best_sse = sse_cf
+                            amp_v, f_fit, phi_u, off_v = (
+                                float(popt[0]), float(popt[1]), float(popt[2]), float(popt[3]),
+                            )
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            # Convert phase cleanly to target time reference eff_ref
+            eff_ref = t_ref
+            phi_ref = phi_u + 2.0 * math.pi * f_fit * (eff_ref - t_min)
+            phi_ref = ((phi_ref + math.pi) % (2.0 * math.pi)) - math.pi
+            omega = 2.0 * math.pi * f_fit
+            y_pred = amp_v * np.sin(omega * (t_arr - eff_ref) + phi_ref) + off_v
+            y_grid = amp_v * np.sin(omega * (t_grid - eff_ref) + phi_ref) + off_v
+            vm, vc = _var_tokens(eff_ref)
+            p_sign = "+" if phi_ref >= 0 else "-"
+            c_sign = "+" if off_v >= 0 else "-"
+            expr_math = f"{_fmt_c(amp_v)}·sin(2π·{_fmt_c(f_fit)}·{vm} {p_sign} {_fmt_c(abs(phi_ref))}) {c_sign} {_fmt_c(abs(off_v))}"
+            expr_tau = f"{_fmt_c(amp_v)}·sin(2π·{_fmt_c(f_fit)}·τ {p_sign} {_fmt_c(abs(phi_ref))}) {c_sign} {_fmt_c(abs(off_v))}"
+            code_expr = f"{_fmt_c(amp_v)} * math.sin(2.0*math.pi*{_fmt_c(f_fit)}*{vc} {p_sign} {_fmt_c(abs(phi_ref))}) {c_sign} {_fmt_c(abs(off_v))}"
+            fit_params = {"A": amp_v, "f (Hz)": f_fit, "φ (rad)": phi_ref, "C": off_v}
+            if f_fit > 1e-9:
+                note_parts.append(f"周期 T = {1.0 / f_fit:.4g} s")
+
+        elif method == "exp":
+            if n_pts < 3:
+                return {"ok": False, "error": "指数拟合至少需要 3 个采样点"}
+            from scipy.optimize import curve_fit
+
+            with_offset = bool(cfg_p.get("with_offset", True))
+            b_user = float(cfg_p.get("b_init", 0.0))
+            eff_ref = 0.0 if (time_base == "absolute" and abs(t_min) <= 20.0) else (t_min if time_base == "absolute" else t_ref)
+            if time_base == "absolute" and eff_ref != 0.0:
+                note_parts.append(f"指数项采用平移坐标 (t - {eff_ref:.4f}) 避免数值溢出")
+            u = t_arr - t_min
+            b_max = min(50.0, 35.0 / span)
+            if abs(b_user) > 1e-9:
+                b0 = max(-b_max, min(b_max, b_user))
+            else:
+                b0 = -1.0 / max(span * 0.5, 1e-4)
+                if abs(float(y_arr[-1]) - float(y_arr[0])) > 1e-9:
+                    y_end = float(np.median(y_arr[-max(1, n_pts // 10) :]))
+                    y_beg = float(np.median(y_arr[: max(1, n_pts // 10)]))
+                    if abs(y_arr[-1] - y_end) < abs(y_arr[0] - y_end):
+                        b0 = -2.0 / span
+                    elif abs(y_beg) > 1e-9 and abs(y_end / y_beg) > 1.05:
+                        b0 = math.log(min(20.0, abs(y_end / y_beg))) / span
+            b0 = max(-b_max, min(b_max, b0))
+
+            if with_offset:
+                c0 = float(y_arr[-1])
+                a0 = float(y_arr[0]) - c0
+                if abs(a0) < 1e-9:
+                    a0 = float(np.ptp(y_arr)) or 1.0
+
+                def _exp_off(x: np.ndarray, a: float, b: float, c: float) -> np.ndarray:
+                    return a * np.exp(np.clip(b * x, -50.0, 50.0)) + c
+
+                best = (a0, b0, c0)
+                best_sse = np.inf
+                for b_seed in (b0, -2.0 / span, 1.0 / span):
+                    b_s = max(-b_max, min(b_max, b_seed))
+                    try:
+                        popt, _ = curve_fit(
+                            _exp_off, u, y_arr, p0=[a0, b_s, c0],
+                            bounds=([-np.inf, -b_max, -np.inf], [np.inf, b_max, np.inf]),
+                            maxfev=5000,
+                        )
+                        sse = float(np.sum((y_arr - _exp_off(u, *popt)) ** 2))
+                        if sse < best_sse:
+                            best_sse = sse
+                            best = (float(popt[0]), float(popt[1]), float(popt[2]))
+                    except Exception:  # noqa: BLE001
+                        pass
+                a_u, b_v, c_v = best
+            else:
+                a0 = float(y_arr[0]) if abs(float(y_arr[0])) > 1e-9 else (float(np.mean(y_arr)) or 1.0)
+
+                def _exp_pure(x: np.ndarray, a: float, b: float) -> np.ndarray:
+                    return a * np.exp(np.clip(b * x, -50.0, 50.0))
+
+                best = (a0, b0)
+                best_sse = np.inf
+                for b_seed in (b0, -2.0 / span, 1.0 / span):
+                    b_s = max(-b_max, min(b_max, b_seed))
+                    try:
+                        popt, _ = curve_fit(
+                            _exp_pure, u, y_arr, p0=[a0, b_s],
+                            bounds=([-np.inf, -b_max], [np.inf, b_max]),
+                            maxfev=5000,
+                        )
+                        sse = float(np.sum((y_arr - _exp_pure(u, *popt)) ** 2))
+                        if sse < best_sse:
+                            best_sse = sse
+                            best = (float(popt[0]), float(popt[1]))
+                    except Exception:  # noqa: BLE001
+                        pass
+                a_u, b_v = best
+                c_v = 0.0
+
+            shift_arg = b_v * (eff_ref - t_min)
+            if abs(shift_arg) > 35.0:
+                eff_ref = t_min
+                a_ref = a_u
+            else:
+                a_ref = a_u * math.exp(shift_arg)
+            y_pred = a_ref * np.exp(np.clip(b_v * (t_arr - eff_ref), -50.0, 50.0)) + c_v
+            y_grid = a_ref * np.exp(np.clip(b_v * (t_grid - eff_ref), -50.0, 50.0)) + c_v
+            vm, vc = _var_tokens(eff_ref)
+            off_math = _signed_term(c_v, "") if with_offset else ""
+            off_code = _signed_term(c_v, "") if with_offset else ""
+            expr_math = f"{_fmt_c(a_ref)}·exp({_fmt_c(b_v)}·{vm}){off_math}"
+            expr_tau = f"{_fmt_c(a_ref)}·exp({_fmt_c(b_v)}·τ){off_math}"
+            code_expr = f"{_fmt_c(a_ref)} * math.exp({_fmt_c(b_v)}*{vc}){off_code}"
+            fit_params = {"a": a_ref, "b": b_v}
+            if with_offset:
+                fit_params["c"] = c_v
+            if b_v < -1e-9:
+                note_parts.append(f"衰减时间常数 τ_rc = {-1.0 / b_v:.4g} s")
+
+        elif method == "log":
+            if n_pts < 2:
+                return {"ok": False, "error": "对数拟合至少需要 2 个点"}
+            x_shift = float(cfg_p.get("x_shift", 1.0))
+            eff_ref = t_ref
+            x_raw = t_arr - eff_ref + x_shift
+            valid = x_raw > 1e-12
+            if int(np.sum(valid)) < 2:
+                return {"ok": False, "error": "区间内 ln(τ + s) 自变量需大于 0，请增大正向偏移量 s"}
+            lx = np.log(x_raw[valid])
+            a_v, b_v = np.polyfit(lx, y_arr[valid], 1)
+            a_v, b_v = float(a_v), float(b_v)
+            xg_raw = t_grid - eff_ref + x_shift
+            ok_g = xg_raw > 1e-12
+            y_grid = np.full_like(t_grid, np.nan)
+            y_grid[ok_g] = a_v * np.log(xg_raw[ok_g]) + b_v
+            y_pred = np.full_like(t_arr, np.nan)
+            y_pred[valid] = a_v * lx + b_v
+            vm, vc = _var_tokens(eff_ref)
+            s_disp = f"{vm} + {_fmt_c(x_shift)}" if x_shift >= 0 else f"{vm} - {_fmt_c(abs(x_shift))}"
+            s_code = f"{vc} + {_fmt_c(x_shift)}" if x_shift >= 0 else f"{vc} - {_fmt_c(abs(x_shift))}"
+            b_tail = _signed_term(b_v, "")
+            expr_math = f"{_fmt_c(a_v)}·ln({s_disp}){b_tail}"
+            expr_tau = f"{_fmt_c(a_v)}·ln(τ {'+' if x_shift >= 0 else '-'} {_fmt_c(abs(x_shift))}){b_tail}"
+            code_expr = f"{_fmt_c(a_v)} * math.log({s_code}){b_tail}"
+            fit_params = {"a": a_v, "b": b_v, "shift": x_shift}
+            # Evaluate error on valid subset
+            t_arr, y_arr, y_pred = t_arr[valid], y_arr[valid], y_pred[valid]
+            n_pts = int(len(t_arr))
+
+        elif method == "power":
+            if n_pts < 3:
+                return {"ok": False, "error": "幂函数拟合至少需要 3 个点"}
+            from scipy.optimize import curve_fit
+
+            with_offset = bool(cfg_p.get("with_offset", False))
+            x_shift = max(1e-6, float(cfg_p.get("x_shift", 0.1)))
+            eff_ref = t_ref
+            x_raw = t_arr - eff_ref + x_shift
+            valid = x_raw > 1e-12
+            if int(np.sum(valid)) < 3:
+                return {"ok": False, "error": "幂函数底数 (τ + s) 需大于 0，请增大正向偏移量 s"}
+            xv, yv = x_raw[valid], y_arr[valid]
+            # Seed (a, b) via log-log
+            c0 = float(np.min(yv) - 0.1 * (np.ptp(yv) or 1.0)) if with_offset else 0.0
+            pos_y = np.abs(yv - c0) > 1e-12
+            if int(np.sum(pos_y)) >= 2:
+                b0, ln_a = np.polyfit(np.log(xv[pos_y]), np.log(np.abs(yv[pos_y] - c0)), 1)
+                a0 = math.exp(max(-30.0, min(30.0, float(ln_a))))
+                if float(np.median(yv - c0)) < 0:
+                    a0 = -a0
+                b0 = max(-10.0, min(10.0, float(b0)))
+            else:
+                a0, b0 = 1.0, 1.0
+
+            if with_offset:
+                def _pow_off(x: np.ndarray, a: float, b: float, c: float) -> np.ndarray:
+                    return a * np.power(x, b) + c
+
+                popt, _ = curve_fit(
+                    _pow_off, xv, yv, p0=[a0, b0, c0],
+                    bounds=([-np.inf, -15.0, -np.inf], [np.inf, 15.0, np.inf]),
+                    maxfev=5000,
+                )
+                a_v, b_v, c_v = float(popt[0]), float(popt[1]), float(popt[2])
+            else:
+                def _pow_pure(x: np.ndarray, a: float, b: float) -> np.ndarray:
+                    return a * np.power(x, b)
+
+                popt, _ = curve_fit(
+                    _pow_pure, xv, yv, p0=[a0, b0],
+                    bounds=([-np.inf, -15.0], [np.inf, 15.0]),
+                    maxfev=5000,
+                )
+                a_v, b_v = float(popt[0]), float(popt[1])
+                c_v = 0.0
+
+            xg_raw = t_grid - eff_ref + x_shift
+            ok_g = xg_raw > 1e-12
+            y_grid = np.full_like(t_grid, np.nan)
+            y_grid[ok_g] = a_v * np.power(xg_raw[ok_g], b_v) + c_v
+            y_pred = a_v * np.power(xv, b_v) + c_v
+            t_arr, y_arr = t_arr[valid], yv
+            n_pts = int(len(t_arr))
+            vm, vc = _var_tokens(eff_ref)
+            arg_m = f"({vm} + {_fmt_c(x_shift)})"
+            arg_c = f"({vc} + {_fmt_c(x_shift)})"
+            c_tail = _signed_term(c_v, "") if with_offset else ""
+            expr_math = f"{_fmt_c(a_v)}·{arg_m}^({_fmt_c(b_v)}){c_tail}"
+            expr_tau = f"{_fmt_c(a_v)}·(τ + {_fmt_c(x_shift)})^({_fmt_c(b_v)}){c_tail}"
+            code_expr = f"{_fmt_c(a_v)} * ({arg_c} ** ({_fmt_c(b_v)})){c_tail}"
+            fit_params = {"a": a_v, "b": b_v, "shift": x_shift}
+            if with_offset:
+                fit_params["c"] = c_v
+
+        elif method == "gaussian":
+            if n_pts < 4:
+                return {"ok": False, "error": "高斯脉冲拟合至少需要 4 个点"}
+            from scipy.optimize import curve_fit
+
+            with_offset = bool(cfg_p.get("with_offset", True))
+            mu_user = float(cfg_p.get("mu_init", -1.0))
+            eff_ref = t_ref
+            u = t_arr - eff_ref
+            c0 = float(np.median(y_arr)) if with_offset else 0.0
+            k_pk = int(np.argmax(np.abs(y_arr - c0)))
+            a0 = float(y_arr[k_pk] - c0)
+            if abs(a0) < 1e-9:
+                a0 = float(np.ptp(y_arr)) or 1.0
+            mu0 = (float(u[k_pk]) if mu_user < 0.0 else mu_user)
+            sig0 = max(span * 0.12, 1e-4)
+
+            if with_offset:
+                def _g_off(x: np.ndarray, a: float, mu: float, sig: float, c: float) -> np.ndarray:
+                    return a * np.exp(-0.5 * ((x - mu) / sig) ** 2) + c
+
+                popt, _ = curve_fit(
+                    _g_off, u, y_arr, p0=[a0, mu0, sig0, c0],
+                    bounds=([-np.inf, float(u[0]) - span, max(1e-6, span * 1e-4), -np.inf],
+                            [np.inf, float(u[-1]) + span, span * 10.0, np.inf]),
+                    maxfev=6000,
+                )
+                a_v, mu_v, sig_v, c_v = float(popt[0]), float(popt[1]), abs(float(popt[2])), float(popt[3])
+            else:
+                def _g_pure(x: np.ndarray, a: float, mu: float, sig: float) -> np.ndarray:
+                    return a * np.exp(-0.5 * ((x - mu) / sig) ** 2)
+
+                popt, _ = curve_fit(
+                    _g_pure, u, y_arr, p0=[a0, mu0, sig0],
+                    bounds=([-np.inf, float(u[0]) - span, max(1e-6, span * 1e-4)],
+                            [np.inf, float(u[-1]) + span, span * 10.0]),
+                    maxfev=6000,
+                )
+                a_v, mu_v, sig_v = float(popt[0]), float(popt[1]), abs(float(popt[2]))
+                c_v = 0.0
+
+            y_pred = a_v * np.exp(-0.5 * ((u - mu_v) / sig_v) ** 2) + c_v
+            y_grid = a_v * np.exp(-0.5 * (((t_grid - eff_ref) - mu_v) / sig_v) ** 2) + c_v
+            vm, vc = _var_tokens(eff_ref)
+            mu_sign = "-" if mu_v >= 0 else "+"
+            c_tail = _signed_term(c_v, "") if with_offset else ""
+            expr_math = f"{_fmt_c(a_v)}·exp(-({vm} {mu_sign} {_fmt_c(abs(mu_v))})² / (2·{_fmt_c(sig_v)}²)){c_tail}"
+            expr_tau = f"{_fmt_c(a_v)}·exp(-(τ {mu_sign} {_fmt_c(abs(mu_v))})² / (2·{_fmt_c(sig_v)}²)){c_tail}"
+            code_expr = f"{_fmt_c(a_v)} * math.exp(-0.5*(({vc} {mu_sign} {_fmt_c(abs(mu_v))})/{_fmt_c(sig_v)})**2){c_tail}"
+            fit_params = {"A": a_v, "μ": mu_v, "σ": sig_v}
+            if with_offset:
+                fit_params["C"] = c_v
+            note_parts.append(f"半高全宽 FWHM = {2.35482 * sig_v:.4g} s")
+
+        else:
+            return {"ok": False, "error": f"不支持的拟合方式: {method}"}
+
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"拟合未收敛或数值异常: {exc}"}
+
+    res = y_arr - y_pred
+    ss_res = float(np.sum(res * res))
+    ss_tot = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 1e-24 else (1.0 if ss_res <= 1e-18 else 0.0)
+    rmse = float(math.sqrt(ss_res / max(1, n_pts)))
+    mae = float(np.mean(np.abs(res)))
+    max_err = float(np.max(np.abs(res)))
+
+    return {
+        "ok": True,
+        "method": method,
+        "method_label": method_label,
+        "time_base": time_base,
+        "t_ref": float(eff_ref),
+        "t_min": t_min,
+        "t_max": t_max,
+        "n": n_pts,
+        "r2": float(r2),
+        "rmse": rmse,
+        "mae": mae,
+        "max_err": max_err,
+        "params": fit_params,
+        "formula_t": f"y(t) = {expr_math}",
+        "formula_tau": f"y(τ) = {expr_tau}  (τ = t {'-' if eff_ref >= 0 else '+'} {abs(eff_ref):.4f})" if abs(eff_ref) > 1e-12 else f"y(t) = {expr_math}",
+        "code_expr": code_expr,
+        "t_grid": t_grid,
+        "y_grid": y_grid,
+        "note": " · ".join(note_parts),
+    }
+
+
 def hist_rate(item: WatchItem, display_hz: float | None = None) -> tuple[float, float]:
     """Compute actual capture rate (and fallback/display rate when requested)."""
     ts = item.times_view()

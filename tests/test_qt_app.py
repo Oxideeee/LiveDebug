@@ -1204,6 +1204,122 @@ class TestQtAppIntegration(unittest.TestCase):
         self.assertFalse(wv.cursor_bar.isVisible())
         wv.close()
 
+    def test_ab_interval_curve_fitting_methods_and_dialog(self) -> None:
+        import math
+        import numpy as np
+        from PySide6.QtTest import QTest
+        from live_debug.core import WatchItem, extract_interval_xy, fit_interval_curve
+        from live_debug.qt_wave import WaveView
+
+        t0 = 1.0
+        ts = np.linspace(t0, t0 + 1.0, 201)
+        tau = ts - t0
+
+        def _eval_code(res: dict, t_pt: float) -> float:
+            return float(eval(res["code_expr"], {"__builtins__": {}, "math": math, "t": float(t_pt)}))
+
+        # 1. Linear & Polynomial (both relative t0 and absolute t)
+        y_lin = 2.5 * ts - 1.2
+        r_lin = fit_interval_curve(ts, y_lin, "linear", {"time_base": "absolute"})
+        self.assertTrue(r_lin["ok"])
+        self.assertGreater(r_lin["r2"], 0.999999)
+        self.assertAlmostEqual(_eval_code(r_lin, 1.37), 2.5 * 1.37 - 1.2, places=4)
+
+        y_poly = 1.5 * (tau ** 3) - 2.0 * (tau ** 2) + 0.5 * tau + 4.0
+        r_poly = fit_interval_curve(ts, y_poly, "poly", {"degree": 3, "time_base": "relative", "t0": t0})
+        self.assertTrue(r_poly["ok"])
+        self.assertGreater(r_poly["r2"], 0.999999)
+        self.assertIn("(t - 1.0000)", r_poly["formula_t"])
+        self.assertAlmostEqual(_eval_code(r_poly, 1.45), 1.5 * (0.45 ** 3) - 2.0 * (0.45 ** 2) + 0.5 * 0.45 + 4.0, places=4)
+
+        # 2. Sine wave (FFT auto frequency + fixed frequency)
+        y_sin = 3.2 * np.sin(2.0 * math.pi * 8.0 * tau + 0.7) - 0.5
+        r_sin = fit_interval_curve(ts, y_sin, "sine", {"freq_hz": 0.0, "fix_freq": False, "time_base": "relative", "t0": t0})
+        self.assertTrue(r_sin["ok"])
+        self.assertGreater(r_sin["r2"], 0.9999)
+        self.assertAlmostEqual(r_sin["params"]["f (Hz)"], 8.0, delta=0.05)
+        self.assertAlmostEqual(r_sin["params"]["A"], 3.2, delta=0.05)
+        self.assertAlmostEqual(_eval_code(r_sin, 1.31), float(3.2 * math.sin(2.0 * math.pi * 8.0 * 0.31 + 0.7) - 0.5), places=2)
+
+        r_sin_fix = fit_interval_curve(ts, y_sin, "sine", {"freq_hz": 8.0, "fix_freq": True, "time_base": "relative", "t0": t0})
+        self.assertTrue(r_sin_fix["ok"])
+        self.assertAlmostEqual(r_sin_fix["params"]["f (Hz)"], 8.0, places=6)
+        self.assertGreater(r_sin_fix["r2"], 0.999999)
+
+        # 3. Exponential decay with offset + time constant note
+        y_exp = 4.0 * np.exp(-2.5 * tau) + 1.2
+        r_exp = fit_interval_curve(ts, y_exp, "exp", {"with_offset": True, "time_base": "relative", "t0": t0})
+        self.assertTrue(r_exp["ok"])
+        self.assertGreater(r_exp["r2"], 0.9999)
+        self.assertAlmostEqual(r_exp["params"]["b"], -2.5, delta=0.02)
+        self.assertIn("τ_rc", r_exp["note"])
+        self.assertAlmostEqual(_eval_code(r_exp, 1.4), float(4.0 * math.exp(-2.5 * 0.4) + 1.2), places=3)
+
+        # 4. Logarithmic fit
+        y_log = 2.0 * np.log(tau + 1.0) + 0.5
+        r_log = fit_interval_curve(ts, y_log, "log", {"x_shift": 1.0, "time_base": "relative", "t0": t0})
+        self.assertTrue(r_log["ok"])
+        self.assertGreater(r_log["r2"], 0.999999)
+        self.assertAlmostEqual(_eval_code(r_log, 1.6), 2.0 * math.log(1.6) + 0.5, places=4)
+
+        # 5. Power-law fit
+        y_pow = 3.0 * np.power(tau + 0.5, 1.5)
+        r_pow = fit_interval_curve(ts, y_pow, "power", {"with_offset": False, "x_shift": 0.5, "time_base": "relative", "t0": t0})
+        self.assertTrue(r_pow["ok"])
+        self.assertGreater(r_pow["r2"], 0.99999)
+        self.assertAlmostEqual(_eval_code(r_pow, 1.4), 3.0 * (0.9 ** 1.5), places=3)
+
+        # 6. Gaussian pulse fit
+        y_gau = 5.0 * np.exp(-0.5 * ((tau - 0.45) / 0.1) ** 2) + 0.8
+        r_gau = fit_interval_curve(ts, y_gau, "gaussian", {"with_offset": True, "time_base": "relative", "t0": t0})
+        self.assertTrue(r_gau["ok"])
+        self.assertGreater(r_gau["r2"], 0.9999)
+        self.assertAlmostEqual(r_gau["params"]["μ"], 0.45, delta=0.01)
+        self.assertAlmostEqual(r_gau["params"]["σ"], 0.1, delta=0.01)
+        self.assertAlmostEqual(_eval_code(r_gau, 1.45), 5.8, places=2)
+
+        # 7. WaveView cursor bar fit button -> CurveFitDialog -> parameter switch -> overlay curve
+        var = Var(name="fit_sig", addr=0x20002000, size=4, dtype="f32")
+        it = WatchItem(var=var, maxlen=2000, color="#8AB4F8", visible=True)
+        for tk, yk in zip(ts, y_poly):
+            it.append_sample(float(tk), [float(yk)], b"")
+        xt, xy = extract_interval_xy(it, t0 + 0.1, t0 + 0.9)
+        self.assertGreater(len(xt), 100)
+
+        cfg = dict(DARK_THEME)
+        cfg["animations"] = False
+        wv = WaveView(get_watch=lambda: [it], get_cfg=lambda: cfg)
+        wv.resize(840, 520)
+        wv.show()
+        QTest.qWaitForWindowExposed(wv, 1000)
+        wv.canvas.place_default_ab()
+        self.qapp.processEvents()
+        self.assertTrue(wv.cursor_bar.isVisible())
+        self.assertTrue(wv._ab_fit_btn.isVisible())
+
+        dlg = wv.open_fit_dialog("poly")
+        self.qapp.processEvents()
+        self.assertEqual(dlg.param_stack.currentIndex(), 1)
+        dlg.poly_deg_spin.setValue(3)
+        res_dlg = dlg.run_fit()
+        self.qapp.processEvents()
+        self.assertTrue(res_dlg["ok"])
+        self.assertGreater(res_dlg["r2"], 0.9999)
+        self.assertIn("y(t) =", dlg.formula_t_edit.text())
+        self.assertIn("fit_sig", wv.canvas._fit_overlays)
+        wv.canvas.repaint()
+
+        # Switch method dynamically to "sine" -> switches param stack & updates parameters
+        dlg.set_method("sine")
+        self.qapp.processEvents()
+        self.assertEqual(dlg.param_stack.currentIndex(), 2)
+        dlg.clear_ov_btn.click()
+        self.qapp.processEvents()
+        self.assertEqual(len(wv.canvas._fit_overlays), 0)
+        dlg.close()
+        wv.cleanup()
+        wv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

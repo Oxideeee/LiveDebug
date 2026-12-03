@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from .core import (
+    FIT_METHODS,
     WatchItem,
     _fmt_probe_val,
     _fmt_y,
@@ -482,6 +483,7 @@ class WaveCanvasWidget(QWidget):
         self._cursor_b: float | None = None
         self._drag_marker_role: str | None = None
         self._marker_badges: list[tuple[int, QRectF, float, str]] = []
+        self._fit_overlays: dict[str, dict] = {}
         self._last_stats_emit_t: float = 0.0
         self._drag: tuple[float, float] | None = None
         self._view: tuple[float, float, float, int, int, int, int] | None = None
@@ -630,6 +632,7 @@ class WaveCanvasWidget(QWidget):
         self._cursor_b = None
         self._drag_marker_role = None
         self._marker_badges.clear()
+        self._fit_overlays.clear()
         self._view = None
         self._emit_cursor_stats(force=True)
         self.update()
@@ -695,7 +698,29 @@ class WaveCanvasWidget(QWidget):
         self._cursor_b = None
         self._drag_marker_role = None
         self._marker_badges.clear()
+        self._fit_overlays.clear()
         self._emit_cursor_stats(force=True)
+        self.update()
+
+    def set_fit_overlay(self, var_name: str, fit_res: dict) -> None:
+        """Overlay a fitted time-domain curve onto the waveform canvas."""
+        if not fit_res.get("ok"):
+            return
+        self._fit_overlays[var_name] = {
+            "name": var_name,
+            "t_grid": fit_res["t_grid"],
+            "y_grid": fit_res["y_grid"],
+            "formula": str(fit_res.get("formula_t", "")),
+            "r2": float(fit_res.get("r2", 0.0)),
+            "label": str(fit_res.get("method_label", "拟合")),
+        }
+        self.update()
+
+    def clear_fit_overlays(self, var_name: str | None = None) -> None:
+        if var_name is None:
+            self._fit_overlays.clear()
+        else:
+            self._fit_overlays.pop(var_name, None)
         self.update()
 
     def set_marker_role(self, idx: int, role: str) -> None:
@@ -1322,6 +1347,71 @@ class WaveCanvasWidget(QWidget):
                 p.restore()
         p.restore()
 
+        # Optional fitted curve overlays across active subplots
+        if self._fit_overlays and (hi - lo) > 1e-12:
+            fit_font = QFont("JetBrains Mono", 8, QFont.Bold)
+            fm_fit = QFontMetricsF(fit_font)
+            is_dark_ov = cfg.get("theme", "dark") == "dark"
+            ov_fallback = "#FFFFFF" if is_dark_ov else "#181C26"
+            p.save()
+            p.setClipRect(left, top, int(xw), int(yh))
+            for sp in sub_specs:
+                sp_items = {it.var.name: it for it in sp["items"]}
+                st_ov = float(sp["sub_top"])
+                sh_ov = float(sp["sub_h"])
+                ymax_ov = float(sp["ymax"])
+                inv_y_ov = sh_ov / max(1e-12, ymax_ov - float(sp["ymin"]))
+                norm_b = sp["norm_bounds"]
+                tag_y_cursor = st_ov + (42.0 if sp["idx"] == 0 else 18.0)
+                right_margin = 104.0 if sp["idx"] == 0 else 8.0
+                for ov_name, ov in self._fit_overlays.items():
+                    if ov_name in sp_items:
+                        tgt_sp = sp["idx"]
+                    else:
+                        tgt_sp = max(0, min(max(0, k_sub - 1), int(self.channel_subplot.get(ov_name, 0))))
+                    if tgt_sp != sp["idx"]:
+                        continue
+                    tg = ov["t_grid"]
+                    yg = ov["y_grid"]
+                    ok_m = np.isfinite(tg) & np.isfinite(yg)
+                    if not ok_m.any():
+                        continue
+                    t_vis = tg[ok_m]
+                    y_vis = yg[ok_m]
+                    if ov_name in norm_b:
+                        c_lo, c_hi = norm_b[ov_name]
+                        c_sp = c_hi - c_lo
+                        y_vis = (y_vis - c_lo) / c_sp if c_sp > 1e-12 else np.full_like(y_vis, 0.5)
+                    px_f = left + (t_vis - lo) * inv_t
+                    py_f = st_ov + (ymax_ov - y_vis) * inv_y_ov
+                    vis_seg = (px_f >= left - 4.0) & (px_f <= w - right + 4.0)
+                    if int(np.sum(vis_seg)) < 2:
+                        continue
+                    px_l = px_f[vis_seg].tolist()
+                    py_l = py_f[vis_seg].tolist()
+                    ov_col = QColor(ov_fallback)
+                    ov_col.setAlpha(225)
+                    p.setPen(QPen(ov_col, max(2.0, line_w + 0.3), Qt.DashLine, Qt.FlatCap))
+                    segs = [QLineF(px_l[k], py_l[k], px_l[k + 1], py_l[k + 1]) for k in range(len(px_l) - 1)]
+                    if segs:
+                        p.drawLines(segs)
+                    tag_txt = f"{ov['name']} {ov['label']}: {ov['formula']} (R²={ov['r2']:.4f})"
+                    p.setFont(fit_font)
+                    max_tw = max(80.0, xw - right_margin - 12.0)
+                    tw_f = min(max_tw, fm_fit.horizontalAdvance(tag_txt) + 14.0)
+                    tx_f = max(float(left + 8), float(w - right) - tw_f - right_margin)
+                    t_pill = QRectF(tx_f, tag_y_cursor - 13.0, tw_f, 18.0)
+                    bg_f = QColor(cfg.get("card_bg", "#1C212E" if is_dark_ov else "#EDF0F7"))
+                    bg_f.setAlpha(220)
+                    p.setBrush(bg_f)
+                    p.setPen(QPen(ov_col, 1.0))
+                    p.drawRoundedRect(t_pill, 6.0, 6.0)
+                    p.setPen(ov_col)
+                    el_txt = fm_fit.elidedText(tag_txt, Qt.ElideRight, int(tw_f - 10.0))
+                    p.drawText(t_pill, Qt.AlignCenter, el_txt)
+                    tag_y_cursor += 21.0
+            p.restore()
+
         # Pinned A/B & extra time markers (vertical line + role badge + intersection values)
         self._marker_badges.clear()
         pinned_xs: list[float] = []
@@ -1629,6 +1719,7 @@ class WaveView(QWidget):
         self._cursor_folded = False
         self._stat_rows: dict[str, dict] = {}
         self._stat_rows_order: list[str] = []
+        self._fit_dlg = None
         self.cursor_bar = self._build_cursor_bar()
         self.cursor_bar.setVisible(False)
         root.addWidget(self.cursor_bar, 0)
@@ -1914,6 +2005,13 @@ class WaveView(QWidget):
             hdr.addWidget(lbl)
         hdr.addStretch(1)
 
+        self._ab_fit_btn = QPushButton("📈 拟合")
+        self._ab_fit_btn.setObjectName("pill")
+        self._ab_fit_btn.setCursor(Qt.PointingHandCursor)
+        self._ab_fit_btn.setToolTip("选择拟合方式（多项式、正弦、指数等），输出关于时间 t 的函数")
+        self._ab_fit_btn.clicked.connect(self._show_fit_menu)
+        hdr.addWidget(self._ab_fit_btn)
+
         self._ab_swap_btn = QPushButton("⇄ 交换")
         self._ab_swap_btn.setObjectName("ghost")
         self._ab_swap_btn.setToolTip("交换 A / B 标尺方向 (影响 B − A 符号)")
@@ -2108,9 +2206,54 @@ class WaveView(QWidget):
         self._ab_freq_lbl.setStyleSheet(
             f"{mono} color: {accent}; background-color: {hex_to_rgba(accent, 26)};"
         )
+        if hasattr(self, "_ab_fit_btn"):
+            self._ab_fit_btn.setStyleSheet(
+                f"QPushButton {{ background-color: {hex_to_rgba(accent, 42)}; border: 1px solid {hex_to_rgba(accent, 145)}; "
+                f"border-radius: 10px; padding: 2px 10px; color: {fg}; font-weight: 600; font-size: 8.5pt; }}"
+                f"QPushButton:hover {{ background-color: {hex_to_rgba(accent, 78)}; }}"
+            )
         self._stat_rows_order = []
         if self._last_cursor_snap is not None:
             self._on_cursor_stats(self._last_cursor_snap)
+
+    def _show_fit_menu(self) -> None:
+        menu = make_themed_menu(self._ab_fit_btn, self._get_cfg())
+        for key, lbl, tpl in FIT_METHODS:
+            menu.addAction(
+                f"{lbl}   {tpl}",
+                lambda m=key: self.open_fit_dialog(m),
+            )
+        if self.canvas._fit_overlays:
+            menu.addSeparator()
+            menu.addAction("清除画布拟合曲线", lambda: self.canvas.clear_fit_overlays(None))
+        gpos = self._ab_fit_btn.mapToGlobal(self._ab_fit_btn.rect().topLeft())
+        sh = menu.sizeHint()
+        menu.exec(gpos - QPointF(0.0, float(sh.height() + 4)).toPoint())
+
+    def _apply_fit_overlay(self, var_name: str, fit_res: dict) -> None:
+        self.canvas.set_fit_overlay(var_name, fit_res)
+
+    def open_fit_dialog(self, method: str = "poly") -> object:
+        """Open (or update) the interactive A/B curve fitting dialog for the selected method."""
+        from .qt_dialogs import CurveFitDialog
+
+        if self._fit_dlg is None:
+            self._fit_dlg = CurveFitDialog(
+                self,
+                get_items=lambda: self.canvas._filtered_items(visible_only=True, with_data=True),
+                get_ab_pair=self.canvas.ab_pair,
+                get_cfg=self._get_cfg,
+                init_method=method,
+                on_apply_overlay=self._apply_fit_overlay,
+                on_clear_overlay=self.canvas.clear_fit_overlays,
+            )
+        else:
+            self._fit_dlg.sync_theme()
+            self._fit_dlg.refresh_context(init_method=method, auto_run=True)
+        self._fit_dlg.show()
+        self._fit_dlg.raise_()
+        self._fit_dlg.activateWindow()
+        return self._fit_dlg
 
     def _request_add_var(self) -> None:
         if self._on_pick_add is not None:
@@ -2258,10 +2401,15 @@ class WaveView(QWidget):
     def apply_theme(self) -> None:
         self._drawer_ctl.sync_theme()
         self._apply_cursor_bar_theme()
+        if getattr(self, "_fit_dlg", None) is not None:
+            self._fit_dlg.sync_theme()
         self.refresh_var_list()
         self.canvas.update()
 
     def cleanup(self) -> None:
+        if getattr(self, "_fit_dlg", None) is not None:
+            self._fit_dlg.close()
+            self._fit_dlg = None
         self.canvas.cleanup()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
