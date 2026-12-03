@@ -1459,6 +1459,82 @@ class TestQtAppIntegration(unittest.TestCase):
         wv.cleanup()
         wv.close()
 
+    def test_multi_subplot_channel_selection_under_live_repaints(self) -> None:
+        cfg = dict(DARK_THEME)
+        ts = np.linspace(0.0, 2.0, 160)
+        it1 = self._make_wave_item("ch_sub1", "#6EA8FE", ts, 1.5 + 2.0 * np.sin(2.0 * math.pi * 2.0 * ts))
+        it2 = self._make_wave_item("ch_sub2", "#4ADE80", ts, -1.0 + 3.0 * ts)
+        it1.subplot_idx = 0
+        it2.subplot_idx = 1
+        items = [it1, it2]
+
+        wv = WaveView(get_watch=lambda: items, get_cfg=lambda: cfg)
+        wv.set_subplot_count(2)
+        wv.resize(900, 540)
+        wv.show()
+        self.qapp.processEvents()
+
+        wv.canvas.add_marker(0.2)
+        wv.canvas.add_marker(1.8)
+        self.qapp.processEvents()
+
+        dlg = wv.open_fit_dialog("sine")
+        self.qapp.processEvents()
+        self.assertEqual(dlg.var_cb.currentData(), "ch_sub1")
+        self.assertIn("ch_sub1", wv.canvas._fit_overlays)
+
+        # Opening var_cb popup while live samples arrive and canvas repaints must NOT reset or close popup
+        dlg.var_cb.showPopup()
+        dlg.var_cb.view().setCurrentIndex(dlg.var_cb.model().index(1, 0))
+        self.qapp.processEvents()
+        QTest.qWait(80)
+        it1.append_sample(2.02, [1.5], b"")
+        it2.append_sample(2.02, [5.06], b"")
+        wv.canvas.repaint()
+        wv.canvas._emit_cursor_stats(force=True)
+        self.qapp.processEvents()
+        self.assertTrue(dlg.var_cb.view().isVisible())
+        self.assertEqual(dlg.var_cb.view().currentIndex().row(), 1)
+        dlg.var_cb.hidePopup()
+
+        # Select second subplot channel -> switch to linear and verify overlay & R²
+        dlg.var_cb.setCurrentIndex(dlg.var_cb.findData("ch_sub2"))
+        dlg.method_cb.setCurrentIndex(dlg.method_cb.findData("linear"))
+        QTest.qWait(90)
+        self.qapp.processEvents()
+        self.assertEqual(dlg.var_cb.currentData(), "ch_sub2")
+        self.assertTrue(dlg._last_result["ok"])
+        self.assertGreater(dlg._last_result["r2"], 0.999)
+        self.assertIn("ch_sub2", wv.canvas._fit_overlays)
+
+        # Dynamically added 3rd subplot variable appears cleanly when popup opens
+        it3 = self._make_wave_item("ch_sub3", "#F5B841", ts, 2.0 * np.exp(-1.5 * ts))
+        it3.subplot_idx = 2
+        items.append(it3)
+        wv.set_subplot_count(3)
+        dlg.var_cb.showPopup()
+        self.qapp.processEvents()
+        self.assertEqual([dlg.var_cb.itemData(i) for i in range(dlg.var_cb.count())], ["ch_sub1", "ch_sub2", "ch_sub3"])
+        dlg.var_cb.hidePopup()
+
+        # Same popup protection holds for IntervalSpectrumDialog
+        sdlg = wv.open_interval_spectrum_dialog()
+        self.qapp.processEvents()
+        sdlg.var_cb.showPopup()
+        sdlg.var_cb.view().setCurrentIndex(sdlg.var_cb.model().index(2, 0))
+        self.qapp.processEvents()
+        QTest.qWait(80)
+        wv.canvas.repaint()
+        self.qapp.processEvents()
+        self.assertTrue(sdlg.var_cb.view().isVisible())
+        self.assertEqual(sdlg.var_cb.view().currentIndex().row(), 2)
+        sdlg.var_cb.hidePopup()
+
+        sdlg.close()
+        dlg.close()
+        wv.cleanup()
+        wv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

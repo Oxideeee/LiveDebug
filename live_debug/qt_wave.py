@@ -1365,11 +1365,7 @@ class WaveCanvasWidget(QWidget):
                 tag_y_cursor = st_ov + (42.0 if sp["idx"] == 0 else 18.0)
                 right_margin = 104.0 if sp["idx"] == 0 else 8.0
                 for ov_name, ov in self._fit_overlays.items():
-                    if ov_name in sp_items:
-                        tgt_sp = sp["idx"]
-                    else:
-                        tgt_sp = max(0, min(max(0, k_sub - 1), int(self.channel_subplot.get(ov_name, 0))))
-                    if tgt_sp != sp["idx"]:
+                    if ov_name not in sp_items:
                         continue
                     tg = ov["t_grid"]
                     yg = ov["y_grid"]
@@ -1716,6 +1712,8 @@ class WaveView(QWidget):
         root.addWidget(self.canvas, 1)
 
         self._last_cursor_snap: dict | None = None
+        self._last_ab_key: tuple[float, float] | None = None
+        self._last_ab_vars: tuple[str, ...] = ()
         self._cursor_folded = False
         self._stat_rows: dict[str, dict] = {}
         self._stat_rows_order: list[str] = []
@@ -2146,15 +2144,19 @@ class WaveView(QWidget):
     def _on_cursor_stats(self, snap: dict | None) -> None:
         self._last_cursor_snap = snap
         if snap is None:
+            ab_was_active = self._last_ab_key is not None
+            self._last_ab_key = None
+            self._last_ab_vars = ()
             if self.cursor_bar.isVisible():
                 self.cursor_bar.setVisible(False)
                 self._raise_overlays()
             if hasattr(self, "ab_btn"):
                 self._set_lbl_if_changed(self.ab_btn, "A/B 标尺")
-            if getattr(self, "_fit_dlg", None) is not None and self._fit_dlg.isVisible():
-                self._fit_dlg.refresh_context(auto_run=False)
-            if getattr(self, "_spec_dlg", None) is not None and self._spec_dlg.isVisible():
-                self._spec_dlg.refresh_context(auto_run=True)
+            if ab_was_active:
+                if getattr(self, "_fit_dlg", None) is not None and self._fit_dlg.isVisible():
+                    self._fit_dlg.refresh_context(auto_run=False)
+                if getattr(self, "_spec_dlg", None) is not None and self._spec_dlg.isVisible():
+                    self._spec_dlg.refresh_context(auto_run=True)
             return
 
         was_hidden = not self.cursor_bar.isVisible()
@@ -2170,6 +2172,13 @@ class WaveView(QWidget):
         self._set_lbl_if_changed(self._ab_freq_lbl, f"1/Δt  {snap['freq_str']}")
 
         rows = snap.get("rows", [])
+        cur_ab_key = (round(float(snap["t_a"]), 9), round(float(snap["t_b"]), 9))
+        cur_vars_key = tuple(r["name"] for r in rows)
+        ab_changed = cur_ab_key != self._last_ab_key
+        vars_changed = cur_vars_key != self._last_ab_vars
+        self._last_ab_key = cur_ab_key
+        self._last_ab_vars = cur_vars_key
+
         self._sync_stat_rows_structure(rows)
         for r in rows:
             entry = self._stat_rows.get(r["name"])
@@ -2192,11 +2201,13 @@ class WaveView(QWidget):
             )
             for lbl, txt in zip(entry["vals"], fmt_cells):
                 self._set_lbl_if_changed(lbl, txt)
-        if getattr(self, "_fit_dlg", None) is not None and self._fit_dlg.isVisible():
-            self._fit_dlg.refresh_context(auto_run=False)
-            self._fit_dlg._schedule_auto_fit()
-        if getattr(self, "_spec_dlg", None) is not None and self._spec_dlg.isVisible():
-            self._spec_dlg.refresh_context(auto_run=True)
+        if ab_changed or vars_changed:
+            if getattr(self, "_fit_dlg", None) is not None and self._fit_dlg.isVisible():
+                self._fit_dlg.refresh_context(auto_run=False)
+                if ab_changed:
+                    self._fit_dlg._schedule_auto_fit()
+            if getattr(self, "_spec_dlg", None) is not None and self._spec_dlg.isVisible():
+                self._spec_dlg.refresh_context(auto_run=True)
 
     def _apply_cursor_bar_theme(self) -> None:
         cfg = self._get_cfg()

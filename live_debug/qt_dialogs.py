@@ -1066,6 +1066,47 @@ class SettingsDialog(QDialog):
         self._apply()
 
 
+def _sync_combo_items(
+    cb: QComboBox,
+    entries: list[tuple[str, str]],
+    fallback_data: str | None = None,
+) -> bool:
+    """Update QComboBox items only when entries changed and its dropdown popup is closed."""
+    view = cb.view()
+    if view is not None and view.isVisible():
+        return False
+    cur_entries = [(str(cb.itemData(i) or ""), cb.itemText(i)) for i in range(cb.count())]
+    if cur_entries == entries:
+        return False
+    cur_data = str(cb.currentData() or "")
+    cb.blockSignals(True)
+    cb.clear()
+    for data_val, label in entries:
+        cb.addItem(label, data_val)
+    idx = cb.findData(cur_data) if cur_data else -1
+    if idx < 0 and fallback_data is not None:
+        idx = cb.findData(fallback_data)
+    if idx >= 0:
+        cb.setCurrentIndex(idx)
+    elif cb.count() > 0:
+        cb.setCurrentIndex(0)
+    cb.blockSignals(False)
+    return True
+
+
+class _ChannelComboBox(QComboBox):
+    """QComboBox that refreshes its channel list right before opening its dropdown."""
+
+    def __init__(self, on_before_popup: Callable[[], None] | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._on_before_popup = on_before_popup
+
+    def showPopup(self) -> None:  # noqa: N802
+        if self._on_before_popup is not None:
+            self._on_before_popup()
+        super().showPopup()
+
+
 class CurveFitDialog(QDialog):
     """Interactive A/B interval curve-fitting dialog outputting time-domain mathematical functions."""
 
@@ -1086,6 +1127,7 @@ class CurveFitDialog(QDialog):
         self._on_apply_overlay = on_apply_overlay
         self._on_clear_overlay = on_clear_overlay
         self._last_result: dict | None = None
+        self._last_ab_bounds: tuple[float, float] | None = None
         self._auto_fit_timer = QTimer(self)
         self._auto_fit_timer.setSingleShot(True)
         self._auto_fit_timer.setInterval(40)
@@ -1107,7 +1149,7 @@ class CurveFitDialog(QDialog):
         # Target variable + fitting method selection
         top_form = QFormLayout()
         top_form.setSpacing(8)
-        self.var_cb = QComboBox()
+        self.var_cb = _ChannelComboBox(on_before_popup=lambda: self._sync_var_choices())
         self.var_cb.currentIndexChanged.connect(self._on_var_or_interval_changed)
         top_form.addRow("拟合通道", self.var_cb)
 
@@ -1398,38 +1440,41 @@ class CurveFitDialog(QDialog):
         if idx >= 0:
             self.method_cb.setCurrentIndex(idx)
 
-    def refresh_context(self, init_method: str | None = None, auto_run: bool = False) -> None:
-        cur_var = str(self.var_cb.currentData() or "")
+    def _sync_var_choices(self) -> bool:
         items = self._get_items()
-        self.var_cb.blockSignals(True)
-        self.var_cb.clear()
-        for it in items:
-            self.var_cb.addItem(it.var.name, it.var.name)
-        if cur_var:
-            vi = self.var_cb.findData(cur_var)
-            if vi >= 0:
-                self.var_cb.setCurrentIndex(vi)
-        self.var_cb.blockSignals(False)
+        entries = [(it.var.name, it.var.name) for it in items]
+        return _sync_combo_items(self.var_cb, entries)
+
+    def refresh_context(self, init_method: str | None = None, auto_run: bool = False) -> None:
+        self._sync_var_choices()
 
         pair = self._get_ab_pair()
         if pair is not None:
             t0 = min(pair[0], pair[1])
             t1 = max(pair[0], pair[1])
             dt_s, fq_s = fmt_dt_interval(pair[1] - pair[0])
-            self._interval_lbl.setText(f"当前测量区间: [{t0:.4f}s, {t1:.4f}s]   Δt = {dt_s}   1/Δt = {fq_s}")
-            if self.tbase_cb.currentData() == "relative":
-                self.t0_spin.blockSignals(True)
-                self.t0_spin.setValue(t0)
-                self.t0_spin.blockSignals(False)
+            lbl_txt = f"当前测量区间: [{t0:.4f}s, {t1:.4f}s]   Δt = {dt_s}   1/Δt = {fq_s}"
+            if self._interval_lbl.text() != lbl_txt:
+                self._interval_lbl.setText(lbl_txt)
+            b_key = (round(t0, 6), round(t1, 6))
+            if b_key != self._last_ab_bounds:
+                self._last_ab_bounds = b_key
+                if self.tbase_cb.currentData() == "relative":
+                    self.t0_spin.blockSignals(True)
+                    self.t0_spin.setValue(t0)
+                    self.t0_spin.blockSignals(False)
         else:
-            self._interval_lbl.setText("当前未激活 A/B 双标尺（请先在波形画布放置两根标尺）")
+            self._last_ab_bounds = None
+            empty_txt = "当前未激活 A/B 双标尺（请先在波形画布放置两根标尺）"
+            if self._interval_lbl.text() != empty_txt:
+                self._interval_lbl.setText(empty_txt)
 
-        self.method_cb.blockSignals(True)
         if init_method is not None:
+            self.method_cb.blockSignals(True)
             self.set_method(init_method)
-        idx = max(0, min(self.param_stack.count() - 1, self.method_cb.currentIndex()))
-        self.param_stack.setCurrentIndex(idx)
-        self.method_cb.blockSignals(False)
+            idx = max(0, min(self.param_stack.count() - 1, self.method_cb.currentIndex()))
+            self.param_stack.setCurrentIndex(idx)
+            self.method_cb.blockSignals(False)
         is_rel = (self.tbase_cb.currentData() == "relative")
         self.t0_spin.setEnabled(is_rel)
         if auto_run and pair is not None and self.var_cb.count() > 0:
@@ -1803,7 +1848,7 @@ class IntervalSpectrumDialog(QDialog):
         row1 = QHBoxLayout()
         row1.setSpacing(8)
         row1.addWidget(QLabel("分析通道:"))
-        self.var_cb = QComboBox()
+        self.var_cb = _ChannelComboBox(on_before_popup=lambda: self._sync_var_choices())
         self.var_cb.currentIndexChanged.connect(lambda _i: self.run_analysis())
         row1.addWidget(self.var_cb, 2)
 
@@ -1931,26 +1976,26 @@ class IntervalSpectrumDialog(QDialog):
         self._manual_w.setVisible(is_man)
         self.run_analysis()
 
-    def refresh_context(self, auto_run: bool = True) -> None:
-        cur = str(self.var_cb.currentData() or "__all__")
+    def _sync_var_choices(self) -> bool:
         items = [it for it in self._get_items() if not it.var.is_struct]
-        self.var_cb.blockSignals(True)
-        self.var_cb.clear()
-        self.var_cb.addItem("全部可见通道 (多通道叠加)", "__all__")
-        for it in items:
-            self.var_cb.addItem(it.var.name, it.var.name)
-        idx = self.var_cb.findData(cur)
-        self.var_cb.setCurrentIndex(idx if idx >= 0 else 0)
-        self.var_cb.blockSignals(False)
+        entries = [("__all__", "全部可见通道 (多通道叠加)")] + [(it.var.name, it.var.name) for it in items]
+        return _sync_combo_items(self.var_cb, entries, fallback_data="__all__")
+
+    def refresh_context(self, auto_run: bool = True) -> None:
+        self._sync_var_choices()
 
         pair = self._get_ab_pair()
         if pair is not None:
             t0 = min(pair[0], pair[1])
             t1 = max(pair[0], pair[1])
             dt_s, fq_s = fmt_dt_interval(t1 - t0)
-            self._interval_lbl.setText(f"当前分析区间: [{t0:.4f}s, {t1:.4f}s]   Δt = {dt_s}   基频分辨率 1/Δt = {fq_s}")
+            lbl_txt = f"当前分析区间: [{t0:.4f}s, {t1:.4f}s]   Δt = {dt_s}   基频分辨率 1/Δt = {fq_s}"
+            if self._interval_lbl.text() != lbl_txt:
+                self._interval_lbl.setText(lbl_txt)
         else:
-            self._interval_lbl.setText("当前未激活 A/B 双标尺（请先在波形画布放置两根标尺）")
+            empty_txt = "当前未激活 A/B 双标尺（请先在波形画布放置两根标尺）"
+            if self._interval_lbl.text() != empty_txt:
+                self._interval_lbl.setText(empty_txt)
         if auto_run:
             self.run_analysis()
 
