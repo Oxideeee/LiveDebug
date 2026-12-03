@@ -8,9 +8,10 @@ import numpy as np
 
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QAbstractTableModel, QLineF, QModelIndex, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -44,6 +46,7 @@ from .core import (
     LIGHT_THEME,
     THEME_PRESETS,
     WatchItem,
+    _fmt_y,
     children_of,
     expandable,
     extract_interval_xy,
@@ -54,7 +57,8 @@ from .core import (
     type_label,
 )
 from .qt_hud import populate_pose_submenu
-from .qt_theme import ask_open_file, hex_to_rgba, make_themed_menu, paint_frosted_glass
+from .qt_plots import compute_fft_auto_range, compute_fft_spectrum, extract_significant_peaks
+from .qt_theme import ask_open_file, hex_to_rgba, make_themed_menu, paint_canvas_backdrop, paint_frosted_glass
 
 
 def _make_rate_spins(init_ms: float, min_w: int | None = None) -> tuple[QDoubleSpinBox, QDoubleSpinBox, QHBoxLayout]:
@@ -1082,9 +1086,13 @@ class CurveFitDialog(QDialog):
         self._on_apply_overlay = on_apply_overlay
         self._on_clear_overlay = on_clear_overlay
         self._last_result: dict | None = None
+        self._auto_fit_timer = QTimer(self)
+        self._auto_fit_timer.setSingleShot(True)
+        self._auto_fit_timer.setInterval(40)
+        self._auto_fit_timer.timeout.connect(self.run_fit)
 
         self.setWindowTitle("A/B 区间函数拟合")
-        self.resize(640, 620)
+        self.resize(650, 650)
         self.setModal(False)
 
         lay = QVBoxLayout(self)
@@ -1124,6 +1132,7 @@ class CurveFitDialog(QDialog):
         self.t0_spin.setSuffix(" s")
         self.t0_spin.setFixedWidth(135)
         self.t0_spin.setToolTip("时间参考零点 t₀（默认取 A/B 区间左端点）")
+        self.t0_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
         tb_row.addWidget(QLabel("t₀ ="))
         tb_row.addWidget(self.t0_spin)
         top_form.addRow("时间自变量", tb_row)
@@ -1149,6 +1158,7 @@ class CurveFitDialog(QDialog):
         act_row.setSpacing(8)
         self.overlay_chk = QCheckBox("叠加拟合曲线到波形画布")
         self.overlay_chk.setChecked(True)
+        self.overlay_chk.toggled.connect(self._on_overlay_toggled)
         act_row.addWidget(self.overlay_chk)
         act_row.addStretch(1)
         self.clear_ov_btn = QPushButton("清除画布叠加")
@@ -1220,7 +1230,8 @@ class CurveFitDialog(QDialog):
 
         self.params_detail = QPlainTextEdit()
         self.params_detail.setReadOnly(True)
-        self.params_detail.setMaximumHeight(92)
+        self.params_detail.setMinimumHeight(96)
+        self.params_detail.setMaximumHeight(118)
         self.params_detail.setPlaceholderText("拟合参数与误差详情…")
         self.params_detail.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 8.5pt;")
         rc_lay.addWidget(self.params_detail)
@@ -1249,6 +1260,7 @@ class CurveFitDialog(QDialog):
         self.poly_deg_spin.setRange(1, 10)
         self.poly_deg_spin.setValue(2)
         self.poly_deg_spin.setToolTip("多项式最高次幂（1–10 阶）")
+        self.poly_deg_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
         f1.addRow("多项式阶数", self.poly_deg_spin)
         self.param_stack.addWidget(p1)
 
@@ -1263,18 +1275,46 @@ class CurveFitDialog(QDialog):
         self.sine_freq_spin.setSpecialValueText("自动 (FFT 峰值估计)")
         self.sine_freq_spin.setSuffix(" Hz")
         self.sine_freq_spin.setValue(0.0)
+        self.sine_freq_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
         f2.addRow("初始频率 f₀", self.sine_freq_spin)
         self.sine_fix_chk = QCheckBox("固定上述频率（仅求解幅值 A、相位 φ 与直流偏置 C）")
-        self.sine_fix_chk.toggled.connect(lambda chk: None if not chk else None)
+        self.sine_fix_chk.toggled.connect(lambda _chk: self._schedule_auto_fit())
         f2.addRow("", self.sine_fix_chk)
         self.param_stack.addWidget(p2)
 
-        # 3: exp
+        # 3: damped_sine
+        p_ds = QWidget()
+        f_ds = QFormLayout(p_ds)
+        f_ds.setContentsMargins(0, 2, 0, 2)
+        self.dsine_freq_spin = QDoubleSpinBox()
+        self.dsine_freq_spin.setRange(0.0, 100000.0)
+        self.dsine_freq_spin.setDecimals(3)
+        self.dsine_freq_spin.setSingleStep(1.0)
+        self.dsine_freq_spin.setSpecialValueText("自动 (FFT 峰值估计)")
+        self.dsine_freq_spin.setSuffix(" Hz")
+        self.dsine_freq_spin.setValue(0.0)
+        self.dsine_freq_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
+        f_ds.addRow("初始频率 f₀", self.dsine_freq_spin)
+        self.dsine_fix_chk = QCheckBox("固定上述频率（仅求解衰减率 b、幅值 A、相位 φ 与偏置 C）")
+        self.dsine_fix_chk.toggled.connect(lambda _chk: self._schedule_auto_fit())
+        f_ds.addRow("", self.dsine_fix_chk)
+        self.dsine_b_spin = QDoubleSpinBox()
+        self.dsine_b_spin.setRange(-1000.0, 1000.0)
+        self.dsine_b_spin.setDecimals(4)
+        self.dsine_b_spin.setSingleStep(0.5)
+        self.dsine_b_spin.setValue(0.0)
+        self.dsine_b_spin.setToolTip("0 表示自动搜索初值；负数为阻尼衰减（如 -2.0）")
+        self.dsine_b_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
+        f_ds.addRow("衰减率初值 b₀", self.dsine_b_spin)
+        self.param_stack.addWidget(p_ds)
+
+        # 4: exp
         p3 = QWidget()
         f3 = QFormLayout(p3)
         f3.setContentsMargins(0, 2, 0, 2)
         self.exp_off_chk = QCheckBox("包含常数稳态偏置 c   (a·e^(b·τ) + c)")
         self.exp_off_chk.setChecked(True)
+        self.exp_off_chk.toggled.connect(lambda _chk: self._schedule_auto_fit())
         f3.addRow("模型形式", self.exp_off_chk)
         self.exp_b_spin = QDoubleSpinBox()
         self.exp_b_spin.setRange(-1000.0, 1000.0)
@@ -1282,10 +1322,11 @@ class CurveFitDialog(QDialog):
         self.exp_b_spin.setSingleStep(0.5)
         self.exp_b_spin.setValue(0.0)
         self.exp_b_spin.setToolTip("0 表示自动估计初值；负数为衰减（如 -2.0），正数为增长")
+        self.exp_b_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
         f3.addRow("衰减/增长率初值 b₀", self.exp_b_spin)
         self.param_stack.addWidget(p3)
 
-        # 4: log
+        # 5: log
         p4 = QWidget()
         f4 = QFormLayout(p4)
         f4.setContentsMargins(0, 2, 0, 2)
@@ -1296,15 +1337,17 @@ class CurveFitDialog(QDialog):
         self.log_shift_spin.setValue(1.0)
         self.log_shift_spin.setSuffix(" s")
         self.log_shift_spin.setToolTip("保证对数自变量 τ + s > 0")
+        self.log_shift_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
         f4.addRow("正向偏移量 s", self.log_shift_spin)
         self.param_stack.addWidget(p4)
 
-        # 5: power
+        # 6: power
         p5 = QWidget()
         f5 = QFormLayout(p5)
         f5.setContentsMargins(0, 2, 0, 2)
         self.pow_off_chk = QCheckBox("包含常数偏置 c   (a·(τ + s)^b + c)")
-        self.pow_off_chk.setChecked(False)
+        self.pow_off_chk.setChecked(True)
+        self.pow_off_chk.toggled.connect(lambda _chk: self._schedule_auto_fit())
         f5.addRow("模型形式", self.pow_off_chk)
         self.pow_shift_spin = QDoubleSpinBox()
         self.pow_shift_spin.setRange(0.0001, 10000.0)
@@ -1312,15 +1355,17 @@ class CurveFitDialog(QDialog):
         self.pow_shift_spin.setSingleStep(0.1)
         self.pow_shift_spin.setValue(0.1)
         self.pow_shift_spin.setSuffix(" s")
+        self.pow_shift_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
         f5.addRow("正向偏移量 s", self.pow_shift_spin)
         self.param_stack.addWidget(p5)
 
-        # 6: gaussian
+        # 7: gaussian
         p6 = QWidget()
         f6 = QFormLayout(p6)
         f6.setContentsMargins(0, 2, 0, 2)
         self.gauss_off_chk = QCheckBox("包含基线偏置 C   (A·exp(-(τ−μ)²/(2σ²)) + C)")
         self.gauss_off_chk.setChecked(True)
+        self.gauss_off_chk.toggled.connect(lambda _chk: self._schedule_auto_fit())
         f6.addRow("模型形式", self.gauss_off_chk)
         self.gauss_mu_spin = QDoubleSpinBox()
         self.gauss_mu_spin.setRange(-1.0, 10000.0)
@@ -1329,6 +1374,7 @@ class CurveFitDialog(QDialog):
         self.gauss_mu_spin.setSpecialValueText("自动 (区间峰值时刻)")
         self.gauss_mu_spin.setSuffix(" s")
         self.gauss_mu_spin.setValue(-1.0)
+        self.gauss_mu_spin.valueChanged.connect(lambda _v: self._schedule_auto_fit())
         f6.addRow("中心位置初值 μ₀", self.gauss_mu_spin)
         self.param_stack.addWidget(p6)
 
@@ -1337,9 +1383,15 @@ class CurveFitDialog(QDialog):
         is_dark = cfg.get("theme", "dark") == "dark"
         bg = cfg.get("card_bg", "#1C212E" if is_dark else "#D6DCE9")
         border = cfg.get("border", "#3E4761" if is_dark else "#9EA8BE")
+        fg = cfg.get("fg", "#E2E6F2" if is_dark else "#181C26")
+        in_bg = cfg.get("plot_bg", "#101420" if is_dark else "#CBD2DF")
         css = f"QFrame#fitParamCard, QFrame#fitResultCard {{ background-color: {bg}; border: 1px solid {border}; border-radius: 10px; }}"
         self.param_card.setStyleSheet(css)
         self.res_card.setStyleSheet(css)
+        self.params_detail.setStyleSheet(
+            f"QPlainTextEdit {{ background-color: {in_bg}; color: {fg}; border: 1px solid {border}; "
+            f"border-radius: 8px; padding: 6px; font-family: 'JetBrains Mono', monospace; font-size: 8.5pt; }}"
+        )
 
     def set_method(self, method: str) -> None:
         idx = self.method_cb.findData(method)
@@ -1366,27 +1418,48 @@ class CurveFitDialog(QDialog):
             dt_s, fq_s = fmt_dt_interval(pair[1] - pair[0])
             self._interval_lbl.setText(f"当前测量区间: [{t0:.4f}s, {t1:.4f}s]   Δt = {dt_s}   1/Δt = {fq_s}")
             if self.tbase_cb.currentData() == "relative":
+                self.t0_spin.blockSignals(True)
                 self.t0_spin.setValue(t0)
+                self.t0_spin.blockSignals(False)
         else:
             self._interval_lbl.setText("当前未激活 A/B 双标尺（请先在波形画布放置两根标尺）")
 
+        self.method_cb.blockSignals(True)
         if init_method is not None:
             self.set_method(init_method)
-        self._on_method_changed()
-        self._on_time_base_changed()
+        idx = max(0, min(self.param_stack.count() - 1, self.method_cb.currentIndex()))
+        self.param_stack.setCurrentIndex(idx)
+        self.method_cb.blockSignals(False)
+        is_rel = (self.tbase_cb.currentData() == "relative")
+        self.t0_spin.setEnabled(is_rel)
         if auto_run and pair is not None and self.var_cb.count() > 0:
+            self._auto_fit_timer.stop()
             self.run_fit()
 
+    def _schedule_auto_fit(self) -> None:
+        if self._get_ab_pair() is not None and self.var_cb.count() > 0:
+            self._auto_fit_timer.start()
+
+    def _on_overlay_toggled(self, checked: bool) -> None:
+        vname = str(self.var_cb.currentData() or "")
+        if not checked:
+            if self._on_clear_overlay is not None:
+                self._on_clear_overlay(vname or None)
+        else:
+            self._schedule_auto_fit()
+
     def _on_var_or_interval_changed(self) -> None:
-        pass
+        self._schedule_auto_fit()
 
     def _on_method_changed(self) -> None:
         idx = max(0, min(self.param_stack.count() - 1, self.method_cb.currentIndex()))
         self.param_stack.setCurrentIndex(idx)
+        self._schedule_auto_fit()
 
     def _on_time_base_changed(self) -> None:
         is_rel = (self.tbase_cb.currentData() == "relative")
         self.t0_spin.setEnabled(is_rel)
+        self._schedule_auto_fit()
 
     def _collect_params(self) -> dict:
         m = str(self.method_cb.currentData() or "linear")
@@ -1399,6 +1472,10 @@ class CurveFitDialog(QDialog):
         elif m == "sine":
             p["freq_hz"] = float(self.sine_freq_spin.value())
             p["fix_freq"] = bool(self.sine_fix_chk.isChecked())
+        elif m == "damped_sine":
+            p["freq_hz"] = float(self.dsine_freq_spin.value())
+            p["fix_freq"] = bool(self.dsine_fix_chk.isChecked())
+            p["b_init"] = float(self.dsine_b_spin.value())
         elif m == "exp":
             p["with_offset"] = bool(self.exp_off_chk.isChecked())
             p["b_init"] = float(self.exp_b_spin.value())
@@ -1413,6 +1490,7 @@ class CurveFitDialog(QDialog):
         return p
 
     def run_fit(self) -> dict | None:
+        self._auto_fit_timer.stop()
         pair = self._get_ab_pair()
         if pair is None:
             self.metrics_lbl.setText("未找到 A/B 双标尺，请先在画布中键点击两处设置区间。")
@@ -1433,6 +1511,8 @@ class CurveFitDialog(QDialog):
             self.formula_tau_edit.clear()
             self.code_edit.clear()
             self.params_detail.setPlainText("")
+            if self._on_clear_overlay is not None:
+                self._on_clear_overlay(vname)
             return res
 
         note_s = f"   |   {res['note']}" if res.get("note") else ""
@@ -1468,3 +1548,529 @@ class CurveFitDialog(QDialog):
             cb.setText(text)
         btn.setText("✓ 已复制")
         QTimer.singleShot(1200, lambda b=btn: b.setText("复制"))
+
+
+def _fmt_spec_period(freq_hz: float) -> str:
+    """Format reciprocal oscillation period 1/f cleanly."""
+    if freq_hz <= 1e-9:
+        return "--"
+    T = 1.0 / freq_hz
+    if T >= 1.0:
+        return f"{T:.4g} s"
+    if T >= 1e-3:
+        return f"{T * 1e3:.4g} ms"
+    return f"{T * 1e6:.4g} µs"
+
+
+class _IntervalPeaksModel(QAbstractTableModel):
+    """Read-only table model displaying dominant FFT spectral peaks in an A/B interval."""
+
+    COLS = ("通道", "峰值频率 f (Hz)", "对应周期 T", "幅值 / dB", "相对主峰占比")
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._rows: list[tuple[str, str, str, str, str, str]] = []
+
+    def set_rows(self, rows: list[tuple[str, str, str, str, str, str]]) -> None:
+        self.beginResetModel()
+        self._rows = list(rows)
+        self.endResetModel()
+
+    def rowCount(self, _parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return len(self._rows)
+
+    def columnCount(self, _parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return len(self.COLS)
+
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole):  # noqa: N802
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal and 0 <= section < len(self.COLS):
+            return self.COLS[section]
+        return None
+
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole):  # noqa: N802
+        if not index.isValid():
+            return None
+        r, c = index.row(), index.column()
+        if not (0 <= r < len(self._rows) and 0 <= c < len(self.COLS)):
+            return None
+        row = self._rows[r]
+        if role == Qt.DisplayRole:
+            return row[c]
+        if role == Qt.ForegroundRole and c == 0:
+            return QColor(row[5])
+        if role == Qt.TextAlignmentRole and c >= 1:
+            return int(Qt.AlignRight | Qt.AlignVCenter)
+        return None
+
+
+class _IntervalSpectrumCanvas(QWidget):
+    """Anti-aliased FFT magnitude spectrum canvas for fixed A/B interval slices."""
+
+    def __init__(self, get_cfg: Callable[[], dict], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._get_cfg = get_cfg
+        self._spectra: list[dict] = []
+        self._f_lo = 0.0
+        self._f_hi = 1.0
+        self._db_scale = False
+        self._show_peaks = True
+        self._empty_hint = "等待分析 A/B 区间频谱…"
+        self._hover_x: int | None = None
+        self.setMinimumHeight(180)
+        self.setMouseTracking(True)
+
+    def set_data(
+        self,
+        spectra: list[dict],
+        f_lo: float,
+        f_hi: float,
+        db_scale: bool,
+        show_peaks: bool,
+        empty_hint: str = "",
+    ) -> None:
+        self._spectra = spectra
+        self._f_lo = float(f_lo)
+        self._f_hi = max(float(f_lo) + 1e-4, float(f_hi))
+        self._db_scale = bool(db_scale)
+        self._show_peaks = bool(show_peaks)
+        self._empty_hint = empty_hint
+        self.update()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        self._hover_x = int(round(event.position().x()))
+        self.update()
+
+    def leaveEvent(self, _event) -> None:  # noqa: N802
+        self._hover_x = None
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        w, h = self.width(), self.height()
+        cfg = self._get_cfg()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
+        if w < 100 or h < 90:
+            p.end()
+            return
+
+        fg_col = QColor(cfg.get("plot_fg", "#E2E2E9"))
+        muted_col = QColor(cfg.get("muted", "#C4C6D0"))
+        grid_col = QColor(cfg.get("grid", "#23262F"))
+        left, right, top, bot = 58, 18, 24, 30
+        xw = max(10.0, float(w - left - right))
+        yh = max(10.0, float(h - top - bot))
+
+        if not self._spectra:
+            p.setPen(QPen(grid_col, 1))
+            p.drawRect(left, top, int(xw), int(yh))
+            p.setPen(muted_col)
+            p.drawText(left, top, int(xw), int(yh), Qt.AlignCenter, self._empty_hint or "区间样本不足 (需 ≥ 8 点)")
+            p.end()
+            return
+
+        f_lo = self._f_lo
+        f_hi = max(f_lo + 1e-4, self._f_hi)
+        f_span = f_hi - f_lo
+
+        ymin = ymax = None
+        for sp in self._spectra:
+            freqs = sp["freqs"]
+            mags = sp["mags"]
+            mask = (freqs >= f_lo) & (freqs <= f_hi)
+            sub_m = mags[mask] if np.any(mask) else mags
+            cmin, cmax = float(sub_m.min()), float(sub_m.max())
+            ymin = cmin if ymin is None else min(ymin, cmin)
+            ymax = cmax if ymax is None else max(ymax, cmax)
+        if ymin is None or ymax is None:
+            ymin, ymax = 0.0, 1.0
+        if not self._db_scale:
+            ymin = min(0.0, ymin)
+        if ymax - ymin < 1e-9:
+            ymax = ymin + 1.0
+        ypad = (ymax - ymin) * 0.14
+        ymax += ypad
+        if self._db_scale:
+            ymin -= ypad * 0.45
+        yspan = ymax - ymin
+
+        p.setPen(QPen(grid_col, 1))
+        for i in range(5):
+            yy = top + yh * i / 4
+            p.drawLine(QPointF(left, yy), QPointF(w - right, yy))
+        for i in range(6):
+            xx = left + xw * i / 5
+            p.drawLine(QPointF(xx, top), QPointF(xx, h - bot))
+        p.drawRect(left, top, int(xw), int(yh))
+
+        axis_font = QFont("JetBrains Mono", 8)
+        p.setFont(axis_font)
+        p.setPen(muted_col)
+        for i in range(5):
+            yv = ymax - yspan * i / 4
+            p.drawText(2, int(top + yh * i / 4) - 7, left - 6, 14, Qt.AlignRight | Qt.AlignVCenter, _fmt_y(yv, yspan))
+        for i in range(6):
+            fv = f_lo + f_span * i / 5
+            ftxt = f"{fv:.2f}Hz" if f_span < 10.0 else (f"{fv:.1f}Hz" if f_span < 80.0 else f"{fv:.0f}Hz")
+            p.drawText(int(left + xw * i / 5) - 32, h - bot + 4, 64, 18, Qt.AlignCenter, ftxt)
+
+        p.save()
+        p.setClipRect(left, top, int(xw), int(yh))
+        lw = float(cfg.get("wave_line_width", 1.8))
+        placed_labels: list[tuple[float, float]] = []
+        for sp in self._spectra:
+            freqs = sp["freqs"]
+            mags = sp["mags"]
+            pks = sp["peaks"]
+            col = QColor(sp["color"])
+            i0 = max(0, int(np.searchsorted(freqs, f_lo, side="left")) - 1)
+            i1 = min(len(freqs), int(np.searchsorted(freqs, f_hi, side="right")) + 1)
+            if i1 - i0 >= 2:
+                sf = freqs[i0:i1]
+                sm = mags[i0:i1]
+                px_l = (left + (sf - f_lo) / f_span * xw).tolist()
+                py_l = (top + (ymax - sm) / yspan * yh).tolist()
+                segs = [QLineF(px_l[k], py_l[k], px_l[k + 1], py_l[k + 1]) for k in range(len(px_l) - 1)]
+                if segs:
+                    p.setPen(QPen(col, lw, Qt.SolidLine, Qt.FlatCap))
+                    p.drawLines(segs)
+            if self._show_peaks and pks:
+                unit = "dB" if self._db_scale else ""
+                for pk_f, pk_val in pks:
+                    if not (f_lo <= pk_f <= f_hi):
+                        continue
+                    pkx = left + (pk_f - f_lo) / f_span * xw
+                    pky = top + (ymax - pk_val) / yspan * yh
+                    p.setBrush(col)
+                    p.setPen(Qt.NoPen)
+                    p.drawEllipse(QPointF(pkx, pky), 3.4, 3.4)
+                    tx = min(w - right - 108, max(float(left + 4), pkx + 5))
+                    ty = max(top + 14, pky - 4)
+                    for ox, oy in placed_labels:
+                        if abs(tx - ox) < 88 and abs(ty - oy) < 14:
+                            ty = min(top + yh - 6, oy + 14)
+                    placed_labels.append((tx, ty))
+                    p.setPen(col)
+                    p.drawText(QPointF(tx, ty), f"{pk_f:.2f}Hz ({pk_val:.3g}{unit})")
+        p.restore()
+
+        if self._hover_x is not None and left <= self._hover_x <= w - right:
+            hx = float(self._hover_x)
+            hf = f_lo + (hx - left) / max(1.0, xw) * f_span
+            p.setPen(QPen(muted_col, 1.0, Qt.DashLine))
+            p.drawLine(QPointF(hx, top), QPointF(hx, h - bot))
+            p.setPen(fg_col)
+            txt = f"f = {hf:.3g} Hz   T = {_fmt_spec_period(hf)}"
+            p.drawText(QPointF(min(w - right - 165, max(float(left + 6), hx + 6)), top + 15), txt)
+        p.end()
+
+
+class IntervalSpectrumDialog(QDialog):
+    """Interactive A/B interval FFT magnitude spectrum & peak analyzer dialog."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        get_items: Callable[[], list[WatchItem]],
+        get_ab_pair: Callable[[], tuple[float, float] | None],
+        get_cfg: Callable[[], dict],
+    ) -> None:
+        super().__init__(parent)
+        self._get_items = get_items
+        self._get_ab_pair = get_ab_pair
+        self._get_cfg = get_cfg
+        self._last_spectra: list[dict] = []
+
+        self.setWindowTitle("A/B 区间频谱分析 (FFT)")
+        self.resize(760, 670)
+        self.setModal(False)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        self._interval_lbl = QLabel("")
+        self._interval_lbl.setObjectName("muted")
+        self._interval_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 9pt;")
+        lay.addWidget(self._interval_lbl)
+
+        self.ctrl_card = QFrame()
+        self.ctrl_card.setObjectName("specCtrlCard")
+        cc_lay = QVBoxLayout(self.ctrl_card)
+        cc_lay.setContentsMargins(12, 10, 12, 10)
+        cc_lay.setSpacing(8)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        row1.addWidget(QLabel("分析通道:"))
+        self.var_cb = QComboBox()
+        self.var_cb.currentIndexChanged.connect(lambda _i: self.run_analysis())
+        row1.addWidget(self.var_cb, 2)
+
+        row1.addWidget(QLabel("窗函数:"))
+        self.win_cb = QComboBox()
+        self.win_cb.addItems(["Hann", "Hamming", "Blackman", "矩形"])
+        self.win_cb.currentIndexChanged.connect(lambda _i: self.run_analysis())
+        row1.addWidget(self.win_cb)
+
+        row1.addWidget(QLabel("频率范围:"))
+        self.fmode_cb = QComboBox()
+        self.fmode_cb.addItem("自动居中 (突出主峰)", "auto")
+        self.fmode_cb.addItem("全频段 (0 ~ Nyquist)", "full")
+        self.fmode_cb.addItem("手动范围", "manual")
+        self.fmode_cb.currentIndexChanged.connect(self._on_fmode_changed)
+        row1.addWidget(self.fmode_cb, 1)
+        cc_lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
+        self.dc_chk = QCheckBox("去直流分量")
+        self.dc_chk.setChecked(True)
+        self.dc_chk.toggled.connect(lambda _c: self.run_analysis())
+        row2.addWidget(self.dc_chk)
+
+        self.db_chk = QCheckBox("dB 刻度")
+        self.db_chk.setChecked(False)
+        self.db_chk.toggled.connect(lambda _c: self.run_analysis())
+        row2.addWidget(self.db_chk)
+
+        self.peaks_chk = QCheckBox("标注峰值")
+        self.peaks_chk.setChecked(True)
+        self.peaks_chk.toggled.connect(lambda _c: self.run_analysis())
+        row2.addWidget(self.peaks_chk)
+
+        self._manual_w = QWidget()
+        mw_l = QHBoxLayout(self._manual_w)
+        mw_l.setContentsMargins(4, 0, 0, 0)
+        mw_l.setSpacing(4)
+        self.fmin_spin = QDoubleSpinBox()
+        self.fmin_spin.setRange(0.0, 100000.0)
+        self.fmin_spin.setDecimals(2)
+        self.fmin_spin.setValue(0.0)
+        self.fmin_spin.setSuffix(" Hz")
+        self.fmin_spin.setFixedWidth(96)
+        self.fmin_spin.valueChanged.connect(lambda _v: self.run_analysis())
+        self.fmax_spin = QDoubleSpinBox()
+        self.fmax_spin.setRange(0.05, 100000.0)
+        self.fmax_spin.setDecimals(2)
+        self.fmax_spin.setValue(50.0)
+        self.fmax_spin.setSuffix(" Hz")
+        self.fmax_spin.setFixedWidth(96)
+        self.fmax_spin.valueChanged.connect(lambda _v: self.run_analysis())
+        mw_l.addWidget(QLabel("区间:"))
+        mw_l.addWidget(self.fmin_spin)
+        mw_l.addWidget(QLabel("~"))
+        mw_l.addWidget(self.fmax_spin)
+        self._manual_w.setVisible(False)
+        row2.addWidget(self._manual_w)
+
+        row2.addStretch(1)
+        self.refresh_btn = QPushButton("重新计算")
+        self.refresh_btn.setObjectName("ghost")
+        self.refresh_btn.clicked.connect(self.run_analysis)
+        row2.addWidget(self.refresh_btn)
+
+        self.copy_btn = QPushButton("复制峰值结果")
+        self.copy_btn.setObjectName("primary")
+        self.copy_btn.clicked.connect(self._copy_summary)
+        row2.addWidget(self.copy_btn)
+        cc_lay.addLayout(row2)
+        lay.addWidget(self.ctrl_card)
+
+        self.canvas_card = QFrame()
+        self.canvas_card.setObjectName("specCanvasCard")
+        cv_lay = QVBoxLayout(self.canvas_card)
+        cv_lay.setContentsMargins(8, 8, 8, 8)
+        self.canvas = _IntervalSpectrumCanvas(self._get_cfg, self.canvas_card)
+        cv_lay.addWidget(self.canvas)
+        lay.addWidget(self.canvas_card, 3)
+
+        self.table_card = QFrame()
+        self.table_card.setObjectName("specTableCard")
+        tb_lay = QVBoxLayout(self.table_card)
+        tb_lay.setContentsMargins(12, 10, 12, 10)
+        tb_lay.setSpacing(6)
+
+        self.summary_lbl = QLabel("等待计算频谱…")
+        self.summary_lbl.setWordWrap(True)
+        self.summary_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 8.8pt; font-weight: 600;")
+        tb_lay.addWidget(self.summary_lbl)
+
+        self._peaks_model = _IntervalPeaksModel(self)
+        self.peaks_table = QTableView()
+        self.peaks_table.setModel(self._peaks_model)
+        self.peaks_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.peaks_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.peaks_table.setAlternatingRowColors(True)
+        self.peaks_table.verticalHeader().setVisible(False)
+        self.peaks_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.peaks_table.setMinimumHeight(96)
+        self.peaks_table.setMaximumHeight(165)
+        tb_lay.addWidget(self.peaks_table)
+        lay.addWidget(self.table_card, 1)
+
+        self.sync_theme()
+        self.refresh_context(auto_run=True)
+
+    def sync_theme(self) -> None:
+        cfg = self._get_cfg()
+        is_dark = cfg.get("theme", "dark") == "dark"
+        bg = cfg.get("card_bg", "#1C212E" if is_dark else "#D6DCE9")
+        border = cfg.get("border", "#3E4761" if is_dark else "#9EA8BE")
+        css = (
+            f"QFrame#specCtrlCard, QFrame#specCanvasCard, QFrame#specTableCard "
+            f"{{ background-color: {bg}; border: 1px solid {border}; border-radius: 10px; }}"
+        )
+        self.ctrl_card.setStyleSheet(css)
+        self.canvas_card.setStyleSheet(css)
+        self.table_card.setStyleSheet(css)
+        self.canvas.update()
+
+    def _on_fmode_changed(self) -> None:
+        is_man = (self.fmode_cb.currentData() == "manual")
+        self._manual_w.setVisible(is_man)
+        self.run_analysis()
+
+    def refresh_context(self, auto_run: bool = True) -> None:
+        cur = str(self.var_cb.currentData() or "__all__")
+        items = [it for it in self._get_items() if not it.var.is_struct]
+        self.var_cb.blockSignals(True)
+        self.var_cb.clear()
+        self.var_cb.addItem("全部可见通道 (多通道叠加)", "__all__")
+        for it in items:
+            self.var_cb.addItem(it.var.name, it.var.name)
+        idx = self.var_cb.findData(cur)
+        self.var_cb.setCurrentIndex(idx if idx >= 0 else 0)
+        self.var_cb.blockSignals(False)
+
+        pair = self._get_ab_pair()
+        if pair is not None:
+            t0 = min(pair[0], pair[1])
+            t1 = max(pair[0], pair[1])
+            dt_s, fq_s = fmt_dt_interval(t1 - t0)
+            self._interval_lbl.setText(f"当前分析区间: [{t0:.4f}s, {t1:.4f}s]   Δt = {dt_s}   基频分辨率 1/Δt = {fq_s}")
+        else:
+            self._interval_lbl.setText("当前未激活 A/B 双标尺（请先在波形画布放置两根标尺）")
+        if auto_run:
+            self.run_analysis()
+
+    def run_analysis(self) -> list[dict]:
+        pair = self._get_ab_pair()
+        if pair is None:
+            self._last_spectra = []
+            self._peaks_model.set_rows([])
+            self.summary_lbl.setText("未找到 A/B 双标尺，请先在画布中键点击两处设置区间。")
+            self.canvas.set_data([], 0.0, 1.0, self.db_chk.isChecked(), self.peaks_chk.isChecked(), "请先在波形画布放置 A/B 双标尺")
+            return []
+
+        items = [it for it in self._get_items() if it.visible and not it.var.is_struct]
+        if not items:
+            items = [it for it in self._get_items() if not it.var.is_struct]
+        sel = str(self.var_cb.currentData() or "__all__")
+        if sel != "__all__":
+            items = [it for it in items if it.var.name == sel]
+
+        win_fn = self.win_cb.currentText()
+        rm_dc = self.dc_chk.isChecked()
+        db_scale = self.db_chk.isChecked()
+        show_pks = self.peaks_chk.isChecked()
+
+        spectra: list[dict] = []
+        for it in items:
+            ts, ys = extract_interval_xy(it, pair[0], pair[1])
+            if len(ts) < 8:
+                continue
+            span = float(ts[-1] - ts[0])
+            if span <= 1e-6:
+                continue
+            zero_pad = max(4, min(16, 2048 // max(32, len(ts))))
+            freqs, mags, pk_f, pk_val = compute_fft_spectrum(
+                ts, ys, window_fn=win_fn, remove_dc=rm_dc, db_scale=db_scale, zero_pad=zero_pad, min_points=8,
+            )
+            if len(freqs) < 2:
+                continue
+            pks = extract_significant_peaks(
+                freqs, mags, db_scale=db_scale, remove_dc=rm_dc, min_bin_sep=max(2, zero_pad * 2),
+            )
+            if not pks and pk_f > 0.0:
+                pks = [(pk_f, pk_val)]
+            fs_est = (len(ts) - 1) / span
+            spectra.append({
+                "name": it.var.name,
+                "color": it.color,
+                "n": len(ts),
+                "span": span,
+                "fs": fs_est,
+                "df": 1.0 / span,
+                "freqs": freqs,
+                "mags": mags,
+                "peaks": pks,
+                "pk_f": pk_f,
+                "pk_val": pk_val,
+            })
+
+        self._last_spectra = spectra
+        if not spectra:
+            self._peaks_model.set_rows([])
+            self.summary_lbl.setText("当前 [A, B] 区间有效样本不足 (需 ≥ 8 个连续采样点且 Δt > 0)，请拉宽标尺间距。")
+            self.canvas.set_data([], 0.0, 1.0, db_scale, show_pks, "区间样本不足 (需 ≥ 8 点)")
+            return []
+
+        nyq_max = max(float(sp["freqs"][-1]) for sp in spectra)
+        if nyq_max <= 1e-6:
+            nyq_max = 1.0
+        fmode = str(self.fmode_cb.currentData() or "auto")
+        if fmode == "manual":
+            f_lo = max(0.0, min(float(self.fmin_spin.value()), nyq_max - 0.05))
+            f_hi = max(f_lo + 0.05, min(float(self.fmax_spin.value()), nyq_max))
+        elif fmode == "auto":
+            f_lo, f_hi = compute_fft_auto_range([sp["peaks"] for sp in spectra], nyq_max, db_scale)
+        else:
+            f_lo, f_hi = 0.0, nyq_max
+
+        self.canvas.set_data(spectra, f_lo, f_hi, db_scale, show_pks)
+
+        rows: list[tuple[str, str, str, str, str, str]] = []
+        top_msg_parts: list[str] = []
+        for sp in spectra:
+            ref_val = sp["pk_val"]
+            if sp["peaks"]:
+                ref_val = max(v for _, v in sp["peaks"])
+            for pk_f, pk_val in sp["peaks"]:
+                if db_scale:
+                    amp_s = f"{pk_val:.2f} dB"
+                    pct = 100.0 * (10.0 ** ((pk_val - ref_val) / 20.0))
+                else:
+                    amp_s = f"{pk_val:.5g}"
+                    pct = 100.0 * (pk_val / ref_val) if ref_val > 1e-12 else 0.0
+                rows.append((
+                    sp["name"],
+                    f"{pk_f:.4f}",
+                    _fmt_spec_period(pk_f),
+                    amp_s,
+                    f"{pct:.1f}%",
+                    sp["color"],
+                ))
+            top_f = sp["peaks"][0][0] if sp["peaks"] else sp["pk_f"]
+            top_msg_parts.append(f"{sp['name']}: 主峰 {top_f:.3f} Hz ({_fmt_spec_period(top_f)})")
+
+        self._peaks_model.set_rows(rows)
+        s0 = spectra[0]
+        self.summary_lbl.setText(
+            f"通道数 {len(spectra)} · fs ≈ {s0['fs']:.1f} Hz · N = {s0['n']} · Δf ≈ {s0['df']:.3f} Hz   |   "
+            + "   ;   ".join(top_msg_parts[:3])
+        )
+        return spectra
+
+    def _copy_summary(self) -> None:
+        if not self._last_spectra:
+            return
+        lines = [self._interval_lbl.text(), self.summary_lbl.text(), "--- 峰值明细 ---"]
+        for r in range(self._peaks_model.rowCount()):
+            vals = [self._peaks_model.index(r, c).data() for c in range(self._peaks_model.columnCount())]
+            lines.append(" | ".join(str(v) for v in vals))
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText("\n".join(lines))
+        self.copy_btn.setText("✓ 已复制")
+        QTimer.singleShot(1200, lambda b=self.copy_btn: b.setText("复制峰值结果"))

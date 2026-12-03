@@ -1238,6 +1238,7 @@ FIT_METHODS: tuple[tuple[str, str, str], ...] = (
     ("linear", "线性拟合", "y(t) = a·τ + b"),
     ("poly", "多项式拟合", "y(t) = Σ cₖ·τᵏ"),
     ("sine", "正弦波拟合", "y(t) = A·sin(2πf·τ + φ) + C"),
+    ("damped_sine", "阻尼正弦拟合", "y(t) = A·e^(b·τ)·sin(2πf·τ + φ) + C"),
     ("exp", "指数拟合", "y(t) = a·e^(b·τ) + c"),
     ("log", "对数拟合", "y(t) = a·ln(τ + s) + b"),
     ("power", "幂函数拟合", "y(t) = a·(τ + s)^b + c"),
@@ -1397,22 +1398,30 @@ def fit_interval_curve(
                 return {"ok": False, "error": "正弦波拟合至少需要 4 个采样点"}
             u = t_arr - t_min
             y_mean = float(np.mean(y_arr))
-            y_amp0 = max(1e-9, 0.5 * float(np.max(y_arr) - np.min(y_arr)))
             f_user = float(cfg_p.get("freq_hz", 0.0))
             fix_freq = bool(cfg_p.get("fix_freq", False))
             if f_user > 0.0:
                 f0 = f_user
             else:
-                m_grid = min(4096, max(64, n_pts * 2))
+                m_grid = min(2048, max(64, n_pts * 2))
                 tu = np.linspace(0.0, span, m_grid)
                 yu = np.interp(tu, u, y_arr) - y_mean
                 win = np.hanning(m_grid)
-                spec = np.abs(np.fft.rfft(yu * win))
-                freqs = np.fft.rfftfreq(m_grid, d=span / max(1, m_grid - 1))
-                if len(spec) > 1:
+                n_fft = max(1024, m_grid * 4)
+                spec = np.abs(np.fft.rfft(yu * win, n=n_fft))
+                freqs = np.fft.rfftfreq(n_fft, d=span / max(1, m_grid - 1))
+                if len(spec) > 2:
                     spec[0] = 0.0
                     k_pk = int(np.argmax(spec))
-                    f0 = max(0.05 / span, float(freqs[k_pk]))
+                    df = float(freqs[1] - freqs[0])
+                    if 1 <= k_pk < len(spec) - 1:
+                        s_l, s_c, s_r = float(spec[k_pk - 1]), float(spec[k_pk]), float(spec[k_pk + 1])
+                        denom = s_l - 2.0 * s_c + s_r
+                        delta_k = 0.5 * (s_l - s_r) / denom if abs(denom) > 1e-12 else 0.0
+                        delta_k = max(-0.5, min(0.5, delta_k))
+                    else:
+                        delta_k = 0.0
+                    f0 = max(0.05 / span, float(freqs[k_pk]) + delta_k * df)
                 else:
                     f0 = 1.0 / span
 
@@ -1433,15 +1442,22 @@ def fit_interval_curve(
 
                 dt_med = float(np.median(np.diff(u))) if n_pts >= 3 else span / n_pts
                 f_nyq = 0.5 / max(dt_med, 1e-6)
-                f_lo = max(1e-4, f0 * 0.2)
+                f_lo = max(1e-4, 0.05 / span)
                 f_hi = max(f0 * 2.5 + 1.0, min(f_nyq * 1.15, max(f0 * 3.0, f0 + 25.0)))
 
                 def _sine_fn(x: np.ndarray, amp: float, freq: float, phi: float, dc: float) -> np.ndarray:
                     return amp * np.sin(2.0 * math.pi * freq * x + phi) + dc
 
                 best_sse = float(np.sum((y_arr - y_lin) ** 2))
-                for f_seed in (f0, max(f_lo, f0 * 0.9), min(f_hi, f0 * 1.1)):
-                    a_s, p_s, c_s, _ = _lin_sine_at_freq(f_seed)
+                cands = [f0, max(f_lo, f0 * 0.5), max(f_lo, 0.65 / span), max(f_lo, 1.2 / span)]
+                for f_seed in cands:
+                    if not (f_lo <= f_seed <= f_hi):
+                        continue
+                    a_s, p_s, c_s, yh_s = _lin_sine_at_freq(f_seed)
+                    sse_s = float(np.sum((y_arr - yh_s) ** 2))
+                    if sse_s < best_sse:
+                        best_sse = sse_s
+                        amp_v, f_fit, phi_u, off_v = a_s, f_seed, p_s, c_s
                     try:
                         popt, _ = curve_fit(
                             _sine_fn,
@@ -1452,7 +1468,7 @@ def fit_interval_curve(
                                 [0.0, f_lo, -4.0 * math.pi, -np.inf],
                                 [np.inf, f_hi, 4.0 * math.pi, np.inf],
                             ),
-                            maxfev=5000,
+                            maxfev=6000,
                         )
                         yhat_cf = _sine_fn(u, *popt)
                         sse_cf = float(np.sum((y_arr - yhat_cf) ** 2))
@@ -1481,6 +1497,122 @@ def fit_interval_curve(
             if f_fit > 1e-9:
                 note_parts.append(f"周期 T = {1.0 / f_fit:.4g} s")
 
+        elif method == "damped_sine":
+            if n_pts < 5:
+                return {"ok": False, "error": "阻尼正弦拟合至少需要 5 个采样点"}
+            from scipy.optimize import curve_fit
+
+            u = t_arr - t_min
+            c_tail0 = float(np.median(y_arr[-max(2, n_pts // 6) :]))
+            f_user = float(cfg_p.get("freq_hz", 0.0))
+            fix_freq = bool(cfg_p.get("fix_freq", False))
+            b_user = float(cfg_p.get("b_init", 0.0))
+            if f_user > 0.0:
+                f0 = f_user
+            else:
+                m_grid = min(2048, max(64, n_pts * 2))
+                tu = np.linspace(0.0, span, m_grid)
+                yu = np.interp(tu, u, y_arr) - c_tail0
+                win = np.hanning(m_grid)
+                n_fft = max(1024, m_grid * 4)
+                spec = np.abs(np.fft.rfft(yu * win, n=n_fft))
+                freqs = np.fft.rfftfreq(n_fft, d=span / max(1, m_grid - 1))
+                if len(spec) > 2:
+                    spec[0] = 0.0
+                    k_pk = int(np.argmax(spec))
+                    f0 = max(0.1 / span, float(freqs[k_pk]))
+                else:
+                    f0 = 1.0 / span
+
+            b_max = min(60.0, 30.0 / span)
+            b_seeds = [b_user] if abs(b_user) > 1e-9 else [-2.5 / span, -0.8 / span, -6.0 / span, 0.0]
+
+            def _lin_dsine(b_val: float, f_val: float) -> tuple[float, float, float, float, np.ndarray]:
+                env = np.exp(np.clip(b_val * u, -40.0, 40.0))
+                w_rad = 2.0 * math.pi * f_val
+                des = np.column_stack((env * np.sin(w_rad * u), env * np.cos(w_rad * u), np.ones_like(u)))
+                beta, *_ = np.linalg.lstsq(des, y_arr, rcond=None)
+                amp = math.hypot(float(beta[0]), float(beta[1]))
+                phi = math.atan2(float(beta[1]), float(beta[0]))
+                return amp, phi, float(beta[2]), float(np.sum((y_arr - des @ beta) ** 2)), des @ beta
+
+            best_tuple = (1.0, -2.0 / span, f0, 0.0, c_tail0)
+            best_sse = np.inf
+            seed_pool: list[tuple[float, float, float, float, float, float]] = []
+            for bs in b_seeds:
+                bs_c = max(-b_max, min(b_max, bs))
+                for fs in (f0, max(0.05 / span, f0 * 0.7), f0 * 1.3):
+                    a_s, p_s, c_s, sse_s, _ = _lin_dsine(bs_c, fs)
+                    seed_pool.append((sse_s, a_s, bs_c, fs, p_s, c_s))
+            seed_pool.sort(key=lambda x: x[0])
+            _, amp_v, b_v, f_fit, phi_u, off_v = seed_pool[0]
+            best_sse = seed_pool[0][0]
+            best_tuple = (amp_v, b_v, f_fit, phi_u, off_v)
+
+            dt_med = float(np.median(np.diff(u))) if n_pts >= 3 else span / n_pts
+            f_nyq = 0.5 / max(dt_med, 1e-6)
+            f_lo = max(1e-4, 0.05 / span)
+            f_hi = max(f0 * 2.5 + 1.0, min(f_nyq * 1.15, max(f0 * 3.0, f0 + 25.0)))
+
+            for _sse0, a_s, b_s, f_s, p_s, c_s in seed_pool[:3]:
+                try:
+                    if fix_freq:
+                        def _ds_fix(x: np.ndarray, amp: float, b_c: float, phi: float, dc: float, ff=f0) -> np.ndarray:
+                            return amp * np.exp(np.clip(b_c * x, -40.0, 40.0)) * np.sin(2.0 * math.pi * ff * x + phi) + dc
+
+                        popt, _ = curve_fit(
+                            _ds_fix, u, y_arr,
+                            p0=[max(1e-9, a_s), b_s, p_s, c_s],
+                            bounds=([0.0, -b_max, -4.0 * math.pi, -np.inf], [np.inf, b_max, 4.0 * math.pi, np.inf]),
+                            maxfev=7000,
+                        )
+                        cand = (float(popt[0]), float(popt[1]), f0, float(popt[2]), float(popt[3]))
+                    else:
+                        def _ds_fn(x: np.ndarray, amp: float, b_c: float, freq: float, phi: float, dc: float) -> np.ndarray:
+                            return amp * np.exp(np.clip(b_c * x, -40.0, 40.0)) * np.sin(2.0 * math.pi * freq * x + phi) + dc
+
+                        popt, _ = curve_fit(
+                            _ds_fn, u, y_arr,
+                            p0=[max(1e-9, a_s), b_s, f_s, p_s, c_s],
+                            bounds=([0.0, -b_max, f_lo, -4.0 * math.pi, -np.inf],
+                                    [np.inf, b_max, f_hi, 4.0 * math.pi, np.inf]),
+                            maxfev=7000,
+                        )
+                        cand = (float(popt[0]), float(popt[1]), float(popt[2]), float(popt[3]), float(popt[4]))
+                    yhat_c = cand[0] * np.exp(np.clip(cand[1] * u, -40.0, 40.0)) * np.sin(2.0 * math.pi * cand[2] * u + cand[3]) + cand[4]
+                    sse_c = float(np.sum((y_arr - yhat_c) ** 2))
+                    if sse_c < best_sse:
+                        best_sse = sse_c
+                        best_tuple = cand
+                except Exception:  # noqa: BLE001
+                    pass
+
+            a_u, b_v, f_fit, phi_u, off_v = best_tuple
+            eff_ref = 0.0 if (time_base == "absolute" and abs(t_min) <= 20.0) else (t_min if time_base == "absolute" else t_ref)
+            shift_arg = b_v * (eff_ref - t_min)
+            if abs(shift_arg) > 35.0:
+                eff_ref = t_min
+                a_ref = a_u
+                phi_ref = phi_u
+            else:
+                a_ref = a_u * math.exp(shift_arg)
+                phi_ref = phi_u + 2.0 * math.pi * f_fit * (eff_ref - t_min)
+            phi_ref = ((phi_ref + math.pi) % (2.0 * math.pi)) - math.pi
+            omega = 2.0 * math.pi * f_fit
+            y_pred = a_ref * np.exp(np.clip(b_v * (t_arr - eff_ref), -40.0, 40.0)) * np.sin(omega * (t_arr - eff_ref) + phi_ref) + off_v
+            y_grid = a_ref * np.exp(np.clip(b_v * (t_grid - eff_ref), -40.0, 40.0)) * np.sin(omega * (t_grid - eff_ref) + phi_ref) + off_v
+            vm, vc = _var_tokens(eff_ref)
+            p_sign = "+" if phi_ref >= 0 else "-"
+            c_tail = _signed_term(off_v, "")
+            expr_math = f"{_fmt_c(a_ref)}·exp({_fmt_c(b_v)}·{vm})·sin(2π·{_fmt_c(f_fit)}·{vm} {p_sign} {_fmt_c(abs(phi_ref))}){c_tail}"
+            expr_tau = f"{_fmt_c(a_ref)}·exp({_fmt_c(b_v)}·τ)·sin(2π·{_fmt_c(f_fit)}·τ {p_sign} {_fmt_c(abs(phi_ref))}){c_tail}"
+            code_expr = f"{_fmt_c(a_ref)} * math.exp({_fmt_c(b_v)}*{vc}) * math.sin(2.0*math.pi*{_fmt_c(f_fit)}*{vc} {p_sign} {_fmt_c(abs(phi_ref))}){c_tail}"
+            fit_params = {"A": a_ref, "b": b_v, "f (Hz)": f_fit, "φ (rad)": phi_ref, "C": off_v}
+            if f_fit > 1e-9:
+                note_parts.append(f"周期 T = {1.0 / f_fit:.4g} s")
+            if b_v < -1e-9:
+                note_parts.append(f"衰减时间常数 τ_rc = {-1.0 / b_v:.4g} s")
+
         elif method == "exp":
             if n_pts < 3:
                 return {"ok": False, "error": "指数拟合至少需要 3 个采样点"}
@@ -1507,23 +1639,33 @@ def fit_interval_curve(
             b0 = max(-b_max, min(b_max, b0))
 
             if with_offset:
-                c0 = float(y_arr[-1])
-                a0 = float(y_arr[0]) - c0
-                if abs(a0) < 1e-9:
-                    a0 = float(np.ptp(y_arr)) or 1.0
-
                 def _exp_off(x: np.ndarray, a: float, b: float, c: float) -> np.ndarray:
                     return a * np.exp(np.clip(b * x, -50.0, 50.0)) + c
 
-                best = (a0, b0, c0)
-                best_sse = np.inf
-                for b_seed in (b0, -2.0 / span, 1.0 / span):
-                    b_s = max(-b_max, min(b_max, b_seed))
+                c_cands = [float(y_arr[-1]), float(y_arr[0]), float(np.percentile(y_arr, 5)), float(np.percentile(y_arr, 95))]
+                b_cands = [b0, -5.0 / span, -2.0 / span, -0.5 / span, 0.5 / span, 2.0 / span]
+                exp_seeds: list[tuple[float, float, float, float]] = []
+                for cs in c_cands:
+                    a_s = float(y_arr[0]) - cs
+                    if abs(a_s) < 1e-9:
+                        a_s = float(np.ptp(y_arr)) or 1.0
+                    for bs in b_cands:
+                        b_cl = max(-b_max, min(b_max, bs))
+                        # Solve exact linear (a, c) at fixed b_cl cleanly!
+                        eb = np.exp(np.clip(b_cl * u, -50.0, 50.0))
+                        des = np.column_stack((eb, np.ones_like(u)))
+                        beta, *_ = np.linalg.lstsq(des, y_arr, rcond=None)
+                        sse_l = float(np.sum((y_arr - des @ beta) ** 2))
+                        exp_seeds.append((sse_l, float(beta[0]), b_cl, float(beta[1])))
+                exp_seeds.sort(key=lambda x: x[0])
+                best_sse, a_u, b_v, c_v = exp_seeds[0]
+                best = (a_u, b_v, c_v)
+                for _sse0, a_s, b_s, c_s in exp_seeds[:4]:
                     try:
                         popt, _ = curve_fit(
-                            _exp_off, u, y_arr, p0=[a0, b_s, c0],
+                            _exp_off, u, y_arr, p0=[a_s, b_s, c_s],
                             bounds=([-np.inf, -b_max, -np.inf], [np.inf, b_max, np.inf]),
-                            maxfev=5000,
+                            maxfev=6000,
                         )
                         sse = float(np.sum((y_arr - _exp_off(u, *popt)) ** 2))
                         if sse < best_sse:
@@ -1539,14 +1681,17 @@ def fit_interval_curve(
                     return a * np.exp(np.clip(b * x, -50.0, 50.0))
 
                 best = (a0, b0)
-                best_sse = np.inf
-                for b_seed in (b0, -2.0 / span, 1.0 / span):
+                best_sse = float(np.sum((y_arr - _exp_pure(u, a0, b0)) ** 2))
+                for b_seed in (b0, -5.0 / span, -2.0 / span, -0.5 / span, 0.5 / span, 2.0 / span):
                     b_s = max(-b_max, min(b_max, b_seed))
+                    eb = np.exp(np.clip(b_s * u, -50.0, 50.0))
+                    denom = float(np.dot(eb, eb))
+                    a_s = float(np.dot(eb, y_arr) / denom) if denom > 1e-24 else a0
                     try:
                         popt, _ = curve_fit(
-                            _exp_pure, u, y_arr, p0=[a0, b_s],
+                            _exp_pure, u, y_arr, p0=[a_s, b_s],
                             bounds=([-np.inf, -b_max], [np.inf, b_max]),
-                            maxfev=5000,
+                            maxfev=6000,
                         )
                         sse = float(np.sum((y_arr - _exp_pure(u, *popt)) ** 2))
                         if sse < best_sse:
@@ -1620,38 +1765,74 @@ def fit_interval_curve(
             if int(np.sum(valid)) < 3:
                 return {"ok": False, "error": "幂函数底数 (τ + s) 需大于 0，请增大正向偏移量 s"}
             xv, yv = x_raw[valid], y_arr[valid]
-            # Seed (a, b) via log-log
-            c0 = float(np.min(yv) - 0.1 * (np.ptp(yv) or 1.0)) if with_offset else 0.0
-            pos_y = np.abs(yv - c0) > 1e-12
-            if int(np.sum(pos_y)) >= 2:
-                b0, ln_a = np.polyfit(np.log(xv[pos_y]), np.log(np.abs(yv[pos_y] - c0)), 1)
-                a0 = math.exp(max(-30.0, min(30.0, float(ln_a))))
-                if float(np.median(yv - c0)) < 0:
-                    a0 = -a0
-                b0 = max(-10.0, min(10.0, float(b0)))
-            else:
-                a0, b0 = 1.0, 1.0
-
+            ptp_y = float(np.ptp(yv)) or 1.0
             if with_offset:
                 def _pow_off(x: np.ndarray, a: float, b: float, c: float) -> np.ndarray:
                     return a * np.power(x, b) + c
 
-                popt, _ = curve_fit(
-                    _pow_off, xv, yv, p0=[a0, b0, c0],
-                    bounds=([-np.inf, -15.0, -np.inf], [np.inf, 15.0, np.inf]),
-                    maxfev=5000,
-                )
-                a_v, b_v, c_v = float(popt[0]), float(popt[1]), float(popt[2])
+                pow_seeds: list[tuple[float, float, float, float]] = []
+                for bs in (-1.5, -0.7, 0.5, 1.5, 2.5):
+                    xp = np.power(xv, bs)
+                    des = np.column_stack((xp, np.ones_like(xp)))
+                    beta, *_ = np.linalg.lstsq(des, yv, rcond=None)
+                    sse_l = float(np.sum((yv - des @ beta) ** 2))
+                    pow_seeds.append((sse_l, float(beta[0]), bs, float(beta[1])))
+                for c_try in (float(np.min(yv)) - 0.1 * ptp_y, float(np.max(yv)) + 0.1 * ptp_y):
+                    pos_y = np.abs(yv - c_try) > 1e-12
+                    if int(np.sum(pos_y)) >= 2:
+                        b_ll, ln_a = np.polyfit(np.log(xv[pos_y]), np.log(np.abs(yv[pos_y] - c_try)), 1)
+                        a_ll = math.exp(max(-25.0, min(25.0, float(ln_a))))
+                        if float(np.median(yv - c_try)) < 0:
+                            a_ll = -a_ll
+                        b_ll = max(-10.0, min(10.0, float(b_ll)))
+                        sse_ll = float(np.sum((yv - _pow_off(xv, a_ll, b_ll, c_try)) ** 2))
+                        pow_seeds.append((sse_ll, a_ll, b_ll, c_try))
+                pow_seeds.sort(key=lambda x: x[0])
+                best_sse, a_v, b_v, c_v = pow_seeds[0]
+                for _sse0, a_s, b_s, c_s in pow_seeds[:4]:
+                    try:
+                        popt, _ = curve_fit(
+                            _pow_off, xv, yv, p0=[a_s, b_s, c_s],
+                            bounds=([-np.inf, -15.0, -np.inf], [np.inf, 15.0, np.inf]),
+                            maxfev=6000,
+                        )
+                        sse_c = float(np.sum((yv - _pow_off(xv, *popt)) ** 2))
+                        if sse_c < best_sse:
+                            best_sse = sse_c
+                            a_v, b_v, c_v = float(popt[0]), float(popt[1]), float(popt[2])
+                    except Exception:  # noqa: BLE001
+                        pass
             else:
                 def _pow_pure(x: np.ndarray, a: float, b: float) -> np.ndarray:
                     return a * np.power(x, b)
 
-                popt, _ = curve_fit(
-                    _pow_pure, xv, yv, p0=[a0, b0],
-                    bounds=([-np.inf, -15.0], [np.inf, 15.0]),
-                    maxfev=5000,
-                )
-                a_v, b_v = float(popt[0]), float(popt[1])
+                pos_y = np.abs(yv) > 1e-12
+                if int(np.sum(pos_y)) >= 2:
+                    b0, ln_a = np.polyfit(np.log(xv[pos_y]), np.log(np.abs(yv[pos_y])), 1)
+                    a0 = math.exp(max(-25.0, min(25.0, float(ln_a))))
+                    if float(np.median(yv)) < 0:
+                        a0 = -a0
+                    b0 = max(-10.0, min(10.0, float(b0)))
+                else:
+                    a0, b0 = 1.0, 1.0
+                best_sse = float(np.sum((yv - _pow_pure(xv, a0, b0)) ** 2))
+                a_v, b_v = a0, b0
+                for bs in (b0, -1.0, 0.5, 1.5, 2.0):
+                    xp = np.power(xv, bs)
+                    denom = float(np.dot(xp, xp))
+                    a_s = float(np.dot(xp, yv) / denom) if denom > 1e-24 else a0
+                    try:
+                        popt, _ = curve_fit(
+                            _pow_pure, xv, yv, p0=[a_s, bs],
+                            bounds=([-np.inf, -15.0], [np.inf, 15.0]),
+                            maxfev=6000,
+                        )
+                        sse_c = float(np.sum((yv - _pow_pure(xv, *popt)) ** 2))
+                        if sse_c < best_sse:
+                            best_sse = sse_c
+                            a_v, b_v = float(popt[0]), float(popt[1])
+                    except Exception:  # noqa: BLE001
+                        pass
                 c_v = 0.0
 
             xg_raw = t_grid - eff_ref + x_shift
@@ -1681,37 +1862,79 @@ def fit_interval_curve(
             mu_user = float(cfg_p.get("mu_init", -1.0))
             eff_ref = t_ref
             u = t_arr - eff_ref
-            c0 = float(np.median(y_arr)) if with_offset else 0.0
-            k_pk = int(np.argmax(np.abs(y_arr - c0)))
-            a0 = float(y_arr[k_pk] - c0)
-            if abs(a0) < 1e-9:
-                a0 = float(np.ptp(y_arr)) or 1.0
-            mu0 = (float(u[k_pk]) if mu_user < 0.0 else mu_user)
-            sig0 = max(span * 0.12, 1e-4)
 
-            if with_offset:
-                def _g_off(x: np.ndarray, a: float, mu: float, sig: float, c: float) -> np.ndarray:
-                    return a * np.exp(-0.5 * ((x - mu) / sig) ** 2) + c
+            def _est_sigma(k_center: int, amp: float, base: float) -> float:
+                half_lvl = base + 0.5 * amp
+                above = (y_arr >= half_lvl) if amp >= 0 else (y_arr <= half_lvl)
+                idx_a = np.where(above)[0]
+                if len(idx_a) >= 2:
+                    fwhm = float(u[idx_a[-1]] - u[idx_a[0]])
+                    if fwhm > 1e-6:
+                        return max(1e-4, fwhm / 2.35482)
+                return max(span * 0.15, 1e-4)
 
-                popt, _ = curve_fit(
-                    _g_off, u, y_arr, p0=[a0, mu0, sig0, c0],
-                    bounds=([-np.inf, float(u[0]) - span, max(1e-6, span * 1e-4), -np.inf],
-                            [np.inf, float(u[-1]) + span, span * 10.0, np.inf]),
-                    maxfev=6000,
-                )
-                a_v, mu_v, sig_v, c_v = float(popt[0]), float(popt[1]), abs(float(popt[2])), float(popt[3])
-            else:
-                def _g_pure(x: np.ndarray, a: float, mu: float, sig: float) -> np.ndarray:
-                    return a * np.exp(-0.5 * ((x - mu) / sig) ** 2)
+            c_cands = [float(np.percentile(y_arr, 10)), float(np.percentile(y_arr, 90)), float(np.median(y_arr))] if with_offset else [0.0]
+            k_cands = [int(np.argmax(y_arr)), int(np.argmin(y_arr))]
+            g_seeds: list[tuple[float, float, float, float, float]] = []
+            sig_min = max(1e-6, span * 1e-4)
+            sig_max = max(1.0, span * 50.0)
+            mu_lo = float(u[0]) - span * 0.5
+            mu_hi = float(u[-1]) + span * 0.5
 
-                popt, _ = curve_fit(
-                    _g_pure, u, y_arr, p0=[a0, mu0, sig0],
-                    bounds=([-np.inf, float(u[0]) - span, max(1e-6, span * 1e-4)],
-                            [np.inf, float(u[-1]) + span, span * 10.0]),
-                    maxfev=6000,
-                )
-                a_v, mu_v, sig_v = float(popt[0]), float(popt[1]), abs(float(popt[2]))
-                c_v = 0.0
+            for cs in c_cands:
+                for k_pk in k_cands:
+                    amp_s = float(y_arr[k_pk] - cs)
+                    if abs(amp_s) < 1e-9:
+                        amp_s = float(np.ptp(y_arr)) or 1.0
+                    mu_s = float(u[k_pk]) if mu_user < 0.0 else max(mu_lo, min(mu_hi, mu_user))
+                    sig_est = _est_sigma(k_pk, amp_s, cs)
+                    for sig_s in (sig_est, span * 0.08, span * 0.28, span * 0.65):
+                        s_cl = max(sig_min, min(sig_max, sig_s))
+                        g_fn = np.exp(-0.5 * ((u - mu_s) / s_cl) ** 2)
+                        if with_offset:
+                            des = np.column_stack((g_fn, np.ones_like(u)))
+                            beta, *_ = np.linalg.lstsq(des, y_arr, rcond=None)
+                            sse_l = float(np.sum((y_arr - des @ beta) ** 2))
+                            g_seeds.append((sse_l, float(beta[0]), mu_s, s_cl, float(beta[1])))
+                        else:
+                            denom = float(np.dot(g_fn, g_fn))
+                            a_l = float(np.dot(g_fn, y_arr) / denom) if denom > 1e-24 else amp_s
+                            sse_l = float(np.sum((y_arr - a_l * g_fn) ** 2))
+                            g_seeds.append((sse_l, a_l, mu_s, s_cl, 0.0))
+
+            g_seeds.sort(key=lambda x: x[0])
+            best_sse, a_v, mu_v, sig_v, c_v = g_seeds[0]
+            for _sse0, a_s, mu_s, sig_s, c_s in g_seeds[:4]:
+                try:
+                    if with_offset:
+                        def _g_off(x: np.ndarray, a: float, mu: float, sig: float, c: float) -> np.ndarray:
+                            return a * np.exp(-0.5 * ((x - mu) / sig) ** 2) + c
+
+                        popt, _ = curve_fit(
+                            _g_off, u, y_arr, p0=[a_s, mu_s, sig_s, c_s],
+                            bounds=([-np.inf, mu_lo, sig_min, -np.inf], [np.inf, mu_hi, sig_max, np.inf]),
+                            maxfev=8000,
+                        )
+                        sse_c = float(np.sum((y_arr - _g_off(u, *popt)) ** 2))
+                        if sse_c < best_sse:
+                            best_sse = sse_c
+                            a_v, mu_v, sig_v, c_v = float(popt[0]), float(popt[1]), abs(float(popt[2])), float(popt[3])
+                    else:
+                        def _g_pure(x: np.ndarray, a: float, mu: float, sig: float) -> np.ndarray:
+                            return a * np.exp(-0.5 * ((x - mu) / sig) ** 2)
+
+                        popt, _ = curve_fit(
+                            _g_pure, u, y_arr, p0=[a_s, mu_s, sig_s],
+                            bounds=([-np.inf, mu_lo, sig_min], [np.inf, mu_hi, sig_max]),
+                            maxfev=8000,
+                        )
+                        sse_c = float(np.sum((y_arr - _g_pure(u, *popt)) ** 2))
+                        if sse_c < best_sse:
+                            best_sse = sse_c
+                            a_v, mu_v, sig_v = float(popt[0]), float(popt[1]), abs(float(popt[2]))
+                            c_v = 0.0
+                except Exception:  # noqa: BLE001
+                    pass
 
             y_pred = a_v * np.exp(-0.5 * ((u - mu_v) / sig_v) ** 2) + c_v
             y_grid = a_v * np.exp(-0.5 * (((t_grid - eff_ref) - mu_v) / sig_v) ** 2) + c_v
@@ -1739,6 +1962,8 @@ def fit_interval_curve(
     rmse = float(math.sqrt(ss_res / max(1, n_pts)))
     mae = float(np.mean(np.abs(res)))
     max_err = float(np.max(np.abs(res)))
+    if r2 < 0.65 and method in ("gaussian", "exp", "log", "power", "sine"):
+        note_parts.append("⚠ R²偏低：当前波形特征可能更适合「阻尼正弦 / 高阶多项式 / 正弦」模型")
 
     return {
         "ok": True,

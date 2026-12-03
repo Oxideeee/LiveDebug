@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
+import numpy as np
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QMouseEvent, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QFrame
 
 from live_debug.backend import Var
-from live_debug.core import DARK_THEME, LIGHT_THEME, MODE_Q1, THEME_PRESETS, resolve_var, sample_at
+from live_debug.core import DARK_THEME, LIGHT_THEME, MODE_Q1, THEME_PRESETS, WatchItem, resolve_var, sample_at
 from live_debug.elfsyms import TypeNode
 from live_debug.qt_app import LiveDebugMainWindow
 from live_debug.qt_dialogs import SettingsDialog, TargetPopover
@@ -1317,6 +1320,142 @@ class TestQtAppIntegration(unittest.TestCase):
         self.qapp.processEvents()
         self.assertEqual(len(wv.canvas._fit_overlays), 0)
         dlg.close()
+        wv.cleanup()
+        wv.close()
+
+    def _make_wave_item(self, name: str, color: str, ts, ys) -> WatchItem:
+        it = WatchItem(Var(name=name, addr=0x20000000, size=4, dtype="f32"), color=color)
+        for t, y in zip(ts, ys):
+            it.append_sample(float(t), [float(y)], b"")
+        return it
+
+    def test_ab_fit_menu_qaction_gaussian_and_damped_sine_live_update(self) -> None:
+        cfg = dict(DARK_THEME)
+        ts = np.linspace(10.0, 12.0, 220)
+        tau = ts - 10.0
+        y_gw = 1.0 + 3.5 * np.exp(-0.5 * ((ts - 11.0) / 0.55) ** 2)
+        y_ds = 2.0 + 4.5 * np.exp(-1.4 * tau) * np.sin(2.0 * math.pi * 2.5 * tau + 0.4)
+        tp = np.linspace(10.5, 14.5, 220)
+        y_pw = 10.0 - 1.8 * np.power(tp - 10.0 + 0.1, 0.45)
+
+        items = [
+            self._make_wave_item("gauss_wide", "#6EA8FE", ts, y_gw),
+            self._make_wave_item("step_damped", "#4ADE80", ts, y_ds),
+            self._make_wave_item("power_neg", "#F5B841", tp, y_pw),
+        ]
+        wv = WaveView(get_watch=lambda: items, get_cfg=lambda: cfg)
+        wv.resize(900, 520)
+        wv.show()
+        self.qapp.processEvents()
+        wv.canvas.add_marker(10.0)
+        wv.canvas.add_marker(12.0)
+        self.qapp.processEvents()
+
+        def _trigger_gauss_menu(menu_self, _pos, *args, **kwargs):
+            for act in menu_self.actions():
+                if "高斯脉冲拟合" in act.text():
+                    act.trigger()
+                    return act
+            return None
+
+        with patch.object(FrostedMenu, "exec", _trigger_gauss_menu):
+            wv._ab_fit_btn.click()
+        self.qapp.processEvents()
+
+        dlg = wv._fit_dlg
+        self.assertIsNotNone(dlg)
+        self.assertEqual(dlg.method_cb.currentData(), "gaussian")
+        self.assertEqual(dlg.param_stack.currentIndex(), 7)
+        self.assertIsNotNone(dlg._last_result)
+        self.assertTrue(dlg._last_result["ok"])
+        self.assertGreater(dlg._last_result["r2"], 0.999)
+        self.assertEqual(len(wv.canvas._fit_overlays), 1)
+
+        # Live auto-recompute when switching variable & method via debounced timer
+        idx_ds_var = dlg.var_cb.findData("step_damped")
+        idx_ds_m = dlg.method_cb.findData("damped_sine")
+        self.assertGreaterEqual(idx_ds_var, 0)
+        self.assertGreaterEqual(idx_ds_m, 0)
+        dlg.var_cb.setCurrentIndex(idx_ds_var)
+        dlg.method_cb.setCurrentIndex(idx_ds_m)
+        QTest.qWait(90)
+        self.qapp.processEvents()
+
+        self.assertEqual(dlg.param_stack.currentIndex(), 3)
+        self.assertTrue(dlg._last_result["ok"])
+        self.assertGreater(dlg._last_result["r2"], 0.999)
+        self.assertIn("exp(", dlg.formula_t_edit.text())
+
+        # Power fit with concave negative shift (t0=10.0 -> interval on [10.5, 14.5])
+        wv.canvas.clear_markers()
+        wv.canvas.add_marker(10.5)
+        wv.canvas.add_marker(14.5)
+        self.qapp.processEvents()
+        dlg.var_cb.setCurrentIndex(dlg.var_cb.findData("power_neg"))
+        dlg.method_cb.setCurrentIndex(dlg.method_cb.findData("power"))
+        dlg.t0_spin.setValue(10.0)
+        QTest.qWait(90)
+        self.qapp.processEvents()
+        self.assertTrue(dlg.pow_off_chk.isChecked())
+        self.assertTrue(dlg._last_result["ok"])
+        self.assertGreater(dlg._last_result["r2"], 0.999)
+
+        dlg.close()
+        wv.cleanup()
+        wv.close()
+
+    def test_ab_interval_spectrum_analysis_peaks_and_live_drag(self) -> None:
+        cfg = dict(DARK_THEME)
+        ts = np.linspace(0.0, 3.0, 601)  # 200 Hz sample rate
+        ys = 3.0 + 2.0 * np.sin(2.0 * math.pi * 5.0 * ts) + 1.2 * np.sin(2.0 * math.pi * 15.0 * ts)
+        # Inject strong 42 Hz burst strictly OUTSIDE the [A, B] interval
+        outside = (ts < 0.45) | (ts > 2.55)
+        ys = np.where(outside, ys + 5.0 * np.sin(2.0 * math.pi * 42.0 * ts), ys)
+
+        items = [self._make_wave_item("mix_dual", "#F5B841", ts, ys)]
+        wv = WaveView(get_watch=lambda: items, get_cfg=lambda: cfg)
+        wv.resize(900, 520)
+        wv.show()
+        self.qapp.processEvents()
+
+        self.assertTrue(hasattr(wv, "_ab_fft_btn"))
+        wv.canvas.add_marker(0.55)
+        wv.canvas.add_marker(2.45)
+        self.qapp.processEvents()
+        self.assertTrue(wv.cursor_bar.isVisible())
+
+        wv._ab_fft_btn.click()
+        self.qapp.processEvents()
+
+        sdlg = wv._spec_dlg
+        self.assertIsNotNone(sdlg)
+        self.assertTrue(sdlg.isVisible())
+        self.assertEqual(len(sdlg._last_spectra), 1)
+        pks = sdlg._last_spectra[0]["peaks"]
+        peak_freqs = [f for f, _ in pks]
+        self.assertTrue(any(abs(f - 5.0) <= 0.25 for f in peak_freqs), f"Missing 5Hz peak in {peak_freqs}")
+        self.assertTrue(any(abs(f - 15.0) <= 0.25 for f in peak_freqs), f"Missing 15Hz peak in {peak_freqs}")
+        self.assertFalse(any(abs(f - 42.0) <= 1.5 for f in peak_freqs), f"Outside 42Hz leaked into A/B: {peak_freqs}")
+        self.assertGreaterEqual(sdlg._peaks_model.rowCount(), 2)
+
+        # Toggle dB scale, Blackman window, and manual range cleanly
+        sdlg.db_chk.setChecked(True)
+        sdlg.win_cb.setCurrentText("Blackman")
+        sdlg.fmode_cb.setCurrentIndex(sdlg.fmode_cb.findData("manual"))
+        sdlg.fmin_spin.setValue(2.0)
+        sdlg.fmax_spin.setValue(22.0)
+        self.qapp.processEvents()
+        self.assertGreaterEqual(sdlg._peaks_model.rowCount(), 2)
+
+        # Swapping A/B keeps IntervalSpectrumDialog live-synced without crashing
+        old_lbl = sdlg._interval_lbl.text()
+        wv.canvas.clear_markers()
+        wv.canvas.add_marker(0.65)
+        wv.canvas.add_marker(2.15)
+        self.qapp.processEvents()
+        self.assertNotEqual(sdlg._interval_lbl.text(), old_lbl)
+
+        sdlg.close()
         wv.cleanup()
         wv.close()
 

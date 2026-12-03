@@ -890,13 +890,13 @@ class WaveCanvasWidget(QWidget):
         hit = self._find_near_marker(x)
         if hit >= 0:
             if len(self._markers) >= 2:
-                menu.addAction("设为标尺 A", lambda idx=hit: self.set_marker_role(idx, "A"))
-                menu.addAction("设为标尺 B", lambda idx=hit: self.set_marker_role(idx, "B"))
-            menu.addAction("删除此时间标记", lambda idx=hit: self.remove_marker(idx))
+                menu.addAction("设为标尺 A", lambda _chk=False, idx=hit: self.set_marker_role(idx, "A"))
+                menu.addAction("设为标尺 B", lambda _chk=False, idx=hit: self.set_marker_role(idx, "B"))
+            menu.addAction("删除此时间标记", lambda _chk=False, idx=hit: self.remove_marker(idx))
         else:
             tm = self._pixel_to_time(x)
             if tm is not None:
-                menu.addAction("标记此处时间点 (中键)", lambda t=tm: self.add_marker(t))
+                menu.addAction("标记此处时间点 (中键)", lambda _chk=False, t=tm: self.add_marker(t))
         menu.addAction("放置 A/B 双标尺（测量区间）", self.place_default_ab)
         if self.ab_pair() is not None:
             menu.addAction("交换标尺 A / B", self.swap_ab_cursors)
@@ -906,7 +906,7 @@ class WaveCanvasWidget(QWidget):
         add_act = menu.addAction(f"添加子图 ({self.subplot_count}/4)", self.add_subplot)
         add_act.setEnabled(self.subplot_count < 4)
         if self.subplot_count > 1:
-            menu.addAction(f"移除当前子图 (图 {pane_idx + 1})", lambda idx=pane_idx: self.remove_subplot(idx))
+            menu.addAction(f"移除当前子图 (图 {pane_idx + 1})", lambda _chk=False, idx=pane_idx: self.remove_subplot(idx))
             watches = self._filtered_items(visible_only=False, with_data=False)
             if watches:
                 from .qt_theme import add_themed_submenu
@@ -915,7 +915,7 @@ class WaveCanvasWidget(QWidget):
                     sp = self._var_subplot(w)
                     act = asgn.addAction(
                         w.var.name,
-                        lambda vn=w.var.name, target=pane_idx: self.assign_var_subplot(vn, target),
+                        lambda _chk=False, vn=w.var.name, target=pane_idx: self.assign_var_subplot(vn, target),
                     )
                     act.setCheckable(True)
                     act.setChecked(sp == pane_idx)
@@ -1720,6 +1720,7 @@ class WaveView(QWidget):
         self._stat_rows: dict[str, dict] = {}
         self._stat_rows_order: list[str] = []
         self._fit_dlg = None
+        self._spec_dlg = None
         self.cursor_bar = self._build_cursor_bar()
         self.cursor_bar.setVisible(False)
         root.addWidget(self.cursor_bar, 0)
@@ -2012,6 +2013,13 @@ class WaveView(QWidget):
         self._ab_fit_btn.clicked.connect(self._show_fit_menu)
         hdr.addWidget(self._ab_fit_btn)
 
+        self._ab_fft_btn = QPushButton("📊 频谱分析")
+        self._ab_fft_btn.setObjectName("pill")
+        self._ab_fft_btn.setCursor(Qt.PointingHandCursor)
+        self._ab_fft_btn.setToolTip("仅对当前 [A, B] 时间区间内的数据执行 FFT 频谱与主峰频率分析")
+        self._ab_fft_btn.clicked.connect(self.open_interval_spectrum_dialog)
+        hdr.addWidget(self._ab_fft_btn)
+
         self._ab_swap_btn = QPushButton("⇄ 交换")
         self._ab_swap_btn.setObjectName("ghost")
         self._ab_swap_btn.setToolTip("交换 A / B 标尺方向 (影响 B − A 符号)")
@@ -2143,6 +2151,10 @@ class WaveView(QWidget):
                 self._raise_overlays()
             if hasattr(self, "ab_btn"):
                 self._set_lbl_if_changed(self.ab_btn, "A/B 标尺")
+            if getattr(self, "_fit_dlg", None) is not None and self._fit_dlg.isVisible():
+                self._fit_dlg.refresh_context(auto_run=False)
+            if getattr(self, "_spec_dlg", None) is not None and self._spec_dlg.isVisible():
+                self._spec_dlg.refresh_context(auto_run=True)
             return
 
         was_hidden = not self.cursor_bar.isVisible()
@@ -2180,6 +2192,11 @@ class WaveView(QWidget):
             )
             for lbl, txt in zip(entry["vals"], fmt_cells):
                 self._set_lbl_if_changed(lbl, txt)
+        if getattr(self, "_fit_dlg", None) is not None and self._fit_dlg.isVisible():
+            self._fit_dlg.refresh_context(auto_run=False)
+            self._fit_dlg._schedule_auto_fit()
+        if getattr(self, "_spec_dlg", None) is not None and self._spec_dlg.isVisible():
+            self._spec_dlg.refresh_context(auto_run=True)
 
     def _apply_cursor_bar_theme(self) -> None:
         cfg = self._get_cfg()
@@ -2206,12 +2223,14 @@ class WaveView(QWidget):
         self._ab_freq_lbl.setStyleSheet(
             f"{mono} color: {accent}; background-color: {hex_to_rgba(accent, 26)};"
         )
-        if hasattr(self, "_ab_fit_btn"):
-            self._ab_fit_btn.setStyleSheet(
-                f"QPushButton {{ background-color: {hex_to_rgba(accent, 42)}; border: 1px solid {hex_to_rgba(accent, 145)}; "
-                f"border-radius: 10px; padding: 2px 10px; color: {fg}; font-weight: 600; font-size: 8.5pt; }}"
-                f"QPushButton:hover {{ background-color: {hex_to_rgba(accent, 78)}; }}"
-            )
+        pill_css = (
+            f"QPushButton {{ background-color: {hex_to_rgba(accent, 42)}; border: 1px solid {hex_to_rgba(accent, 145)}; "
+            f"border-radius: 10px; padding: 2px 10px; color: {fg}; font-weight: 600; font-size: 8.5pt; }}"
+            f"QPushButton:hover {{ background-color: {hex_to_rgba(accent, 78)}; }}"
+        )
+        for btn_attr in ("_ab_fit_btn", "_ab_fft_btn"):
+            if hasattr(self, btn_attr):
+                getattr(self, btn_attr).setStyleSheet(pill_css)
         self._stat_rows_order = []
         if self._last_cursor_snap is not None:
             self._on_cursor_stats(self._last_cursor_snap)
@@ -2221,7 +2240,7 @@ class WaveView(QWidget):
         for key, lbl, tpl in FIT_METHODS:
             menu.addAction(
                 f"{lbl}   {tpl}",
-                lambda m=key: self.open_fit_dialog(m),
+                lambda _chk=False, m=key: self.open_fit_dialog(m),
             )
         if self.canvas._fit_overlays:
             menu.addSeparator()
@@ -2254,6 +2273,25 @@ class WaveView(QWidget):
         self._fit_dlg.raise_()
         self._fit_dlg.activateWindow()
         return self._fit_dlg
+
+    def open_interval_spectrum_dialog(self) -> object:
+        """Open (or update) the A/B interval FFT spectrum analyzer dialog."""
+        from .qt_dialogs import IntervalSpectrumDialog
+
+        if self._spec_dlg is None:
+            self._spec_dlg = IntervalSpectrumDialog(
+                self,
+                get_items=lambda: self.canvas._filtered_items(visible_only=True, with_data=True),
+                get_ab_pair=self.canvas.ab_pair,
+                get_cfg=self._get_cfg,
+            )
+        else:
+            self._spec_dlg.sync_theme()
+            self._spec_dlg.refresh_context(auto_run=True)
+        self._spec_dlg.show()
+        self._spec_dlg.raise_()
+        self._spec_dlg.activateWindow()
+        return self._spec_dlg
 
     def _request_add_var(self) -> None:
         if self._on_pick_add is not None:
@@ -2403,6 +2441,8 @@ class WaveView(QWidget):
         self._apply_cursor_bar_theme()
         if getattr(self, "_fit_dlg", None) is not None:
             self._fit_dlg.sync_theme()
+        if getattr(self, "_spec_dlg", None) is not None:
+            self._spec_dlg.sync_theme()
         self.refresh_var_list()
         self.canvas.update()
 
@@ -2410,6 +2450,9 @@ class WaveView(QWidget):
         if getattr(self, "_fit_dlg", None) is not None:
             self._fit_dlg.close()
             self._fit_dlg = None
+        if getattr(self, "_spec_dlg", None) is not None:
+            self._spec_dlg.close()
+            self._spec_dlg = None
         self.canvas.cleanup()
 
     def resizeEvent(self, event) -> None:  # noqa: N802

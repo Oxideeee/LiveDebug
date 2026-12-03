@@ -149,16 +149,19 @@ def compute_fft_spectrum(
     window_fn: str = "Hann",
     remove_dc: bool = True,
     db_scale: bool = False,
+    zero_pad: int = 1,
+    min_points: int = 16,
 ) -> tuple[np.ndarray, np.ndarray, float, float]:
     """Compute uniformly resampled single-sided FFT magnitude spectrum & dominant peak."""
-    if len(t_arr) < 16 or len(t_arr) != len(y_arr):
+    req_n = max(8, int(min_points))
+    if len(t_arr) < req_n or len(t_arr) != len(y_arr):
         empty = np.empty(0, dtype=np.float64)
         return empty, empty, 0.0, 0.0
     ok = np.isfinite(t_arr) & np.isfinite(y_arr)
     t_v = t_arr[ok]
     y_v = y_arr[ok]
     n = len(t_v)
-    if n < 16:
+    if n < req_n:
         empty = np.empty(0, dtype=np.float64)
         return empty, empty, 0.0, 0.0
     span = float(t_v[-1] - t_v[0])
@@ -166,8 +169,7 @@ def compute_fft_spectrum(
         empty = np.empty(0, dtype=np.float64)
         return empty, empty, 0.0, 0.0
 
-    fs = (n - 1) / span
-    n_grid = min(16384, max(64, n))
+    n_grid = min(16384, max(32, n))
     t_uni = np.linspace(float(t_v[0]), float(t_v[-1]), n_grid)
     sig = np.interp(t_uni, t_v, y_v)
     if remove_dc:
@@ -175,16 +177,20 @@ def compute_fft_spectrum(
 
     if window_fn == "Hamming":
         win = np.hamming(n_grid)
+    elif window_fn == "Blackman":
+        win = np.blackman(n_grid)
     elif window_fn == "矩形":
         win = np.ones(n_grid, dtype=np.float64)
     else:
         win = np.hanning(n_grid)
     w_sum = max(1e-9, float(np.sum(win)))
-    spec = np.fft.rfft(sig * win)
+    pad_k = max(1, int(zero_pad))
+    n_fft = max(n_grid, min(65536, n_grid * pad_k))
+    spec = np.fft.rfft(sig * win, n=n_fft)
     mags = np.abs(spec) * (2.0 / w_sum)
     if len(mags) > 0:
         mags[0] *= 0.5  # DC bin has no conjugate mirror
-    freqs = np.fft.rfftfreq(n_grid, d=span / max(1, n_grid - 1))
+    freqs = np.fft.rfftfreq(n_fft, d=span / max(1, n_grid - 1))
 
     if db_scale:
         mags = 20.0 * np.log10(np.maximum(mags, 1e-9))
@@ -206,6 +212,7 @@ def extract_significant_peaks(
     remove_dc: bool = True,
     rel_ratio: float = 0.15,
     max_peaks: int = 6,
+    min_bin_sep: int = 2,
 ) -> list[tuple[float, float]]:
     """Return prominent local-maximum spectral peaks sorted descending by amplitude."""
     n = len(freqs)
@@ -221,6 +228,7 @@ def extract_significant_peaks(
     if not db_scale and g_max <= 1e-8:
         return []
     thr = (g_max - 16.0) if db_scale else (g_max * rel_ratio)
+    sep = max(2, int(min_bin_sep))
 
     candidates: list[tuple[int, float, float]] = []
     for idx in range(start_k, n):
@@ -235,7 +243,7 @@ def extract_significant_peaks(
     candidates.sort(key=lambda item: item[2], reverse=True)
     chosen: list[tuple[int, float, float]] = []
     for idx, f, v in candidates:
-        if all(abs(idx - ci) >= 2 for ci, _, _ in chosen):
+        if all(abs(idx - ci) >= sep for ci, _, _ in chosen):
             chosen.append((idx, f, v))
             if len(chosen) >= max_peaks:
                 break
@@ -863,7 +871,7 @@ class FFTCanvasWidget(QWidget):
         for m in ("自动居中", "全频段", "手动范围"):
             act = menu.addAction(
                 f"频率范围: {m}",
-                lambda mode=m: self._switch_freq_mode_from_menu(mode),
+                lambda _chk=False, mode=m: self._switch_freq_mode_from_menu(mode),
             )
             act.setCheckable(True)
             act.setChecked(self.freq_mode == m)

@@ -620,7 +620,7 @@ class LiveDebugMainWindow(QWidget):
             ("左下 1/4", "bl"), ("右下 1/4", "br"),
         ]
         for lbl, z in zone_labels:
-            act = smenu.addAction(lbl, lambda zz=z: self.stage.snap_window(win_id, zz))
+            act = smenu.addAction(lbl, lambda _chk=False, zz=z: self.stage.snap_window(win_id, zz))
             act.setCheckable(True)
             act.setChecked(sw.snap_zone == z)
         menu.addSeparator()
@@ -1419,7 +1419,7 @@ class LiveDebugMainWindow(QWidget):
                 in_f = var.name in fv.canvas.selected_vars
                 act = fmenu.addAction(
                     sw.short_tag,
-                    lambda chk=in_f, view=fv, vn=var.name: view.remove_var(vn) if chk else view.add_var(vn),
+                    lambda checked=False, view=fv, vn=var.name: view.add_var(vn) if checked else view.remove_var(vn),
                 )
                 act.setCheckable(True)
                 act.setChecked(in_f)
@@ -1430,11 +1430,11 @@ class LiveDebugMainWindow(QWidget):
                 xv: XYPlotView = sw.content
                 xmenu.addAction(
                     f"{sw.short_tag} · 设为 X 轴",
-                    lambda view=xv, vn=var.name: view.set_x_var(vn),
+                    lambda _chk=False, view=xv, vn=var.name: view.set_x_var(vn),
                 )
                 xmenu.addAction(
                     f"{sw.short_tag} · 设为 Y 轴",
-                    lambda view=xv, vn=var.name: view.set_y_var(vn),
+                    lambda _chk=False, view=xv, vn=var.name: view.set_y_var(vn),
                 )
 
     def _write_var_value(self, var: Var, text: str) -> None:

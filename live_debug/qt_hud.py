@@ -450,7 +450,7 @@ class WatchRowWidget(QFrame):
                 for s_idx in range(4):
                     act = sp_menu.addAction(
                         f"子图 {s_idx + 1}",
-                        lambda idx=s_idx: self._on_set_subplot(self.var.name, idx),
+                        lambda _chk=False, idx=s_idx: self._on_set_subplot(self.var.name, idx),
                     )
                     act.setCheckable(True)
                     act.setChecked(self._subplot_idx == s_idx)
