@@ -1599,6 +1599,105 @@ class TestQtAppIntegration(unittest.TestCase):
         finally:
             win.close()
 
+    def test_subwindow_drag_resize_and_fractional_dpr_backdrop_leave_no_trails(self) -> None:
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter, QPixmap
+        from live_debug.qt_theme import invalidate_backdrop_caches, paint_canvas_backdrop, paint_desktop_backdrop
+
+        def _img_rgba(img: QImage) -> np.ndarray:
+            rgba = img.convertToFormat(QImage.Format_RGBA8888)
+            raw = np.frombuffer(rgba.constBits(), dtype=np.uint8, count=rgba.height() * rgba.bytesPerLine())
+            return raw.reshape(rgba.height(), rgba.bytesPerLine())[:, : rgba.width() * 4].reshape(
+                rgba.height(), rgba.width(), 4
+            ).copy()
+
+        win = LiveDebugMainWindow(theme_override="dark")
+        try:
+            win.cfg["animations"] = False
+            win.resize(1001, 703)
+            win.show()
+            QTest.qWait(60)
+
+            # 1. Fractional DPR (1.25x) cache-miss vs cache-hit must render bit-for-bit identical pixels
+            for fn, extra in (
+                (paint_desktop_backdrop, {}),
+                (paint_canvas_backdrop, {"bg_win_opacity": 100}),
+                (paint_canvas_backdrop, {"bg_win_opacity": 60}),
+            ):
+                invalidate_backdrop_caches()
+                cfg_test = {**win.cfg, **extra}
+                p1 = QPixmap(1252, 779)
+                p1.setDevicePixelRatio(1.25)
+                p1.fill(Qt.transparent)
+                qp1 = QPainter(p1)
+                fn(qp1, QRectF(0.0, 0.0, 1001.0, 623.0), cfg_test)
+                qp1.end()
+
+                p2 = QPixmap(1252, 779)
+                p2.setDevicePixelRatio(1.25)
+                p2.fill(Qt.transparent)
+                qp2 = QPainter(p2)
+                fn(qp2, QRectF(0.0, 0.0, 1001.0, 623.0), cfg_test)
+                qp2.end()
+
+                self.assertEqual(int(np.abs(_img_rgba(p1.toImage()).astype(int) - _img_rgba(p2.toImage()).astype(int)).max()), 0)
+
+            # 2. Dragging, resizing, and minimizing subwindow must leave zero shadow trails on backingStore
+            sw = win.stage.windows[0]
+            for win_opacity in (100, 60):
+                win.cfg["bg_win_opacity"] = win_opacity
+                win._apply_cfg()
+                win.stage.restore_window(sw.win_id, QRect(140, 160, 380, 260))
+                win.stage.update()
+                QTest.qWait(60)
+
+                tb = sw.title_bar
+                pt = tb.rect().center()
+                QTest.mousePress(tb, Qt.LeftButton, pos=pt)
+                QTest.qWait(15)
+                for _ in range(5):
+                    QTest.mouseMove(tb, pt + QPoint(24, 16))
+                    QTest.qWait(15)
+                for _ in range(3):
+                    QTest.mouseMove(tb, pt + QPoint(-22, -14))
+                    QTest.qWait(15)
+                QTest.mouseRelease(tb, Qt.LeftButton, pos=pt)
+
+                # Exercise edge resize as well
+                r_pt = QPoint(sw.width() - 2, sw.height() - 2)
+                QTest.mousePress(sw, Qt.LeftButton, pos=r_pt)
+                QTest.qWait(15)
+                QTest.mouseMove(sw, QPoint(sw.width() + 24, sw.height() + 18))
+                QTest.qWait(15)
+                QTest.mouseMove(sw, QPoint(sw.width() - 18, sw.height() - 12))
+                QTest.qWait(15)
+                QTest.mouseRelease(sw, Qt.LeftButton, pos=QPoint(sw.width() - 2, sw.height() - 2))
+                QTest.qWait(50)
+
+                bs = win.backingStore()
+                self.assertIsNotNone(bs)
+                pd_drag = bs.paintDevice()
+                self.assertIsInstance(pd_drag, QImage)
+                a_drag = _img_rgba(pd_drag)
+
+                win.stage.update()
+                QTest.qWait(60)
+                a_clean = _img_rgba(bs.paintDevice())
+
+                diff = np.abs(a_drag.astype(int) - a_clean.astype(int)).max(axis=2)
+                ys, xs = np.where(diff > 0)
+                st_tl = win.stage.mapTo(win, QPoint(0, 0))
+                hg = win.hud.geometry().translated(st_tl)
+                dpr = float(win.devicePixelRatioF()) or 1.0
+                hx0 = int(hg.x() * dpr) - 1
+                hy0 = int(hg.y() * dpr) - 1
+                hx1 = int((hg.x() + hg.width()) * dpr) + 1
+                hy1 = int((hg.y() + hg.height()) * dpr) + 1
+                in_hud = (xs >= hx0) & (xs <= hx1) & (ys >= hy0) & (ys <= hy1)
+                self.assertEqual(int((~in_hud).sum()), 0)
+        finally:
+            win.close()
+
     def test_stop_keeps_connection_rerun_clears_and_disconnect_clears(self) -> None:
         win = LiveDebugMainWindow(theme_override="dark")
         try:

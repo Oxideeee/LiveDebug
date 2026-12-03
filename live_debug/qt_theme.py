@@ -438,17 +438,15 @@ def _rgb_to_dithered_pixmap(rgb_f32: np.ndarray, dpr: float, alpha_byte: int = 2
     gy = np.arange(h, dtype=np.float32)[:, None]
     gx = np.arange(w, dtype=np.float32)[None, :]
     ign = np.modf(52.9829189 * np.modf(0.06711056 * gx + 0.00583715 * gy)[0])[0]
-    dither = (ign - 0.5) * 1.15
-    rgb_d = np.clip(rgb_f32 + dither[:, :, None], 0.0, 255.0)
     rgba = np.empty((h, w, 4), dtype=np.uint8)
     a_b = max(0, min(255, int(alpha_byte)))
     if a_b >= 255:
-        rgba[:, :, :3] = rgb_d.astype(np.uint8)
+        rgba[:, :, :3] = np.clip(np.floor(rgb_f32 + ign[:, :, None]), 0.0, 255.0).astype(np.uint8)
         rgba[:, :, 3] = 255
         qimg = QImage(rgba.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
     else:
         a_f = a_b / 255.0
-        rgba[:, :, :3] = np.clip(rgb_d * a_f, 0.0, 255.0).astype(np.uint8)
+        rgba[:, :, :3] = np.clip(np.floor(rgb_f32 * a_f + ign[:, :, None]), 0.0, float(a_b)).astype(np.uint8)
         rgba[:, :, 3] = a_b
         qimg = QImage(rgba.data, w, h, w * 4, QImage.Format_RGBA8888_Premultiplied).copy()
     pix = QPixmap.fromImage(qimg)
@@ -560,6 +558,21 @@ def prepare_canvas_frame_pix(widget: QWidget, cfg: dict, pw: int, ph: int, dpr: 
     return fpix
 
 
+def _draw_backdrop_pixmap(
+    painter: QPainter,
+    rect: QRectF,
+    pix: QPixmap,
+    replace_alpha: bool = False,
+) -> None:
+    """Draw a 1:1 device-pixel backdrop pixmap identically on cache hits and misses."""
+    painter.save()
+    painter.setClipRect(rect, Qt.IntersectClip)
+    if replace_alpha:
+        painter.setCompositionMode(QPainter.CompositionMode_Source)
+    painter.drawPixmap(QPoint(int(round(rect.x())), int(round(rect.y()))), pix)
+    painter.restore()
+
+
 def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
     """Paint band-free dithered ambient gradient (and optional window translucency) on plot canvases."""
     w_i, h_i = int(round(rect.width())), int(round(rect.height()))
@@ -577,14 +590,10 @@ def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
     key = (w_i, h_i, round(dpr, 2), is_dark, plot_bg, win_bg, tint, accent, alpha_b)
     cached = _BACKDROP_PIX_CACHE.get(key)
     if cached is not None:
-        painter.save()
-        if alpha_b < 255:
-            painter.setCompositionMode(QPainter.CompositionMode_Source)
-        painter.drawPixmap(QPoint(int(round(rect.x())), int(round(rect.y()))), cached)
-        painter.restore()
+        _draw_backdrop_pixmap(painter, rect, cached, replace_alpha=alpha_b < 255)
         return
 
-    pw, ph = max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr)))
+    pw, ph = max(1, int(math.ceil(w_i * dpr))), max(1, int(math.ceil(h_i * dpr)))
     c_mid = _hex_rgb_f32(plot_bg, "#131722" if is_dark else "#C5CCD9")
     c_tl = _hex_rgb_f32(_blend_hex(plot_bg, win_bg, 0.22).name())
     c_br = _hex_rgb_f32(_blend_hex(plot_bg, tint, 0.05 if is_dark else 0.06).name())
@@ -610,11 +619,7 @@ def paint_canvas_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> None:
     if len(_BACKDROP_PIX_CACHE) >= 8:
         _BACKDROP_PIX_CACHE.clear()
     _BACKDROP_PIX_CACHE[key] = pix
-    painter.save()
-    if alpha_b < 255:
-        painter.setCompositionMode(QPainter.CompositionMode_Source)
-    painter.drawPixmap(QRectF(rect.x(), rect.y(), float(w_i), float(h_i)), pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
-    painter.restore()
+    _draw_backdrop_pixmap(painter, rect, pix, replace_alpha=alpha_b < 255)
 
 
 def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> QPixmap | None:
@@ -643,10 +648,10 @@ def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> QPixma
     key = (w_i, h_i, round(dpr, 2), is_dark, win_bg, tint, accent, bg_path, img_mtime, bg_fit, bg_blur, bg_op, bg_dim)
     cached = _DESKTOP_PIX_CACHE.get(key)
     if cached is not None:
-        painter.drawPixmap(QPoint(int(round(rect.x())), int(round(rect.y()))), cached)
+        _draw_backdrop_pixmap(painter, rect, cached)
         return cached
 
-    pw, ph = max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr)))
+    pw, ph = max(1, int(math.ceil(w_i * dpr))), max(1, int(math.ceil(h_i * dpr)))
     span = max(float(pw), float(ph), 100.0)
     yy = np.arange(ph, dtype=np.float32)[:, None]
     xx = np.arange(pw, dtype=np.float32)[None, :]
@@ -688,11 +693,7 @@ def paint_desktop_backdrop(painter: QPainter, rect: QRectF, cfg: dict) -> QPixma
     if len(_DESKTOP_PIX_CACHE) >= 6:
         _DESKTOP_PIX_CACHE.clear()
     _DESKTOP_PIX_CACHE[key] = pix
-    painter.drawPixmap(
-        QRectF(rect.x(), rect.y(), float(w_i), float(h_i)),
-        pix,
-        QRectF(0.0, 0.0, float(pix.width()), float(pix.height())),
-    )
+    _draw_backdrop_pixmap(painter, rect, pix)
     return pix
 
 

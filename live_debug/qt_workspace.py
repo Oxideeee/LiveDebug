@@ -298,6 +298,7 @@ class WorkspaceSubWindow(QFrame):
     EDGE = 6
     MIN_W = 320
     MIN_H = 220
+    _SHADOW_PAD = (-6, -4, 6, 10)
 
     def __init__(
         self,
@@ -326,6 +327,7 @@ class WorkspaceSubWindow(QFrame):
         self._resize_edges = ""
         self._resize_gstart: QPoint | None = None
         self._resize_rstart: QRect | None = None
+        self._last_shadow_rect: QRect | None = None
 
         self.setObjectName("workspaceSubWin")
         self.setMouseTracking(True)
@@ -386,6 +388,52 @@ class WorkspaceSubWindow(QFrame):
         )
         fg = cfg.get("fg", "#E6EAF4" if is_dark else "#181C26")
         self.title_bar.title_lbl.setStyleSheet(f"font-size: 9.5pt; font-weight: 600; color: {fg};")
+        self._invalidate_stage_shadow()
+
+    def _shadow_bounds(self) -> QRect | None:
+        """Return padded stage-relative outer drop-shadow rect, or None when no shadow is painted."""
+        if self.minimized or not self.isVisible() or self.snap_zone == "full":
+            return None
+        return self.geometry().adjusted(*self._SHADOW_PAD)
+
+    def _invalidate_stage_shadow(self, extra_rect: QRect | None = None) -> None:
+        """Invalidate previous and current shadow regions on WorkspaceStage to prevent drag/resize trails."""
+        stage = getattr(self, "stage", None)
+        if stage is None:
+            return
+        prev = self._last_shadow_rect
+        cur = self._shadow_bounds()
+        for rect in (prev, extra_rect, cur):
+            if rect is not None and not rect.isEmpty():
+                stage.update(rect)
+        self._last_shadow_rect = QRect(cur) if cur is not None else None
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        extra = (
+            QRect(event.oldPos(), self.size()).adjusted(*self._SHADOW_PAD)
+            if self.isVisible() and not self.minimized
+            else None
+        )
+        self._invalidate_stage_shadow(extra)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        old_sz = event.oldSize()
+        extra = (
+            QRect(self.pos(), old_sz).adjusted(*self._SHADOW_PAD)
+            if old_sz.isValid() and self.isVisible() and not self.minimized
+            else None
+        )
+        self._invalidate_stage_shadow(extra)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._invalidate_stage_shadow()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._invalidate_stage_shadow()
 
     def request_focus(self) -> None:
         self.stage.focus_window(self.win_id)
@@ -587,6 +635,7 @@ class WorkspaceStage(QWidget):
         self._z_order.clear()
         self._active_id = None
         self._restack_overlays()
+        self.update()
         self.windows_changed.emit()
 
     def active_window(self) -> WorkspaceSubWindow | None:
@@ -721,6 +770,7 @@ class WorkspaceStage(QWidget):
         if sub.snap_zone is None:
             sub._float_rect = cur_r
         sub.minimized = True
+        sub._invalidate_stage_shadow()
         if self._active_id == win_id:
             next_id = next((wid for wid in reversed(self._z_order)
                             if wid != win_id and not self.find_window(wid).minimized), None)
