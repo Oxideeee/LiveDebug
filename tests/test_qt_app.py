@@ -1844,6 +1844,591 @@ class TestQtAppIntegration(unittest.TestCase):
         finally:
             win.close()
 
+    def test_stm32_hss_jitter_stall_and_all_views_pause_resume(self) -> None:
+        import ctypes
+        from types import SimpleNamespace
+        from live_debug.backend import JLinkBackend
+        from live_debug.qt_plots import FFTView, XYPlotView, align_xy_series, compute_fft_spectrum
+        from live_debug.qt_pose import PoseView
+
+        # 1. Verify JLinkBackend.hss_read guards backward jitter (no +4294.967s wrap) and frozen ts_u32 stall
+        jl_unit = JLinkBackend(device="STM32F407IG")
+        pkts: list[bytes] = []
+
+        class _UnitDll:
+            _hss_fake_dll = True
+
+            def JLINK_HSS_GetCaps(self, caps_ptr):
+                arr = ctypes.cast(caps_ptr, ctypes.POINTER(ctypes.c_uint32))
+                arr[0], arr[1], arr[2] = 16, 2000, 0x3
+                return 0
+
+            def JLINK_HSS_Start(self, descs, n, period_us, flags):
+                return 0
+
+            def JLINK_HSS_Stop(self):
+                return 0
+
+            def JLINK_HSS_Read(self, buf, sz):
+                if not pkts:
+                    return 0
+                raw = pkts.pop(0)[:sz]
+                ctypes.memmove(buf, raw, len(raw))
+                return len(raw)
+
+        jl_unit._jlink = SimpleNamespace(_dll=_UnitDll(), _hss_fake_dll=True, close=lambda: None)
+        jl_unit._connected = True
+        ok, err = jl_unit.hss_start([(0x2000_0000, 4)], period_us=500, t_anchor=1.0)
+        self.assertTrue(ok, err)
+        # Normal start (1_000_000), backward jitter (999_500 -> would wrap +4294.967s), recovery (1_000_500)
+        pkts.append(
+            struct.pack("<IfIfIf", 1_000_000, 1.0, 999_500, 2.0, 1_000_500, 3.0)
+        )
+        out = jl_unit.hss_read()
+        self.assertEqual(len(out), 3)
+        self.assertAlmostEqual(out[0][0], 1.0, places=6)
+        self.assertAlmostEqual(out[1][0], 1.0005, places=6)
+        self.assertAlmostEqual(out[2][0], 1.0015, places=6)
+        # Simulated probe timestamp freeze after >= 50ms: must advance monotonically
+        jl_unit._hss_last_progress_mono = time.monotonic() - 0.1
+        pkts.append(struct.pack("<IfIf", 1_000_500, 4.0, 1_000_500, 5.0))
+        out_stalled = jl_unit.hss_read()
+        self.assertGreater(out_stalled[0][0], out[2][0])
+        self.assertGreater(out_stalled[1][0], out_stalled[0][0])
+        jl_unit.hss_stop()
+
+        # 2. Full 4-view integration across Halt/Resume (jitter + silent HSS stop -> SWD fallback) & Stop->Run
+        class _FakeProbe:
+            def __init__(self, silent_after_resume: bool = False):
+                self.silent_after_resume = silent_after_resume
+                self._halted = False
+                self._hss_running = False
+                self._blocks: list[tuple[int, int]] = []
+                self._period_us = 1000
+                self._start_count = 0
+                self._read_calls = 0
+                self._t_start = time.monotonic()
+                self._last_emit = time.monotonic()
+                self._hss_fake_dll = True
+                self._dll = self._make_dll()
+
+            def _sample(self, addr: int, sz: int, t_val: float) -> bytes:
+                buf = bytearray(sz)
+                for off in range(0, sz, 4):
+                    a = addr + off
+                    v = 0.0
+                    if a == 0x2000_0000:
+                        v = math.sin(2.0 * math.pi * 5.0 * t_val)
+                    elif a == 0x2000_0004:
+                        v = math.cos(2.0 * math.pi * 5.0 * t_val)
+                    elif a == 0x2000_0010:
+                        v = math.cos(0.5 * t_val)
+                    elif a == 0x2000_0014:
+                        v = math.sin(0.5 * t_val)
+                    struct.pack_into("<f", buf, off, v)
+                return bytes(buf)
+
+            def _make_dll(self):
+                probe = self
+
+                class _Dll:
+                    _hss_fake_dll = True
+
+                    def JLINK_HSS_GetCaps(self, caps_ptr):
+                        arr = ctypes.cast(caps_ptr, ctypes.POINTER(ctypes.c_uint32))
+                        arr[0], arr[1], arr[2] = 16, 2000, 0x3
+                        return 0
+
+                    def JLINK_HSS_Start(self, descs, n, period_us, flags):
+                        probe._start_count += 1
+                        probe._blocks = [(int(descs[i].Addr), int(descs[i].NumBytes)) for i in range(n)]
+                        probe._period_us = max(500, int(period_us))
+                        probe._read_calls = 0
+                        probe._last_emit = time.monotonic()
+                        probe._hss_running = not (probe.silent_after_resume and probe._start_count >= 2)
+                        return 0
+
+                    def JLINK_HSS_Stop(self):
+                        probe._hss_running = False
+                        return 0
+
+                    def JLINK_HSS_Read(self, buf, sz):
+                        if not probe._hss_running:
+                            return 0
+                        now = time.monotonic()
+                        step = probe._period_us * 1e-6
+                        cnt = min(32, int((now - probe._last_emit) / step))
+                        if cnt <= 0:
+                            return 0
+                        probe._read_calls += 1
+                        chunks = []
+                        for k in range(cnt):
+                            ts_t = probe._last_emit + (k + 1) * step
+                            ts_us = int((ts_t - probe._t_start) * 1_000_000) & 0xFFFFFFFF
+                            if not probe.silent_after_resume and probe._start_count >= 2 and probe._read_calls == 2 and k == 0:
+                                ts_us = (ts_us - 2500) & 0xFFFFFFFF
+                            t_val = 0.0 if probe._halted else (ts_t - probe._t_start)
+                            chunks.append(
+                                struct.pack("<I", ts_us)
+                                + b"".join(probe._sample(a, bsz, t_val) for a, bsz in probe._blocks)
+                            )
+                        probe._last_emit += cnt * step
+                        raw = b"".join(chunks)[:sz]
+                        ctypes.memmove(buf, raw, len(raw))
+                        return len(raw)
+
+                return _Dll()
+
+            def halted(self):
+                return self._halted
+
+            def halt(self):
+                self._halted = True
+                return True
+
+            def restart(self):
+                self._halted = False
+                return True
+
+            def register_read(self, reg):
+                return 0x08001234
+
+            def memory_read(self, addr, sz):
+                t_val = 0.0 if self._halted else (time.monotonic() - self._t_start)
+                return list(self._sample(addr, sz, t_val))
+
+            def close(self):
+                pass
+
+        for silent_mode in (False, True):
+            with tempfile.TemporaryDirectory() as isolated_xdg:
+                old_xdg = os.environ.get("XDG_CONFIG_HOME")
+                os.environ["XDG_CONFIG_HOME"] = isolated_xdg
+                win = None
+                try:
+                    win = LiveDebugMainWindow(theme_override="dark")
+                    win.cfg["animations"] = False
+                    win.cfg["jlink_hss"] = True
+                    win.poll_ms = 1.0
+                    win.resize(1100, 700)
+                    win.show()
+
+                    jb = JLinkBackend(device="STM32F407IG")
+                    jb._jlink = _FakeProbe(silent_after_resume=silent_mode)
+                    jb._connected = True
+                    win.backend = jb
+
+                    f32 = TypeNode("base", "float", 4, dtype="f32")
+                    q_arr = TypeNode("array", "float[4]", 16, count=4, elem=f32)
+                    win.symbols = [
+                        Var("sin_a", 0x2000_0000, 4, "f32", 1),
+                        Var("cos_b", 0x2000_0004, 4, "f32", 1),
+                        Var("imu_quat", 0x2000_0010, 16, "f32", 4, layout=q_arr),
+                    ]
+                    for sym in win.symbols:
+                        win._add_watch(sym)
+
+                    wv_sw = win._spawn_component("wave", "Wave", state={"vars": ["sin_a", "cos_b"], "win_secs": 2.0})
+                    xy_sw = win._spawn_component("xy", "XY", state={"x_var": "sin_a", "y_var": "cos_b", "win_secs": 4.0})
+                    ff_sw = win._spawn_component("fft", "FFT", state={"vars": ["sin_a"], "win_secs": 2.0})
+                    po_sw = win._spawn_component(
+                        "pose",
+                        "3D",
+                        state={
+                            "pose_objects": [
+                                {"mode": "四元数 (wxyz)", "q": "imu_quat", "model": "正方体", "fill": "实心", "size": "0.5"}
+                            ]
+                        },
+                    )
+                    wv, xy, ff, po = wv_sw.content, xy_sw.content, ff_sw.content, po_sw.content
+                    self.qapp.processEvents()
+
+                    def _spin(secs: float) -> None:
+                        deadline = time.monotonic() + secs
+                        while time.monotonic() < deadline:
+                            self.qapp.processEvents()
+                            time.sleep(0.01)
+
+                    win._start_polling()
+                    _spin(0.22)
+                    sin_it, cos_it, quat_it = win.watch[0], win.watch[1], win.watch[2]
+                    self.assertGreaterEqual(sin_it.sample_count, 30)
+
+                    QTest.mouseClick(win.pause_btn, Qt.LeftButton)
+                    self.qapp.processEvents()
+                    self.assertTrue(win._paused)
+                    n_paused = sin_it.sample_count
+                    t_paused = float(sin_it.times_view()[-1])
+
+                    _spin(0.08)
+                    QTest.mouseClick(win.pause_btn, Qt.LeftButton)
+                    self.qapp.processEvents()
+                    self.assertFalse(win._paused)
+
+                    _spin(0.38 if silent_mode else 0.25)
+                    n_resumed = sin_it.sample_count
+                    self.assertGreater(n_resumed, n_paused + 15)
+                    ts_all = sin_it.times_view()
+                    self.assertLess(float(ts_all[-1]), 10.0)
+                    self.assertGreater(float(ts_all[-1]), t_paused + 0.05)
+
+                    wv.canvas.repaint()
+                    xy.canvas.repaint()
+                    ff.canvas.repaint()
+                    po.canvas.repaint()
+                    self.assertIsNotNone(wv.canvas._view)
+                    _tx, ax, ay = align_xy_series(sin_it, cos_it, xy.canvas.win_secs)
+                    self.assertGreater(len(ax), 20)
+                    freqs, _mags, _pkf, _pkv = compute_fft_spectrum(
+                        sin_it.times_view(), sin_it.disp_view(), "Hann", True, False
+                    )
+                    self.assertGreater(len(freqs), 8)
+                    _pos, rot_m, _wait = po._solve_obj(po.pose_objs[0])
+                    self.assertIsNotNone(rot_m)
+
+                    # Stop -> Run must clear FFT cache cleanly and start fresh at t ~ 0
+                    QTest.mouseClick(win.stop_btn, Qt.LeftButton)
+                    self.qapp.processEvents()
+                    self.assertTrue(bool(ff.canvas._fft_cache))
+                    win._start_polling()
+                    self.assertEqual(len(ff.canvas._fft_cache), 0)
+                    _spin(0.42 if silent_mode else 0.25)
+                    self.assertGreater(sin_it.sample_count, 20)
+                    self.assertLess(float(sin_it.times_view()[0]), 0.45 if silent_mode else 0.15)
+                    if silent_mode:
+                        self.assertTrue(win._acq_mode.startswith("SWD"))
+                    win._stop_polling()
+                finally:
+                    if win is not None:
+                        win.close()
+                    if old_xdg is None:
+                        os.environ.pop("XDG_CONFIG_HOME", None)
+                    else:
+                        os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+    def test_low_freq_multivar_hss_fallback_probe_mem_and_crisp_wide_wave(self) -> None:
+        import ctypes
+        from types import SimpleNamespace
+        from live_debug.backend import JLinkBackend
+        from live_debug.qt_wave import _GLWaveRenderer
+
+        # 1. hss_read suppresses bogus >50ms probe timer skips ahead of wall clock & increments hss_glitch_count
+        jb = JLinkBackend(device="STM32F407IG")
+        pkts: list[bytes] = []
+        mem_free = {"val": 32768}
+
+        class _V9Dll:
+            _hss_fake_dll = True
+
+            def JLINKARM_EMU_GetMaxMemBlock(self):
+                return mem_free["val"]
+
+            def JLINK_HSS_GetCaps(self, caps_ptr):
+                arr = ctypes.cast(caps_ptr, ctypes.POINTER(ctypes.c_uint32))
+                arr[0], arr[1], arr[2] = 10, 1000, 0x2
+                return 0
+
+            def JLINK_HSS_Start(self, descs, n, period_us, flags):
+                return 0
+
+            def JLINK_HSS_Stop(self):
+                return 0
+
+            def JLINK_HSS_Read(self, buf, sz):
+                if not pkts:
+                    return 0
+                raw = pkts.pop(0)[:sz]
+                ctypes.memmove(buf, raw, len(raw))
+                return len(raw)
+
+        jb._jlink = SimpleNamespace(_dll=_V9Dll(), _hss_fake_dll=True, close=lambda: None)
+        jb._connected = True
+        ok, err = jb.hss_start([(0x2000_0000, 4)], period_us=1000, t_anchor=0.0)
+        self.assertTrue(ok, err)
+        # Bogus +469ms and +391ms probe skips inside 1ms real wall time must not stretch t_sec to 0.86s
+        pkts.append(struct.pack("<IfIfIf", 1000, 1.0, 470_000, 2.0, 861_000, 3.0))
+        out = jb.hss_read()
+        self.assertEqual(len(out), 3)
+        self.assertLess(out[-1][0], 0.01)
+        self.assertEqual(jb.hss_glitch_count, 2)
+        jb.hss_stop()
+
+        # Low probe free memory (<4096 B) must abort hss_start safely instead of exhausting probe heap
+        mem_free["val"] = 368
+        ok_low, err_low = jb.hss_start([(0x2000_0000, 4)], period_us=1000, t_anchor=0.0)
+        self.assertFalse(ok_low)
+        self.assertIn("368", err_low)
+        mem_free["val"] = 32768
+
+        # 2. On max_freq <= 1000 probe, adding a 2nd non-adjacent var switches cleanly from HSS to SWD
+        with tempfile.TemporaryDirectory() as isolated_xdg:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = isolated_xdg
+            win = None
+            try:
+                started_periods: list[int] = []
+
+                class _V9Probe:
+                    def __init__(self):
+                        self._halted = False
+                        self._hss_running = False
+                        self._blocks: list[tuple[int, int]] = []
+                        self._t0 = time.monotonic()
+                        self._last_emit = time.monotonic()
+                        self._hss_fake_dll = True
+                        self._dll = self._make_dll()
+
+                    def _make_dll(self):
+                        p = self
+
+                        class _D:
+                            _hss_fake_dll = True
+
+                            def JLINKARM_EMU_GetMaxMemBlock(self):
+                                return 32768
+
+                            def JLINK_HSS_GetCaps(self, caps_ptr):
+                                arr = ctypes.cast(caps_ptr, ctypes.POINTER(ctypes.c_uint32))
+                                arr[0], arr[1], arr[2] = 10, 1000, 0x2
+                                return 0
+
+                            def JLINK_HSS_Start(self, descs, n, period_us, flags):
+                                started_periods.append(int(period_us))
+                                p._blocks = [(int(descs[i].Addr), int(descs[i].NumBytes)) for i in range(n)]
+                                p._hss_running = True
+                                p._last_emit = time.monotonic()
+                                return 0
+
+                            def JLINK_HSS_Stop(self):
+                                p._hss_running = False
+                                return 0
+
+                            def JLINK_HSS_Read(self, buf, sz):
+                                if not p._hss_running:
+                                    return 0
+                                now = time.monotonic()
+                                cnt = min(16, int((now - p._last_emit) / 0.001))
+                                if cnt <= 0:
+                                    return 0
+                                chunks = []
+                                for k in range(cnt):
+                                    t_s = p._last_emit + (k + 1) * 0.001
+                                    ts_us = int((t_s - p._t0) * 1_000_000) & 0xFFFFFFFF
+                                    v = math.sin(2.0 * math.pi * 5.0 * (t_s - p._t0))
+                                    chunks.append(
+                                        struct.pack("<I", ts_us)
+                                        + b"".join(struct.pack("<f", v) * (bsz // 4) for _a, bsz in p._blocks)
+                                    )
+                                p._last_emit += cnt * 0.001
+                                raw = b"".join(chunks)[:sz]
+                                ctypes.memmove(buf, raw, len(raw))
+                                return len(raw)
+
+                        return _D()
+
+                    def halted(self):
+                        return self._halted
+
+                    def halt(self):
+                        self._halted = True
+                        return True
+
+                    def restart(self):
+                        self._halted = False
+                        return True
+
+                    def memory_read(self, addr, sz):
+                        v = math.sin(2.0 * math.pi * 5.0 * (time.monotonic() - self._t0))
+                        return list(struct.pack("<f", v) * max(1, sz // 4))[:sz]
+
+                    def close(self):
+                        pass
+
+                win = LiveDebugMainWindow(theme_override="dark")
+                win.cfg["animations"] = False
+                win.cfg["jlink_hss"] = True
+                win.poll_ms = 0.5  # 2000 Hz requested -> must clamp >= 1000 us on 1000 Hz probe!
+                win.show()
+
+                be = JLinkBackend(device="STM32F407IG")
+                be._jlink = _V9Probe()
+                be._connected = True
+                win.backend = be
+
+                v1 = Var("v1", 0x2000_0000, 4, "f32", 1)
+                v2 = Var("v2", 0x2000_2000, 4, "f32", 1)
+                win.symbols = [v1, v2]
+                win._add_watch(v1)
+                win._start_polling()
+
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 0.25 and win.watch[0].sample_count < 20:
+                    self.qapp.processEvents()
+                    time.sleep(0.01)
+                self.assertEqual(started_periods[0], 1000)
+                self.assertEqual(win._acq_mode, "HSS")
+
+                # Add a 2nd scattered variable (>128 B apart): switches cleanly to SWD without hanging
+                win._add_watch(v2)
+                t1 = time.monotonic()
+                while time.monotonic() - t1 < 0.35 and (win.watch[1].sample_count < 20 or not win._acq_mode.startswith("SWD")):
+                    self.qapp.processEvents()
+                    time.sleep(0.01)
+                self.assertTrue(win._acq_mode.startswith("SWD"))
+                self.assertGreaterEqual(win.watch[1].sample_count, 20)
+                self.assertEqual(len(started_periods), 1)
+                win._stop_polling()
+
+                # 3. Verify dense widened-window vertical envelope strokes stay narrow (hw <= 0.5)
+                glr = _GLWaveRenderer()
+                t_dense = np.linspace(0.0, 20.0, 700, dtype=np.float64)
+                y_mn = np.zeros_like(t_dense)
+                y_mx = np.ones_like(t_dense)
+                y_ls = 0.5 + 0.4 * np.sin(t_dense * 3.0)
+                inst = glr.build_instances(
+                    [("k", "k", "#8AB4F8", t_dense, y_mn, y_mx, y_ls)],
+                    "阶跃",
+                    0.0,
+                    700.0 / 20.0,
+                    1.0,
+                    300.0,
+                    700.0,
+                    1.8,
+                )
+                self.assertIsNotNone(inst)
+                self.assertAlmostEqual(float(inst[:, 7].min()), 0.5, places=4)
+                self.assertAlmostEqual(float(inst[:, 7].max()), 0.9, places=4)
+            finally:
+                if win is not None:
+                    win.close()
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+    def test_pose_dwarf_deferred_sync_occlusion_and_swd_word_alignment(self) -> None:
+        """Pose DWARF child bindings auto-sync & animate without wheel events; full windows suppress occluded paints; RAM reads stay 4B-aligned."""
+        import ctypes
+        from types import SimpleNamespace
+        from live_debug.backend import JLinkBackend, coalesce_read_regions
+        from live_debug.qt_pose import PoseView
+
+        old_xdg = os.environ.get("XDG_CONFIG_HOME")
+        with tempfile.TemporaryDirectory() as tmp_cfg:
+            os.environ["XDG_CONFIG_HOME"] = tmp_cfg
+            win = None
+            try:
+                win = LiveDebugMainWindow()
+                win.resize(1100, 720)
+                win.show()
+
+                # 1. Bind a DWARF struct child (QEKF_INS.q) BEFORE symbols/DWARF arrive (mimics restored config / early edit)
+                sw_p = win._spawn_component("pose", snap_zone="full", focus=True, animate=False)
+                pv: PoseView = sw_p.content
+                if not pv.pose_objs:
+                    pv._obj_add()
+                pv.pose_objs[0]["model"] = "球"
+                pv._obj_load(0)
+                pv.q_cb.setCurrentText("QEKF_INS.q")
+                self.assertEqual(win.watch, [])
+
+                # Connect a fake JLink backend supplying rotating quaternion over SWD (without calling wheelEvent)
+                q_addr = 0x2000_6F28 + 336
+                phase = [0.0]
+
+                def _mem_read(addr, sz):
+                    phase[0] += 0.25
+                    ang = phase[0]
+                    blob = struct.pack("<4f", math.cos(ang), 0.0, 0.0, math.sin(ang))
+                    if addr == q_addr and sz == 16:
+                        return blob
+                    return b"\x00" * sz
+
+                be = JLinkBackend(device="STM32F407IG")
+                be._jlink = SimpleNamespace(memory_read=_mem_read, halted=lambda: False, close=lambda: None, _dll=None)
+                be._connected = True
+                win.backend = be
+
+                # Simulate symbol table load before DWARF, then asynchronous DWARF resolution
+                qekf_sym = Var("QEKF_INS", 0x2000_6F28, 480, "u8", 480)
+                win.symbols = [qekf_sym]
+                win._sync_view_watches(sync_ui=True)
+                self.assertEqual(win.watch, [])
+
+                q_node = TypeNode(
+                    kind="array",
+                    name="float[4]",
+                    size=16,
+                    count=4,
+                    elem=TypeNode(kind="base", name="float", size=4, dtype="f32"),
+                )
+                qekf_node = TypeNode(kind="struct", name="struct", size=480, members=[("q", 336, q_node)])
+                win._apply_dwarf_types({"QEKF_INS": qekf_node})
+                self.assertIn("QEKF_INS.q", [w.var.name for w in win.watch])
+
+                # Start polling and verify PoseView updates R continuously via drain loop without wheel interaction
+                win._start_polling()
+                self.qapp.processEvents()
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 0.35 and (win.watch[0].sample_count < 6 or pv.pose_R is None):
+                    self.qapp.processEvents()
+                    time.sleep(0.01)
+                self.assertIsNotNone(pv.pose_R)
+                R_first = pv.pose_R.copy()
+
+                t1 = time.monotonic()
+                while time.monotonic() - t1 < 0.35 and np.allclose(pv.pose_R, R_first, atol=1e-4):
+                    self.qapp.processEvents()
+                    time.sleep(0.01)
+                self.assertFalse(np.allclose(pv.pose_R, R_first, atol=1e-4))
+                win._stop_polling()
+
+                # 2. Occluded Pose window behind an opaque full-stage Wave window must disable updates & leave visible_windows()
+                sw_w = win._spawn_component("wave", snap_zone="full", focus=True, animate=False)
+                self.qapp.processEvents()
+                vis_ids = {sw.win_id for sw in win.stage.visible_windows()}
+                self.assertIn(sw_w.win_id, vis_ids)
+                self.assertNotIn(sw_p.win_id, vis_ids)
+                self.assertFalse(sw_p.updatesEnabled())
+
+                win.stage.focus_window(sw_p.win_id)
+                self.qapp.processEvents()
+                self.assertTrue(sw_p.updatesEnabled())
+
+                # 3. Coalescing with max_gap=256 merges 142B struct stride gap & _read_unlocked aligns 2-byte RAM reads to access=4
+                dm0 = Var("dm_mottor[0].basic_data.ele", 0x2000_5CBC, 2, "i16", 1)
+                dm3_p = Var("dm_mottor[3].pos", 0x2000_5D4C, 4, "f32", 1)
+                dm3_e = Var("dm_mottor[3].basic_data.ele", 0x2000_5D64, 2, "i16", 1)
+                ele = Var("eleeeee", 0x2000_6C00, 4, "f32", 1)
+                regs = coalesce_read_regions([dm0, dm3_p, dm3_e, ele], max_gap=256, max_block_bytes=1024)
+                self.assertEqual(len(regs), 2)
+
+                read_calls = []
+
+                class _AlignedCDLL(ctypes.CDLL):
+                    def __init__(self) -> None:
+                        pass
+
+                    def JLINKARM_ReadMemEx(self, addr, sz, buf, access):
+                        read_calls.append((addr, sz, access))
+                        raw_word = b"\xAA\xBB\x39\x05"  # offset +2..+4 is 0x0539 = 1337
+                        for i in range(sz):
+                            buf[i] = raw_word[i % 4]
+                        return sz
+
+                be_align = JLinkBackend(device="STM32F407IG")
+                be_align._jlink = SimpleNamespace(_dll=_AlignedCDLL())
+                got_2b = be_align.read(0x2000_5CBC + 2, 2)
+                self.assertEqual(got_2b, b"\x39\x05")
+                self.assertEqual(read_calls, [(0x2000_5CBC, 4, 4)])
+            finally:
+                if win is not None:
+                    win.close()
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
 
 if __name__ == "__main__":
     unittest.main()

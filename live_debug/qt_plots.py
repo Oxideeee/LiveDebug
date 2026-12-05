@@ -798,6 +798,14 @@ class FFTCanvasWidget(QWidget):
         self._fps_t0 = time.monotonic()
         self._fps_n = 0
 
+    def reset_view(self) -> None:
+        """Clear cached spectra and transient interaction state on rerun or clear."""
+        self._fft_cache.clear()
+        self._view_freq = None
+        self._drag = None
+        self._hover_x = None
+        self.update()
+
     def reset_freq_range(self) -> None:
         self.freq_mode = "全频段"
         self.fmin_custom = 0.0

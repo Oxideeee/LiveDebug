@@ -378,6 +378,7 @@ class WorkspaceSubWindow(QFrame):
         border = hex_to_rgba(accent, 210 if self._active else 72) if self._active else cfg.get("border", "#3E4761")
         bw = "1.5px" if self._active else "1px"
         rad = "0px" if self.snap_zone == "full" else "12px"
+        self.setAttribute(Qt.WA_OpaquePaintEvent, bool(self.snap_zone == "full" and win_op >= 100))
         self.setStyleSheet(
             f"QFrame#workspaceSubWin {{ background-color: {bg_css}; border: {bw} solid {border}; border-radius: {rad}; }}"
         )
@@ -642,6 +643,32 @@ class WorkspaceStage(QWidget):
         if self._active_id is None:
             return None
         return self.find_window(self._active_id)
+
+    def visible_windows(self) -> list[WorkspaceSubWindow]:
+        """Return non-minimized windows that are not completely covered by a higher-z opaque window."""
+        by_id = {w.win_id: w for w in self.windows}
+        opaque = int(self._get_cfg().get("bg_win_opacity", 100)) >= 100
+        if not opaque:
+            return [w for w in self.windows if not w.minimized]
+        out: list[WorkspaceSubWindow] = []
+        cover_rects: list[QRect] = []
+        for wid in reversed(self._z_order):
+            w = by_id.get(wid)
+            if w is None or w.minimized:
+                continue
+            r = w.geometry()
+            if not r.isEmpty() and any(cr.contains(r) for cr in cover_rects):
+                continue
+            out.append(w)
+            if not r.isEmpty() and w.snap_zone == "full":
+                cover_rects.append(r)
+        for w in self.windows:
+            if not w.minimized and w not in out:
+                r = w.geometry()
+                if r.isEmpty() or not any(cr.contains(r) for cr in cover_rects):
+                    out.append(w)
+        out.reverse()
+        return out
 
     def find_window(self, win_id: str) -> WorkspaceSubWindow | None:
         for w in self.windows:
@@ -1006,6 +1033,13 @@ class WorkspaceStage(QWidget):
         return QRect(rx, ry, rw, rh)
 
     def _restack_overlays(self) -> None:
+        vis_set = set(self.visible_windows())
+        for w in self.windows:
+            want_upd = w.minimized or (w in vis_set)
+            if w.updatesEnabled() != want_upd:
+                w.setUpdatesEnabled(want_upd)
+                if want_upd:
+                    w.update()
         for wid in self._z_order:
             w = self.find_window(wid)
             if w is not None and not w.minimized:
@@ -1037,6 +1071,7 @@ class WorkspaceStage(QWidget):
                 apply_fn()
             else:
                 w.content.update()
+        self._restack_overlays()
         self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802

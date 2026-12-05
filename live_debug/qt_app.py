@@ -108,8 +108,12 @@ class LiveDebugMainWindow(QWidget):
         self._running = False
         self._paused = False
         self._pause_t0: float | None = None
+        self._pause_epoch = 0
         self._pose_var_cache: dict[str, list] = {}
+        self._child_last_vals: dict[str, list] = {}
         self._thread: threading.Thread | None = None
+        self._run_id = 0
+        self._stop_event: threading.Event | None = None
         self._t0 = 0.0
         self._poll_val = max(0.1, float(self.poll_ms))
         self._acq_mode = ""
@@ -665,6 +669,11 @@ class LiveDebugMainWindow(QWidget):
     def _on_workspace_changed(self) -> None:
         self._rebuild_taskbar()
         self._sync_hud_and_views()
+        for pv in self._all_views(PoseView):
+            pv.canvas.update()
+        self._wave_dirty = True
+        self._pose_dirty = True
+        self._aux_dirty = True
 
     def _apply_cfg(self) -> None:
         invalidate_backdrop_caches()
@@ -894,6 +903,7 @@ class LiveDebugMainWindow(QWidget):
 
         self.cfg["active_preset"] = name
         self.cfg["workspace_windows"] = self._dump_workspace_windows()
+        self._sync_view_watches(sync_ui=False)
         self._rebuild_taskbar()
         self._sync_hud_and_views()
         save_config(self.cfg)
@@ -1100,6 +1110,7 @@ class LiveDebugMainWindow(QWidget):
             for s in list_symbols(self.elf_path):
                 dtype, count = infer_dtype(s.name, s.size)
                 self.symbols.append(Var(s.name, s.addr, s.size, dtype, count))
+        self._sync_view_watches(sync_ui=True)
         self._log(f"已加载 {len(self.symbols)} 符号", "info")
         if self._palette_dlg is not None and self._palette_dlg.isVisible():
             self._palette_dlg.refresh()
@@ -1178,6 +1189,7 @@ class LiveDebugMainWindow(QWidget):
                 it.var.layout = nv.layout
                 it.var.dtype = nv.dtype
                 it.var.count = nv.count
+        self._sync_view_watches(sync_ui=False)
         self._sync_hud_and_views()
         if self._palette_dlg is not None and self._palette_dlg.isVisible():
             self._palette_dlg.refresh()
@@ -1252,17 +1264,43 @@ class LiveDebugMainWindow(QWidget):
         self._log(f"+ {var.name}", "info")
         return item
 
-    def _ensure_watch_name(self, name: str) -> None:
+    def _ensure_watch_name(self, name: str) -> bool:
         nm = str(name or "").strip()
         if not nm:
-            return
+            return True
         existing = next((w for w in self.watch if w.var.name == nm), None)
         if existing is None:
             var = resolve_var(nm, self.symbols, self._child_vars)
             if var is None:
-                return
+                return False
             self._ensure_watch_var(var)
         self._sync_hud_and_views()
+        return True
+
+    def _sync_view_watches(self, sync_ui: bool = True) -> bool:
+        """Ensure variables bound by open Pose/XY/Wave/FFT views exist in self.watch once symbols resolve."""
+        if not self.symbols and not self._child_vars:
+            return False
+        with self._state_lock:
+            existing = {w.var.name for w in self.watch}
+        added = False
+        for sw in self.stage.windows:
+            c = sw.content
+            if not hasattr(c, "watched_names"):
+                continue
+            for raw_nm in c.watched_names():
+                nm = str(raw_nm or "").strip()
+                if not nm or nm in existing:
+                    continue
+                var = resolve_var(nm, self.symbols, self._child_vars)
+                if var is None:
+                    continue
+                self._ensure_watch_var(var)
+                existing.add(var.name)
+                added = True
+        if added and sync_ui:
+            self._sync_hud_and_views()
+        return added
 
     def _add_watch(self, var: Var, target_wave: WaveView | None = None) -> None:
         self._ensure_watch_var(var)
@@ -1393,6 +1431,8 @@ class LiveDebugMainWindow(QWidget):
     def _on_hud_children(self, child_map: dict[str, Var]) -> None:
         with self._state_lock:
             self._child_vars = child_map
+        if child_map:
+            self._sync_view_watches(sync_ui=True)
 
     def _reorder_watch(self, root_names: list[str]) -> None:
         rank = {name: i for i, name in enumerate(root_names)}
@@ -1463,6 +1503,7 @@ class LiveDebugMainWindow(QWidget):
             data = pack_value(var, values)
             self.backend.write(var.addr, data)
             self._pose_var_cache.pop(var.name, None)
+            self._child_last_vals.pop(var.name, None)
             if self._paused:
                 for it in self.watch:
                     if it.var.name == var.name:
@@ -1491,6 +1532,10 @@ class LiveDebugMainWindow(QWidget):
                 if it.var.name == name and it.last_vals:
                     self._pose_var_cache[name] = it.last_vals
                     return it.last_vals
+            cvals = self._child_last_vals.get(name)
+            if cvals:
+                self._pose_var_cache[name] = cvals
+                return cvals
             return None
         if self._running:
             for it in self.watch:
@@ -1498,6 +1543,10 @@ class LiveDebugMainWindow(QWidget):
                     vals = it.last_vals
                     self._pose_var_cache[name] = vals
                     return vals
+            cvals = self._child_last_vals.get(name)
+            if cvals:
+                self._pose_var_cache[name] = cvals
+                return cvals
         var = next((w.var for w in self.watch if w.var.name == name), None) or resolve_var(
             name, self.symbols, self._child_vars
         )
@@ -1517,12 +1566,31 @@ class LiveDebugMainWindow(QWidget):
         return self._pose_var_cache.get(name)
 
     # ------------------------------------------------------------------ Polling
+    def _flush_queued_batches(self) -> None:
+        """Discard stale queued sample batches on pause/resume or restart while keeping logs."""
+        kept_logs: list[tuple] = []
+        while True:
+            try:
+                msg = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(msg, tuple) and msg and msg[0] == "log":
+                kept_logs.append(msg)
+        for msg in kept_logs:
+            self._queue.put(msg)
+
     def _start_polling(self) -> None:
         if self._running:
             return
         if self.backend is None or not self.backend.connected:
             QMessageBox.information(self, "提示", "请先连接设备")
             return
+        if self._stop_event is not None:
+            self._stop_event.set()
+        prev_t = self._thread
+        if prev_t is not None and prev_t.is_alive():
+            prev_t.join(timeout=0.5)
+        self._thread = None
         while True:
             try:
                 self._queue.get_nowait()
@@ -1535,12 +1603,15 @@ class LiveDebugMainWindow(QWidget):
                 self._log(f"恢复 MCU 运行失败: {exc}", "warn")
         if hasattr(self.backend, "reset_clock"):
             self.backend.reset_clock()
+        self._sync_view_watches(sync_ui=False)
         self._clear_plots()
         self._sync_hud_and_views()
         self._running = True
         self._paused = False
         self._pause_t0 = None
+        self._pause_epoch += 1
         self._pose_var_cache.clear()
+        self._child_last_vals.clear()
         for pv in self._all_views(PoseView):
             pv.set_paused(False)
         self._t0 = time.monotonic()
@@ -1552,12 +1623,21 @@ class LiveDebugMainWindow(QWidget):
         self._skip_count = 0
         self._skip_warned = False
         self._last_sample_t = 0.0
+        self._last_hud_upd = 0.0
+        self._last_wave_draw = 0.0
+        self._last_pose_draw = 0.0
+        self._last_aux_draw = 0.0
         self._wave_dirty = False
         self._pose_dirty = False
         self._aux_dirty = False
-        self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        self._run_id += 1
+        stop_event = threading.Event()
+        self._stop_event = stop_event
+        self._thread = threading.Thread(
+            target=self._poll_loop, args=(self._run_id, stop_event), daemon=True
+        )
         self._thread.start()
-        self._drain_timer.start(8)
+        self._drain_timer.start(2)
         self.start_btn.setEnabled(False)
         self.pause_btn.setEnabled(True)
         self._sync_pause_btn()
@@ -1579,6 +1659,7 @@ class LiveDebugMainWindow(QWidget):
             return
         target_pause = not self._paused
         if target_pause:
+            self._pause_epoch += 1
             self._paused = True
             self._pause_t0 = time.monotonic()
             for pv in self._all_views(PoseView):
@@ -1590,11 +1671,13 @@ class LiveDebugMainWindow(QWidget):
                 except Exception as exc:  # noqa: BLE001
                     self._paused = False
                     self._pause_t0 = None
+                    self._pause_epoch += 1
                     for pv in self._all_views(PoseView):
                         pv.set_paused(False)
                     self._log(f"暂停 MCU 内核失败: {exc}", "error")
                     QMessageBox.warning(self, "暂停失败", str(exc))
                     return
+            self._flush_queued_batches()
             self._status_text = f"MCU 已暂停 ({detail})" if detail else "MCU 已暂停 (Halt)"
             self._log(f"MCU 内核已暂停{f' ({detail})' if detail else ''}", "warn")
         else:
@@ -1605,16 +1688,19 @@ class LiveDebugMainWindow(QWidget):
                     self._log(f"恢复 MCU 运行失败: {exc}", "error")
                     QMessageBox.warning(self, "恢复失败", str(exc))
                     return
+            # Discard any pre-halt queued batches before re-anchoring timeline to last plotted sample
+            self._flush_queued_batches()
+            if self._running:
+                self._t0 = time.monotonic() - max(0.0, float(self._last_sample_t))
             if self._pause_t0 is not None:
                 dt = max(0.0, time.monotonic() - self._pause_t0)
-                if self._running:
-                    # Anchor timeline directly to last plotted sample so paused wait or discarded queue gaps never jump
-                    self._t0 = time.monotonic() - max(0.0, float(self._last_sample_t))
                 for pv in self._all_views(PoseView):
                     pv.shift_trails(dt)
                 self._pause_t0 = None
+            self._pause_epoch += 1
             self._paused = False
             self._pose_var_cache.clear()
+            self._child_last_vals.clear()
             for pv in self._all_views(PoseView):
                 pv.set_paused(False)
             self._smp_t0 = time.monotonic()
@@ -1627,10 +1713,12 @@ class LiveDebugMainWindow(QWidget):
     def _stop_polling(self) -> None:
         was_running = self._running
         self._running = False
+        if self._stop_event is not None:
+            self._stop_event.set()
         self._drain_timer.stop()
         t = self._thread
         if t is not None and t.is_alive():
-            t.join(timeout=0.5)
+            t.join(timeout=0.8)
         self._thread = None
         if self._paused and self.backend is not None and self.backend.connected:
             if hasattr(self.backend, "resume_core"):
@@ -1638,8 +1726,10 @@ class LiveDebugMainWindow(QWidget):
                     self.backend.resume_core()
                 except Exception:  # noqa: BLE001
                     pass
+        self._pause_epoch += 1
         self._paused = False
         self._pause_t0 = None
+        self._flush_queued_batches()
         for pv in self._all_views(PoseView):
             pv.set_paused(False)
         self._acq_mode = ""
@@ -1659,6 +1749,7 @@ class LiveDebugMainWindow(QWidget):
     def _stop_session(self) -> None:
         self._stop_polling()
         self._pose_var_cache.clear()
+        self._child_last_vals.clear()
         if self.backend is not None:
             try:
                 if self.backend.connected and hasattr(self.backend, "is_halted") and self.backend.is_halted():
@@ -1691,7 +1782,7 @@ class LiveDebugMainWindow(QWidget):
         child_names = {cid for cid, _ in child_pairs}
         all_vars = roots + [v for _, v in child_pairs]
         key = tuple((v.name, v.addr, v.total_bytes) for v in all_vars)
-        regions = coalesce_read_regions(all_vars, max_gap=32, max_block_bytes=1024)
+        regions = coalesce_read_regions(all_vars, max_gap=256, max_block_bytes=1024)
         return key, all_vars, root_names, child_names, regions
 
     @staticmethod
@@ -1724,7 +1815,9 @@ class LiveDebugMainWindow(QWidget):
                     child_snaps.append((nm, vals, raw))
         return snapshots, child_snaps
 
-    def _poll_loop(self) -> None:
+    def _poll_loop(self, run_id: int | None = None, stop_event: threading.Event | None = None) -> None:
+        if run_id is None:
+            run_id = self._run_id
         cached_key: tuple | None = None
         all_vars: list[Var] = []
         root_names: set[str] = set()
@@ -1736,24 +1829,41 @@ class LiveDebugMainWindow(QWidget):
         hss_key: tuple | None = None
         hss_regions: list[ReadRegion] = []
         hss_logged = False
+        hss_restarted_on_stall = False
+        last_hss_data_mono = time.monotonic()
+        hss_rate_win_t0 = time.monotonic()
+        hss_rate_samples = 0
+        swd_err_streak = 0
+        swd_err_warned = False
         last_t = 0.0
+        seen_pause_epoch = self._pause_epoch
         is_mock = isinstance(self.backend, MockBackend)
         is_jlink = isinstance(self.backend, JLinkBackend)
         next_t = time.monotonic()
         pacing_ready = False
 
+        def _should_stop() -> bool:
+            return (stop_event is not None and stop_event.is_set()) or not self._running
+
+        def _paused_or_epoch_changed() -> bool:
+            return self._paused or seen_pause_epoch != self._pause_epoch
+
         try:
-            while self._running:
+            while not _should_stop():
                 period = max(0.0001, float(self._poll_val) / 1000.0)
-                if self._paused:
+                if _paused_or_epoch_changed():
                     if is_jlink and self.backend.hss_active:
                         self.backend.hss_stop()
-                        hss_key = None
+                    hss_key = None
+                    hss_restarted_on_stall = False
+                    last_hss_data_mono = time.monotonic()
+                    seen_pause_epoch = self._pause_epoch
                     last_t = max(0.0, float(self._last_sample_t))
                     pacing_ready = False
                     next_t = time.monotonic() + period
-                    time.sleep(0.02)
-                    continue
+                    if self._paused:
+                        time.sleep(0.02)
+                        continue
 
                 with self._state_lock:
                     cur_key = tuple(
@@ -1783,49 +1893,85 @@ class LiveDebugMainWindow(QWidget):
                         hss_caps = self.backend.hss_get_caps()
                         if hss_caps is None:
                             hss_disabled = True
-                            self._queue.put(("log", "当前 J-Link 不支持 HSS 接口，自动使用 SWD 块合并高速轮询", "info"))
+                            self._queue.put(
+                                ("log", run_id, "当前 J-Link 不支持 HSS 接口，自动使用 SWD 块合并高速轮询", "info")
+                            )
                     if not hss_disabled and hss_caps is not None:
-                        period_us = max(10, int(round(period * 1_000_000.0)))
+                        max_freq = int(hss_caps.get("max_freq", 0) or 0)
+                        min_period_us = max(10, (1_000_000 + max_freq - 1) // max_freq) if max_freq > 0 else 10
+                        period_us = max(min_period_us, int(round(period * 1_000_000.0)))
                         want_hss_key = (cached_key, period_us)
                         if not self.backend.hss_active or hss_key != want_hss_key:
                             cand_regions = regions
                             if len(cand_regions) > hss_caps["max_blocks"]:
-                                cand_regions = coalesce_read_regions(all_vars, max_gap=128, max_block_bytes=1024)
-                            if len(cand_regions) > hss_caps["max_blocks"]:
+                                cand_regions = coalesce_read_regions(all_vars, max_gap=256, max_block_bytes=1024)
+                            if max_freq > 0 and max_freq <= 1000 and len(cand_regions) > 1:
+                                if self.backend.hss_active:
+                                    self.backend.hss_stop()
+                                hss_key = None
                                 hss_disabled = True
                                 self._queue.put((
                                     "log",
+                                    run_id,
+                                    f"多变量 ({len(cand_regions)} 块) 超出低速探针 HSS 带宽上限 ({max_freq} Hz)，已自动切换 SWD 块合并轮询",
+                                    "info",
+                                ))
+                            elif len(cand_regions) > hss_caps["max_blocks"]:
+                                hss_disabled = True
+                                self._queue.put((
+                                    "log",
+                                    run_id,
                                     f"观测连续块数 ({len(cand_regions)}) 超出 HSS 上限 ({hss_caps['max_blocks']})，已切换 SWD 块合并轮询",
                                     "info",
                                 ))
+                            elif _should_stop() or _paused_or_epoch_changed():
+                                continue
                             else:
                                 anchor = max(time.monotonic() - self._t0, last_t + 1e-6)
                                 ok, err = self.backend.hss_start(
                                     [(r.addr, r.size) for r in cand_regions], period_us, t_anchor=anchor
                                 )
+                                if _should_stop() or _paused_or_epoch_changed():
+                                    if ok and self.backend.hss_active:
+                                        self.backend.hss_stop()
+                                    hss_key = None
+                                    continue
                                 if not ok:
                                     hss_disabled = True
-                                    self._queue.put(("log", f"{err}，自动切换为 SWD 块合并轮询", "warn"))
+                                    self._queue.put(("log", run_id, f"{err}，自动切换为 SWD 块合并轮询", "warn"))
                                 else:
                                     hss_regions = cand_regions
                                     hss_key = want_hss_key
+                                    now_hss = time.monotonic()
+                                    last_hss_data_mono = now_hss
+                                    hss_rate_win_t0 = now_hss
+                                    hss_rate_samples = 0
                                     if not hss_logged:
                                         hss_logged = True
                                         self._queue.put((
                                             "log",
+                                            run_id,
                                             f"已启用 J-Link HSS 硬件定时采样 ({len(hss_regions)} 块 · {period_us} µs)",
                                             "ok",
                                         ))
 
                     if not hss_disabled and self.backend.hss_active:
+                        if _should_stop() or _paused_or_epoch_changed():
+                            continue
                         try:
                             batch = self.backend.hss_read()
                         except Exception as exc:  # noqa: BLE001
                             self.backend.hss_stop()
                             hss_disabled = True
-                            self._queue.put(("log", f"HSS 读取中断 ({exc})，已切回 SWD 块合并轮询", "warn"))
+                            self._queue.put(("log", run_id, f"HSS 读取中断 ({exc})，已切回 SWD 块合并轮询", "warn"))
                         else:
+                            if _should_stop() or _paused_or_epoch_changed():
+                                continue
                             if batch:
+                                now_hss = time.monotonic()
+                                last_hss_data_mono = now_hss
+                                hss_restarted_on_stall = False
+                                hss_rate_samples += len(batch)
                                 frames = []
                                 for t_s, block_parts in batch:
                                     if t_s < last_t:
@@ -1835,10 +1981,61 @@ class LiveDebugMainWindow(QWidget):
                                         hss_regions, block_parts, root_names, child_names
                                     )
                                     frames.append((t_s, snaps, c_snaps))
-                                self._queue.put(("batch", frames, "HSS", 0))
+                                self._queue.put(("batch", run_id, frames, "HSS", 0))
+                                if getattr(self.backend, "hss_glitch_count", 0) >= 5:
+                                    self.backend.hss_stop()
+                                    hss_key = None
+                                    hss_disabled = True
+                                    self._queue.put((
+                                        "log",
+                                        run_id,
+                                        "检测到 HSS 时间戳异常跳变，已自动切换 SWD 块合并轮询",
+                                        "warn",
+                                    ))
+                                    continue
+                                rate_elapsed = now_hss - hss_rate_win_t0
+                                if rate_elapsed >= 0.6:
+                                    actual_hz = hss_rate_samples / rate_elapsed
+                                    target_hss_hz = 1_000_000.0 / max(10, period_us)
+                                    hss_rate_win_t0 = now_hss
+                                    hss_rate_samples = 0
+                                    if target_hss_hz >= 400.0 and actual_hz < max(150.0, target_hss_hz * 0.35):
+                                        self.backend.hss_stop()
+                                        hss_key = None
+                                        hss_disabled = True
+                                        self._queue.put((
+                                            "log",
+                                            run_id,
+                                            f"HSS 实际速率过低 ({actual_hz:.0f} Hz < {target_hss_hz:.0f} Hz)，已自动切换 SWD 块合并轮询",
+                                            "warn",
+                                        ))
+                                        continue
+                                continue
+                            stall_limit = max(0.12, min(8.0, period * 4.0))
+                            if (time.monotonic() - last_hss_data_mono) >= stall_limit:
+                                if not hss_restarted_on_stall:
+                                    hss_restarted_on_stall = True
+                                    self.backend.hss_stop()
+                                    hss_key = None
+                                    last_hss_data_mono = time.monotonic()
+                                else:
+                                    self.backend.hss_stop()
+                                    hss_key = None
+                                    hss_disabled = True
+                                    self._queue.put((
+                                        "log",
+                                        run_id,
+                                        "HSS 无样本返回（可能被暂停/恢复中断），已自动切回 SWD 块合并轮询",
+                                        "warn",
+                                    ))
                             else:
                                 time.sleep(min(0.004, max(0.001, period * 0.5)))
-                            continue
+                                continue
+                            if not hss_disabled:
+                                continue
+
+                if _should_stop() or _paused_or_epoch_changed():
+                    continue
 
                 # Coalesced SWD block polling / Mock backend
                 try:
@@ -1858,6 +2055,23 @@ class LiveDebugMainWindow(QWidget):
                         except Exception:  # noqa: BLE001
                             blobs.append(b"")
                 t_after = time.monotonic()
+                if _should_stop() or _paused_or_epoch_changed():
+                    continue
+                if regions and all(not b for b in blobs):
+                    swd_err_streak += 1
+                    pacing_ready = False
+                    if swd_err_streak >= 10 and not swd_err_warned:
+                        swd_err_warned = True
+                        self._queue.put((
+                            "log",
+                            run_id,
+                            "SWD 连续读取失败（若探针提示内存不足，请拔插 J-Link USB 重启探针）",
+                            "error",
+                        ))
+                    time.sleep(max(0.01, min(0.05, period)))
+                    continue
+                swd_err_streak = 0
+                swd_err_warned = False
                 t_s = max(last_t, ((t_before + t_after) * 0.5) - self._t0)
                 last_t = t_s
 
@@ -1866,7 +2080,7 @@ class LiveDebugMainWindow(QWidget):
                 if pacing_ready and not is_mock and (t_after - next_t) > period * 0.5:
                     skip_inc = max(1, int((t_after - next_t) // period))
                 mode_tag = "Mock" if is_mock else f"SWD×{len(regions)}"
-                self._queue.put(("batch", [(t_s, snaps, c_snaps)], mode_tag, skip_inc))
+                self._queue.put(("batch", run_id, [(t_s, snaps, c_snaps)], mode_tag, skip_inc))
 
                 if not pacing_ready:
                     next_t = t_after + period
@@ -1879,18 +2093,14 @@ class LiveDebugMainWindow(QWidget):
                 elif delay > 0.0:
                     time.sleep(delay)
         finally:
-            if is_jlink:
+            if is_jlink and self._run_id == run_id:
                 self.backend.hss_stop()
 
     def _drain_queue(self) -> None:
         if not self._running:
             return
         if self._paused:
-            try:
-                while True:
-                    self._queue.get_nowait()
-            except queue.Empty:
-                pass
+            self._flush_queued_batches()
             return
         last_by_name = None
         last_children = []
@@ -1900,9 +2110,19 @@ class LiveDebugMainWindow(QWidget):
                 item_msg = self._queue.get_nowait()
                 kind = item_msg[0]
                 if kind == "log":
-                    self._log(item_msg[1], item_msg[2])
+                    if len(item_msg) >= 4:
+                        if item_msg[1] != self._run_id:
+                            continue
+                        self._log(item_msg[2], item_msg[3])
+                    else:
+                        self._log(item_msg[1], item_msg[2])
                     continue
-                _tag, frames, acq_mode, skip_inc = item_msg
+                if len(item_msg) >= 5:
+                    _tag, rid, frames, acq_mode, skip_inc = item_msg
+                    if rid != self._run_id:
+                        continue
+                else:
+                    _tag, frames, acq_mode, skip_inc = item_msg
                 if acq_mode != self._acq_mode:
                     self._acq_mode = acq_mode
                     mode_changed = True
@@ -1940,6 +2160,9 @@ class LiveDebugMainWindow(QWidget):
             self._update_status_bar()
 
         if last_by_name is not None:
+            for cid, vals, _raw in last_children:
+                if vals:
+                    self._child_last_vals[cid] = vals
             self._wave_dirty = True
             self._pose_dirty = True
             self._aux_dirty = True
@@ -1947,20 +2170,25 @@ class LiveDebugMainWindow(QWidget):
                 self._last_hud_upd = now
                 self.hud.update_values(last_by_name, last_children)
 
-        vis_waves = [sw.content for sw in self.stage.windows if isinstance(sw.content, WaveView) and not sw.minimized]
+        vis_wins = (
+            self.stage.visible_windows()
+            if hasattr(self.stage, "visible_windows")
+            else [sw for sw in self.stage.windows if not sw.minimized]
+        )
+        vis_waves = [sw.content for sw in vis_wins if isinstance(sw.content, WaveView)]
         if vis_waves and self._wave_dirty:
             hz = max(1.0, min(1000.0, max(w.canvas.display_hz for w in vis_waves)))
-            gate_w = max(0.008, (1.0 / hz) * 0.90)
+            gate_w = max(0.003, (1.0 / hz) * (0.85 if hz > 100.0 else 0.90))
             if now - self._last_wave_draw >= gate_w:
                 self._last_wave_draw = now
                 self._wave_dirty = False
                 for wv in vis_waves:
                     wv.canvas.update()
 
-        vis_poses = [sw.content for sw in self.stage.windows if isinstance(sw.content, PoseView) and not sw.minimized]
+        vis_poses = [sw.content for sw in vis_wins if isinstance(sw.content, PoseView)]
         if vis_poses and self._pose_dirty:
             cost = max(p.canvas.pose_cost for p in vis_poses)
-            gate_p = max(0.013, min(0.25, cost * 1.15))
+            gate_p = max(0.014 if vis_waves else 0.008, min(0.25, cost * 1.10))
             if now - self._last_pose_draw >= gate_p:
                 self._last_pose_draw = now
                 self._pose_dirty = False
@@ -1969,8 +2197,8 @@ class LiveDebugMainWindow(QWidget):
 
         vis_aux = [
             sw.content
-            for sw in self.stage.windows
-            if isinstance(sw.content, (XYPlotView, FFTView)) and not sw.minimized
+            for sw in vis_wins
+            if isinstance(sw.content, (XYPlotView, FFTView))
         ]
         if vis_aux and self._aux_dirty and now - self._last_aux_draw >= 0.013:
             self._last_aux_draw = now
@@ -1983,6 +2211,7 @@ class LiveDebugMainWindow(QWidget):
         for item in self.watch:
             item.clear_samples()
         self._pose_var_cache.clear()
+        self._child_last_vals.clear()
         for pv in self._all_views(PoseView):
             pv.obj_trails.clear()
             pv.canvas.update()
@@ -1991,7 +2220,7 @@ class LiveDebugMainWindow(QWidget):
         for xv in self._all_views(XYPlotView):
             xv.canvas.update()
         for fv in self._all_views(FFTView):
-            fv.canvas.update()
+            fv.canvas.reset_view()
 
     def _open_picker_for(
         self,

@@ -72,10 +72,10 @@ def is_frosted_grab() -> bool:
 
 
 def _backdrop_state_sig(backdrop: QWidget | None) -> tuple:
-    """Return a throttled generation signature (~12 Hz for continuous animations, instant on layout changes)."""
+    """Return a throttled generation signature (~4 Hz for continuous animations, instant on layout changes)."""
     if backdrop is None:
         return (0,)
-    t_bucket = int(time.monotonic() * 12.0)
+    t_bucket = int(time.monotonic() * 4.0)
     sig_fn = getattr(backdrop, "backdrop_sig", None)
     if callable(sig_fn):
         return (sig_fn(t_bucket),)
@@ -120,6 +120,69 @@ def _fast_copy_canvas_backdrop(backdrop: QWidget, src: QRect, cfg: dict | None =
                         out.setDevicePixelRatio(fdpr)
                         return out
         if not callable(cur_fn) or cur is None:
+            wins = getattr(backdrop, "windows", None)
+            dpix = dpix_fn() if callable(dpix_fn) else None
+            if isinstance(wins, list) and wins:
+                vis_fn = getattr(backdrop, "visible_windows", None)
+                vis_wins = vis_fn() if callable(vis_fn) else wins
+                inter = src.intersected(backdrop.rect())
+                if inter.width() >= 2 and inter.height() >= 2:
+                    fdpr = float(dpix.devicePixelRatio()) if (dpix is not None and not dpix.isNull()) else float(backdrop.devicePixelRatioF())
+                    out = QPixmap(max(1, int(round(src.width() * fdpr))), max(1, int(round(src.height() * fdpr))))
+                    out.setDevicePixelRatio(fdpr)
+                    is_d = (cfg.get("theme", "dark") == "dark") if cfg else True
+                    base_bg = QColor(cfg.get("win_bg", "#10131A" if is_d else "#DDE2EE")) if cfg else QColor("#10131A")
+                    plot_fallback = QColor(cfg.get("plot_bg", "#131722" if is_d else "#C5CCD9")) if cfg else base_bg
+                    out.fill(base_bg)
+                    op = QPainter(out)
+                    if dpix is not None and not dpix.isNull():
+                        ddpr = float(dpix.devicePixelRatio()) or 1.0
+                        dsrc = QRect(
+                            max(0, int(round(inter.x() * ddpr))),
+                            max(0, int(round(inter.y() * ddpr))),
+                            max(1, int(round(inter.width() * ddpr))),
+                            max(1, int(round(inter.height() * ddpr))),
+                        ).intersected(dpix.rect())
+                        if dsrc.width() >= 1 and dsrc.height() >= 1:
+                            op.drawPixmap(QPoint(inter.x() - src.x(), inter.y() - src.y()), dpix, dsrc)
+                    for sub in vis_wins:
+                        if getattr(sub, "minimized", False) or not sub.isVisible():
+                            continue
+                        sub_inter = src.intersected(sub.geometry())
+                        if sub_inter.width() < 2 or sub_inter.height() < 2:
+                            continue
+                        sc = getattr(sub.content, "canvas", None)
+                        spix = getattr(sc, "_frame_pix", None) if sc is not None else None
+                        if sc is None:
+                            op.end()
+                            return None
+                        drw = getattr(sub.content, "drawer", None)
+                        if drw is not None and drw.isVisible():
+                            dr_top_left = sub.content.mapTo(backdrop, drw.pos())
+                            if src.intersects(QRect(dr_top_left, drw.size())):
+                                op.end()
+                                return None
+                        c_tl = sc.mapTo(backdrop, QPoint(0, 0))
+                        c_inter = sub_inter.intersected(QRect(c_tl, sc.size()))
+                        if c_inter.width() >= 2 and c_inter.height() >= 2:
+                            if spix is None:
+                                op.fillRect(
+                                    QRect(c_inter.x() - src.x(), c_inter.y() - src.y(), c_inter.width(), c_inter.height()),
+                                    plot_fallback,
+                                )
+                                continue
+                            cdpr = float(spix.devicePixelRatio()) or 1.0
+                            clocal = c_inter.translated(-c_tl)
+                            psrc = QRect(
+                                max(0, int(round(clocal.x() * cdpr))),
+                                max(0, int(round(clocal.y() * cdpr))),
+                                max(1, int(round(clocal.width() * cdpr))),
+                                max(1, int(round(clocal.height() * cdpr))),
+                            ).intersected(spix.rect())
+                            if psrc.width() >= 1 and psrc.height() >= 1:
+                                op.drawPixmap(QPoint(c_inter.x() - src.x(), c_inter.y() - src.y()), spix, psrc)
+                    op.end()
+                    return out
             return None
         c = getattr(cur, "canvas", None)
         if c is None or getattr(c, "_frame_pix", None) is None:
@@ -420,6 +483,30 @@ def paint_frosted_glass(
             _STATIC_GLASS_PIX_CACHE.clear()
         _STATIC_GLASS_PIX_CACHE[g_key] = gpix
         painter.drawPixmap(QPoint(0, 0), gpix)
+        return
+
+    if can_grab and use_cache:
+        w_i, h_i = max(1, int(round(w))), max(1, int(round(h)))
+        dev = painter.device()
+        dpr = float(dev.devicePixelRatioF()) if dev is not None and hasattr(dev, "devicePixelRatioF") else 1.0
+        tl_chk = backdrop.mapFromGlobal(widget.mapToGlobal(QPoint(0, 0)))
+        b_sig_chk = _backdrop_state_sig(backdrop)
+        panel_key = (
+            w_i, h_i, round(dpr, 2), id(backdrop), tl_chk.x(), tl_chk.y(),
+            is_dark, side_src, tint_src, base_src, round(radius, 1), bool(round_right), bool(popup), b_sig_chk,
+        )
+        p_cached = getattr(widget, "_frosted_panel_cache", None)
+        if p_cached is not None and p_cached[0] == panel_key:
+            painter.drawPixmap(QPoint(0, 0), p_cached[1])
+            return
+        ppix = QPixmap(max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr))))
+        ppix.setDevicePixelRatio(dpr)
+        ppix.fill(Qt.transparent)
+        pp = QPainter(ppix)
+        _paint_glass_layers(pp, draw_backdrop=True)
+        pp.end()
+        setattr(widget, "_frosted_panel_cache", (panel_key, ppix))
+        painter.drawPixmap(QPoint(0, 0), ppix)
         return
 
     _paint_glass_layers(painter, draw_backdrop=True)

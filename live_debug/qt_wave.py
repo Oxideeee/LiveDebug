@@ -7,7 +7,7 @@ import time
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtCore import QLineF, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -230,16 +230,18 @@ class _GLWaveRenderer:
         y_off: float = 0.0,
     ) -> np.ndarray | None:
         x_max = max(0.0, xw - 1.0)
-        chunks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float]]] = []
+        chunks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float], float]] = []
+        hw_base = max(0.5, 0.5 * float(line_w))
+        hw_dense_v = min(hw_base, 0.5)
 
         if render_style == "散点":
+            w_scatter = -(float(max(1.5, line_w)) + 0.5)
             for _key, _label, color, t_arr, _mn, _mx, ls_arr in series:
                 if len(t_arr) == 0:
                     continue
                 px = np.clip((t_arr - lo) * inv_t, 0.0, x_max)
                 py = y_off + (ymax - ls_arr) * inv_y
-                chunks.append((px, py, px, py, self._color_rgb(color)))
-            w_val = -(float(max(1.5, line_w)) + 0.5)
+                chunks.append((px, py, px, py, self._color_rgb(color), w_scatter))
         else:
             for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
                 n_pts = len(t_arr)
@@ -249,35 +251,36 @@ class _GLWaveRenderer:
                 px = np.clip((t_arr - lo) * inv_t, 0.0, x_max)
                 yl = y_off + (ymax - ls_arr) * inv_y
                 if n_pts == 1:
-                    chunks.append((px[:1] - 2.0, yl[:1], px[:1] + 2.0, yl[:1], crgb))
+                    chunks.append((px[:1] - 2.0, yl[:1], px[:1] + 2.0, yl[:1], crgb, hw_base))
                     continue
                 if render_style == "折线":
-                    chunks.append((px[:-1], yl[:-1], px[1:], yl[1:], crgb))
+                    chunks.append((px[:-1], yl[:-1], px[1:], yl[1:], crgb, hw_base))
                 else:
                     ymn = y_off + (ymax - mn_arr) * inv_y
                     ymx = y_off + (ymax - mx_arr) * inv_y
+                    dense_step = n_pts >= 400 and float(px[-1] - px[0]) <= float(n_pts) * 2.2
+                    hw_v = hw_dense_v if dense_step else hw_base
                     if abs(float(ymx[0] - ymn[0])) > 0.5:
-                        chunks.append((px[:1], ymn[:1], px[:1], ymx[:1], crgb))
+                        chunks.append((px[:1], ymn[:1], px[:1], ymx[:1], crgb, hw_v))
                     dx_mask = (px[1:] - px[:-1]) > 0.2
                     if dx_mask.any():
                         hx0 = px[:-1][dx_mask]
                         hy0 = yl[:-1][dx_mask]
                         hx1 = px[1:][dx_mask]
-                        chunks.append((hx0, hy0, hx1, hy0, crgb))
+                        chunks.append((hx0, hy0, hx1, hy0, crgb, hw_base))
                     lo_y = np.minimum(np.minimum(ymn[1:], ymx[1:]), np.minimum(yl[:-1], yl[1:]))
                     hi_y = np.maximum(np.maximum(ymn[1:], ymx[1:]), np.maximum(yl[:-1], yl[1:]))
                     vy_mask = (hi_y - lo_y) > 0.2
                     if vy_mask.any():
                         vx = px[1:][vy_mask]
-                        chunks.append((vx, lo_y[vy_mask], vx, hi_y[vy_mask], crgb))
-            w_val = max(0.5, 0.5 * float(line_w))
+                        chunks.append((vx, lo_y[vy_mask], vx, hi_y[vy_mask], crgb, hw_v))
 
         total = sum(len(ax) for ax, *_ in chunks)
         if total == 0:
             return None
         out = np.empty((total, 8), dtype=np.float32)
         pos = 0
-        for ax, ay, bx, by, (r, g, b) in chunks:
+        for ax, ay, bx, by, (r, g, b), hw_c in chunks:
             n = len(ax)
             end = pos + n
             out[pos:end, 0] = ax
@@ -287,8 +290,8 @@ class _GLWaveRenderer:
             out[pos:end, 4] = r
             out[pos:end, 5] = g
             out[pos:end, 6] = b
+            out[pos:end, 7] = hw_c
             pos = end
-        out[:, 7] = w_val
         finite = np.isfinite(out[:, :4])
         if not finite.all():
             out = np.ascontiguousarray(out[finite.all(axis=1)])
@@ -332,14 +335,14 @@ class _GLWaveRenderer:
         if not self._ctx.makeCurrent(self._surf):
             return None
         try:
-            need_w = max(64, ((rw + 63) // 64) * 64)
-            need_h = max(64, ((rh + 63) // 64) * 64)
+            need_w = max(64, ((rw + 15) // 16) * 16)
+            need_h = max(64, ((rh + 15) // 16) * 16)
             if (
                 self._fbo is None
                 or rw > self._fbo_w
                 or rh > self._fbo_h
-                or self._fbo_w > need_w * 2 + 256
-                or self._fbo_h > need_h * 2 + 256
+                or self._fbo_w > need_w + 128
+                or self._fbo_h > need_h + 128
             ):
                 self._fbo = self._make_fbo(need_w, need_h)
                 if self._fbo is None or not self._fbo.isValid():
@@ -491,6 +494,21 @@ class WaveCanvasWidget(QWidget):
         self._panes: list[tuple[int, float, float, float, float]] = []
         self._frame_pix: QPixmap | None = None
         self._frame_key: tuple[int, int, float] = (0, 0, 1.0)
+        self._grid_base_pix: QPixmap | None = None
+        self._grid_base_key: tuple | None = None
+        self._font_axis = QFont("JetBrains Mono", 8)
+        self._fm_axis = QFontMetricsF(self._font_axis)
+        self._font_badge: tuple[str, QFont] | None = None
+        self._font_cal = QFont("JetBrains Mono", 8, QFont.Bold)
+        self._fm_cal = QFontMetricsF(self._font_cal)
+        self._font_fit = QFont("JetBrains Mono", 8, QFont.Bold)
+        self._fm_fit = QFontMetricsF(self._font_fit)
+        self._font_time = QFont("JetBrains Mono", 8, QFont.Normal)
+        self._font_time_bold = QFont("JetBrains Mono", 8, QFont.Bold)
+        self._fm_time = QFontMetricsF(self._font_time)
+        self._fm_time_bold = QFontMetricsF(self._font_time_bold)
+        self._font_val = QFont("JetBrains Mono", 9, QFont.Bold)
+        self._fm_val = QFontMetricsF(self._font_val)
         self._paint_gen: int = 0
         self._fps_t0 = time.monotonic()
         self._fps_n = 0
@@ -1014,12 +1032,12 @@ class WaveCanvasWidget(QWidget):
             return
 
         cfg = self._get_cfg()
+        translucent = int(cfg.get("bg_win_opacity", 100)) < 100
         prepare_canvas_frame_pix(self, cfg, pw, ph, dpr)
-        p = QPainter(self._frame_pix)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
-
         if w < 80 or h < 80:
+            p = QPainter(self._frame_pix)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
             p.end()
             sp = QPainter(self)
             sp.drawPixmap(0, 0, self._frame_pix)
@@ -1037,6 +1055,9 @@ class WaveCanvasWidget(QWidget):
         yh = max(10.0, float(h - top - bot))
 
         if not items:
+            p = QPainter(self._frame_pix)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
             self._marker_badges.clear()
             self._emit_cursor_stats(items=[], force=False)
             k_sub = max(1, min(4, int(self.subplot_count)))
@@ -1049,7 +1070,10 @@ class WaveCanvasWidget(QWidget):
                 has_watch = bool(self._filtered_items(visible_only=True, with_data=False))
                 hint = "点击「运行」开始采样（右键或 ⚙ 波形分配子图）" if has_watch else "Ctrl+K 或 ⚙ 波形 添加观测变量"
             self._panes = []
-            badge_font = QFont(cfg.get("font_family", "Noto Sans CJK SC"), 8)
+            fam = str(cfg.get("font_family", "Noto Sans CJK SC"))
+            if self._font_badge is None or self._font_badge[0] != fam:
+                self._font_badge = (fam, QFont(fam, 8))
+            badge_font = self._font_badge[1]
             for sp_idx in range(k_sub):
                 st = top + sp_idx * (sub_h + gap)
                 self._panes.append((sp_idx, st, sub_h, -1.0, 1.0))
@@ -1101,9 +1125,8 @@ class WaveCanvasWidget(QWidget):
         cap = max(400, int(xw))
         sub_specs: list[dict] = []
         max_lbl_w = 0.0
-        axis_font = QFont("JetBrains Mono", 8)
-        p.setFont(axis_font)
-        fm_ax = QFontMetricsF(axis_font)
+        axis_font = self._font_axis
+        fm_ax = self._fm_axis
 
         for sp_idx, sub_items in enumerate(buckets):
             series = []
@@ -1185,49 +1208,95 @@ class WaveCanvasWidget(QWidget):
             for sp in sub_specs
         ]
 
-        badge_font = QFont(cfg.get("font_family", "Noto Sans CJK SC"), 8)
-        for sp in sub_specs:
-            st = sp["sub_top"]
-            sh = sp["sub_h"]
-            ymin_s = sp["ymin"]
-            ymax_s = sp["ymax"]
-            p.setPen(QPen(grid_col, 1))
-            for ti in range(n_yticks):
-                yy = st + sh * ti / max(1, n_yticks - 1)
-                p.drawLine(QPointF(float(left), yy), QPointF(float(w - right), yy))
-            for xi in range(6):
-                xx = left + xw * xi / 5
-                p.drawLine(QPointF(xx, st), QPointF(xx, st + sh))
-            p.drawRect(QRectF(float(left), st, xw, sh))
+        fam = str(cfg.get("font_family", "Noto Sans CJK SC"))
+        if self._font_badge is None or self._font_badge[0] != fam:
+            self._font_badge = (fam, QFont(fam, 8))
+        badge_font = self._font_badge[1]
 
-            if ymin_s < 0 < ymax_s:
-                p.setPen(QPen(grid_col, 1, Qt.DashLine))
-                yz = st + (ymax_s - 0.0) * (sh / max(1e-12, ymax_s - ymin_s))
-                p.drawLine(QPointF(float(left), yz), QPointF(float(w - right), yz))
-
-            p.setFont(axis_font)
-            p.setPen(muted_col)
-            for ti, txt in enumerate(sp["y_ticks"]):
-                yy = st + sh * ti / max(1, n_yticks - 1)
-                p.drawText(4, int(yy) - 7, left - 10, 14, Qt.AlignRight | Qt.AlignVCenter, txt)
-
-            if k_sub > 1 or sp["norm_bounds"]:
+        def _build_grid_tags_sig() -> tuple:
+            rows = []
+            for sp in sub_specs:
                 nb_cnt = len(sp["norm_bounds"])
                 tot_cnt = len(sp["items"])
-                if k_sub > 1:
-                    if tot_cnt == 0:
-                        tag = f"图 {sp['idx'] + 1} · 无通道（右键变量可分配）"
-                    elif nb_cnt == tot_cnt:
-                        tag = f"图 {sp['idx'] + 1} · 归一化 0–1"
-                    elif nb_cnt > 0:
-                        tag = f"图 {sp['idx'] + 1} · 含 {nb_cnt} 路归一化"
+                tag = ""
+                if k_sub > 1 or sp["norm_bounds"]:
+                    if k_sub > 1:
+                        if tot_cnt == 0:
+                            tag = f"图 {sp['idx'] + 1} · 无通道（右键变量可分配）"
+                        elif nb_cnt == tot_cnt:
+                            tag = f"图 {sp['idx'] + 1} · 归一化 0–1"
+                        elif nb_cnt > 0:
+                            tag = f"图 {sp['idx'] + 1} · 含 {nb_cnt} 路归一化"
+                        else:
+                            tag = f"图 {sp['idx'] + 1}"
                     else:
-                        tag = f"图 {sp['idx'] + 1}"
-                else:
-                    tag = "全通道归一化 0–1" if nb_cnt == tot_cnt else f"含 {nb_cnt} 路归一化 0–1"
-                p.setFont(badge_font)
-                p.setPen(muted_col)
-                p.drawText(QPointF(float(left + 8), st + 14.0), tag)
+                        tag = "全通道归一化 0–1" if nb_cnt == tot_cnt else f"含 {nb_cnt} 路归一化 0–1"
+                sp["_tag"] = tag
+                rows.append((
+                    sp["idx"], round(sp["sub_top"], 2), round(sp["sub_h"], 2),
+                    round(sp["ymin"], 9), round(sp["ymax"], 9), tuple(sp["y_ticks"]), tag,
+                ))
+            return (
+                pw, ph, round(dpr, 2), left, right, top, bot, k_sub,
+                cfg.get("theme", "dark"), cfg.get("plot_bg", ""), cfg.get("win_bg", ""),
+                cfg.get("primary_container", ""), cfg.get("accent", ""),
+                grid_col.rgba(), muted_col.rgba(), fam, tuple(rows),
+            )
+
+        def _paint_grid_and_yticks(gp: QPainter) -> None:
+            for sp in sub_specs:
+                st = sp["sub_top"]
+                sh = sp["sub_h"]
+                ymin_s = sp["ymin"]
+                ymax_s = sp["ymax"]
+                gp.setPen(QPen(grid_col, 1))
+                for ti in range(n_yticks):
+                    yy = st + sh * ti / max(1, n_yticks - 1)
+                    gp.drawLine(QPointF(float(left), yy), QPointF(float(w - right), yy))
+                for xi in range(6):
+                    xx = left + xw * xi / 5
+                    gp.drawLine(QPointF(xx, st), QPointF(xx, st + sh))
+                gp.drawRect(QRectF(float(left), st, xw, sh))
+
+                if ymin_s < 0 < ymax_s:
+                    gp.setPen(QPen(grid_col, 1, Qt.DashLine))
+                    yz = st + (ymax_s - 0.0) * (sh / max(1e-12, ymax_s - ymin_s))
+                    gp.drawLine(QPointF(float(left), yz), QPointF(float(w - right), yz))
+
+                gp.setFont(axis_font)
+                gp.setPen(muted_col)
+                for ti, txt in enumerate(sp["y_ticks"]):
+                    yy = st + sh * ti / max(1, n_yticks - 1)
+                    gp.drawText(4, int(yy) - 7, left - 10, 14, Qt.AlignRight | Qt.AlignVCenter, txt)
+
+                tag = sp.get("_tag", "")
+                if tag:
+                    gp.setFont(badge_font)
+                    gp.setPen(muted_col)
+                    gp.drawText(QPointF(float(left + 8), st + 14.0), tag)
+
+        grid_sig = _build_grid_tags_sig()
+        p = QPainter(self._frame_pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        if not translucent:
+            if self._grid_base_pix is None or self._grid_base_key != grid_sig:
+                bpix = QPixmap(pw, ph)
+                bpix.setDevicePixelRatio(dpr)
+                gp = QPainter(bpix)
+                gp.setRenderHint(QPainter.Antialiasing, True)
+                paint_canvas_backdrop(gp, QRectF(0.0, 0.0, float(w), float(h)), cfg)
+                _paint_grid_and_yticks(gp)
+                gp.end()
+                self._grid_base_pix = bpix
+                self._grid_base_key = grid_sig
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.drawPixmap(QPoint(0, 0), self._grid_base_pix)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        else:
+            self._grid_base_pix = None
+            self._grid_base_key = None
+            paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg)
+            _paint_grid_and_yticks(p)
 
         p.setFont(axis_font)
         p.setPen(muted_col)
@@ -1325,9 +1394,10 @@ class WaveCanvasWidget(QWidget):
                             ymx_l = y_mx_arr.tolist()
                             yl_l = y_ls_arr.tolist()
                             segs = []
+                            v_segs = []
                             x0 = px_l[0]
                             if abs(ymx_l[0] - ymn_l[0]) > 0.5:
-                                segs.append(QLineF(x0, ymn_l[0], x0, ymx_l[0]))
+                                v_segs.append(QLineF(x0, ymn_l[0], x0, ymx_l[0]))
                             prev_x = x0
                             prev_last = yl_l[0]
                             for px, ymn, ymx, yl in zip(px_l[1:], ymn_l[1:], ymx_l[1:], yl_l[1:]):
@@ -1336,18 +1406,22 @@ class WaveCanvasWidget(QWidget):
                                 lo_y = min(ymn, ymx, prev_last, yl)
                                 hi_y = max(ymn, ymx, prev_last, yl)
                                 if hi_y - lo_y > 0.2:
-                                    segs.append(QLineF(px, lo_y, px, hi_y))
+                                    v_segs.append(QLineF(px, lo_y, px, hi_y))
                                 prev_x = px
                                 prev_last = yl
                             if segs:
                                 p.drawLines(segs)
+                            if v_segs:
+                                if n_pts >= 400 and (px_l[-1] - px_l[0]) <= float(n_pts) * 2.2:
+                                    p.setPen(QPen(QColor(color), min(line_w, 1.0), Qt.SolidLine, Qt.FlatCap))
+                                p.drawLines(v_segs)
                 p.restore()
         p.restore()
 
         # Optional fitted curve overlays across active subplots
         if self._fit_overlays and (hi - lo) > 1e-12:
-            fit_font = QFont("JetBrains Mono", 8, QFont.Bold)
-            fm_fit = QFontMetricsF(fit_font)
+            fit_font = self._font_fit
+            fm_fit = self._fm_fit
             is_dark_ov = cfg.get("theme", "dark") == "dark"
             ov_fallback = "#FFFFFF" if is_dark_ov else "#181C26"
             p.save()
@@ -1453,9 +1527,9 @@ class WaveCanvasWidget(QWidget):
                             dx = 5.0 if is_left else -5.0
                             p.drawLine(QPointF(ex, cy), QPointF(ex + dx, cy - 3.2))
                             p.drawLine(QPointF(ex, cy), QPointF(ex + dx, cy + 3.2))
-                    cfont = QFont("JetBrains Mono", 8, QFont.Bold)
+                    cfont = self._font_cal
                     p.setFont(cfont)
-                    cfm = QFontMetricsF(cfont)
+                    cfm = self._fm_cal
                     cw = cfm.horizontalAdvance(cal_txt) + 14.0
                     if sx1 - sx0 >= cw + 18.0:
                         cx = 0.5 * (sx0 + sx1) - cw * 0.5
@@ -1528,10 +1602,10 @@ class WaveCanvasWidget(QWidget):
             p.drawLine(QPointF(hx, float(top)), QPointF(hx, float(h - bot)))
 
         # Time badge anchored above (pinned) or at top inside plot
-        time_font = QFont("JetBrains Mono", 8, QFont.Bold if pinned else QFont.Normal)
-        val_font = QFont("JetBrains Mono", 9, QFont.Bold)
+        time_font = self._font_time_bold if pinned else self._font_time
+        val_font = self._font_val
         p.setFont(time_font)
-        fm_t = QFontMetricsF(time_font)
+        fm_t = self._fm_time_bold if pinned else self._fm_time
         prefix = f"{role_label}  " if (pinned and role_label) else ""
         t_txt = f"{prefix}t = {t_cur:.4f}s"
         tw = fm_t.horizontalAdvance(t_txt) + 12.0
@@ -1562,7 +1636,7 @@ class WaveCanvasWidget(QWidget):
         pill_h = 18.0
         min_gap = 20.0
         p.setFont(val_font)
-        fm_v = QFontMetricsF(val_font)
+        fm_v = self._fm_val
 
         for sp in sub_specs:
             st = float(sp["sub_top"])

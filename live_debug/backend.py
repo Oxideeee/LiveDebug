@@ -445,6 +445,9 @@ class JLinkBackend:
         self._hss_prev_ts_us: int | None = None
         self._hss_ts_accum_us = 0
         self._hss_t_anchor = 0.0
+        self._hss_period_us = 500
+        self._hss_last_progress_mono = 0.0
+        self._hss_glitch_count = 0
         self._hss_read_buf = None
         self._hss_read_buf_size = 0
         self._hss_proto_dll_id: int | None = None
@@ -460,6 +463,24 @@ class JLinkBackend:
     @property
     def hss_active(self) -> bool:
         return self._hss_active
+
+    @property
+    def hss_glitch_count(self) -> int:
+        return self._hss_glitch_count
+
+    def _emu_max_mem_block_unlocked(self) -> int | None:
+        dll = self._raw_dll()
+        fn = getattr(dll, "JLINKARM_EMU_GetMaxMemBlock", None) if dll is not None else None
+        if callable(fn):
+            try:
+                if isinstance(dll, ctypes.CDLL):
+                    fn.argtypes = []
+                    fn.restype = ctypes.c_int
+                val = int(fn())
+                return val if val >= 0 else None
+            except Exception:  # noqa: BLE001
+                return None
+        return None
 
     def connect(self, mode: str = "attach") -> bool:
         """mode: download = 连接后复位运行；attach = 只连接，不复位目标。"""
@@ -492,9 +513,19 @@ class JLinkBackend:
                     vt_txt = f"目标板电压 VTref = {vt / 1000:.2f} V（说明 VTref 线已接、板子已上电）"
                 except Exception:
                     vt_txt = "未读到目标板电压 VTref（VTref 线未接或板子没上电）"
+                mem_hint = ""
+                low_mem = False
+                max_blk = self._emu_max_mem_block_unlocked()
+                if (max_blk is not None and max_blk < 1024) or ("low on memory" in str(exc).lower()):
+                    low_mem = True
+                    mem_hint = (
+                        f"⚠ J-Link 探针固件剩余堆内存过低 (GetMaxMemBlock={max_blk if max_blk is not None else '?'})，"
+                        "请拔插 J-Link USB 线重启探针后再连接！\n"
+                    )
+                _ = low_mem
                 raise RuntimeError(
                     f"J-Link 探针正常（{self._probe}），但连不上目标芯片。\n"
-                    f"填写的器件名: {self.device}\n{vt_txt}\n"
+                    f"填写的器件名: {self.device}\n{vt_txt}\n{mem_hint}"
                     "请按顺序检查：\n"
                     "1) SWDIO 接 PA13、SWCLK 接 PA14、GND 共地，杜邦线接触良好；\n"
                     "2) 目标板已上电；\n"
@@ -636,6 +667,9 @@ class JLinkBackend:
             if dll is None or not self._ensure_hss_protos(dll):
                 return False, "当前驱动未暴露 JLINK_HSS 接口"
             self.hss_stop()
+            max_mem = self._emu_max_mem_block_unlocked()
+            if max_mem is not None and max_mem < 4096:
+                return False, f"J-Link 探针可用内存不足 ({max_mem} B)，已改用 SWD 块合并轮询"
             n = len(blocks)
             descs = (_HssMemBlockDesc * n)()
             total_payload = 0
@@ -660,6 +694,9 @@ class JLinkBackend:
             self._hss_prev_ts_us = None
             self._hss_ts_accum_us = 0
             self._hss_t_anchor = float(t_anchor)
+            self._hss_period_us = period
+            self._hss_last_progress_mono = time.monotonic()
+            self._hss_glitch_count = 0
             need_buf = max(8192, self._hss_stride * 512)
             if self._hss_read_buf is None or self._hss_read_buf_size < need_buf:
                 self._hss_read_buf = (ctypes.c_ubyte * need_buf)()
@@ -692,15 +729,35 @@ class JLinkBackend:
 
             out: list[tuple[float, list[bytes]]] = []
             blocks = self._hss_blocks
+            now_mono = time.monotonic()
+            wall_step_us = int(max(0.0, now_mono - self._hss_last_progress_mono) * 1_000_000)
+            wall_budget_us = max(60_000_000, wall_step_us + 5_000_000)
+            step_fallback_us = max(1, int(self._hss_period_us))
+            # Allow offline/burst unit batches up to 50ms, while catching probe firmware 53ms-498ms timer skips
+            max_plausible_skip_us = max(50_000, step_fallback_us * 8, wall_step_us + 40_000)
             for off in range(0, full_len, stride):
                 ts_u32 = struct.unpack_from("<I", raw, off)[0]
                 if self._hss_prev_ts_us is None:
                     self._hss_prev_ts_us = ts_u32
                     self._hss_ts_accum_us = 0
+                    self._hss_last_progress_mono = now_mono
                 else:
-                    delta_us = (ts_u32 - self._hss_prev_ts_us) & 0xFFFFFFFF
-                    self._hss_ts_accum_us += delta_us
-                    self._hss_prev_ts_us = ts_u32
+                    raw_delta = (ts_u32 - self._hss_prev_ts_us) & 0xFFFFFFFF
+                    if raw_delta >= 0x80000000 or raw_delta > wall_budget_us or raw_delta > max_plausible_skip_us:
+                        # Backward jitter, counter reset, or probe timer skip ahead of wall clock: step smoothly
+                        if raw_delta > max_plausible_skip_us and raw_delta < 0x80000000:
+                            self._hss_glitch_count += 1
+                        self._hss_ts_accum_us += step_fallback_us
+                        self._hss_prev_ts_us = ts_u32
+                        self._hss_last_progress_mono = now_mono
+                    elif raw_delta == 0:
+                        # Same-ms SW-HSS bursts resolve within a few ms; synthesize cadence only after prolonged stall
+                        if (now_mono - self._hss_last_progress_mono) >= 0.05:
+                            self._hss_ts_accum_us += step_fallback_us
+                    else:
+                        self._hss_ts_accum_us += raw_delta
+                        self._hss_prev_ts_us = ts_u32
+                        self._hss_last_progress_mono = now_mono
                 t_sec = self._hss_t_anchor + self._hss_ts_accum_us * 1e-6
                 pos = off + 4
                 parts: list[bytes] = []
@@ -731,11 +788,18 @@ class JLinkBackend:
             return b""
         dll = self._raw_dll()
         if isinstance(dll, ctypes.CDLL) and callable(getattr(dll, "JLINKARM_ReadMemEx", None)):
+            if _is_side_effect_free_mem(addr, size):
+                a0 = int(addr) & ~3
+                end0 = (int(addr) + int(size) + 3) & ~3
+                sz0 = end0 - a0
+                if sz0 > 0 and _is_side_effect_free_mem(a0, sz0):
+                    buf = (ctypes.c_ubyte * sz0)()
+                    rc = int(dll.JLINKARM_ReadMemEx(a0, sz0, buf, 4))
+                    if rc >= sz0:
+                        off = int(addr) - a0
+                        return bytes(buf[off : off + int(size)])
             buf = (ctypes.c_ubyte * size)()
-            access = 4 if ((addr & 3) == 0 and (size & 3) == 0 and _is_side_effect_free_mem(addr, size)) else 0
-            rc = int(dll.JLINKARM_ReadMemEx(int(addr), int(size), buf, access))
-            if rc < 0 and access != 0:
-                rc = int(dll.JLINKARM_ReadMemEx(int(addr), int(size), buf, 0))
+            rc = int(dll.JLINKARM_ReadMemEx(int(addr), int(size), buf, 0))
             if rc >= size:
                 return bytes(buf[:size])
             if rc > 0:

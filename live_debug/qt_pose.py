@@ -14,6 +14,7 @@ from typing import Callable
 
 import numpy as np
 from PySide6.QtCore import (
+    QLineF,
     QPointF,
     QRectF,
     Qt,
@@ -467,6 +468,28 @@ class PoseCanvasWidget(QWidget):
         self._fps_t0 = time.monotonic()
         self._fps_n = 0
         self._gl = _GLMeshRenderer()
+        self._sphere_geom_cache: dict[int, tuple] = {}
+        self._font_axis = QFont("JetBrains Mono", 9, QFont.Bold)
+        self._font_tick = QFont("JetBrains Mono", 7)
+        self._font_info: tuple[str, QFont] | None = None
+
+    def _get_sphere_geom(self, img_sz: int):
+        cached = self._sphere_geom_cache.get(img_sz)
+        if cached is not None:
+            return cached
+        coords = np.linspace(-1.0, 1.0, img_sz, dtype=np.float32)
+        ug, vg = np.meshgrid(coords, -coords)
+        d2 = ug * ug + vg * vg
+        inside = d2 <= 1.0
+        nz_cam_y = -np.sqrt(np.maximum(0.0, 1.0 - d2))
+        dist_px = (1.0 - np.sqrt(np.maximum(0.0, d2))) * (img_sz * 0.5)
+        alpha_u8 = np.where(inside | (dist_px > -0.7), np.clip(dist_px + 0.65, 0.0, 1.0) * 255.0, 0.0)
+        alpha_u8 = np.clip(alpha_u8, 0.0, 255.0).astype(np.uint8)
+        if len(self._sphere_geom_cache) >= 16:
+            self._sphere_geom_cache.clear()
+        geom = (ug, vg, nz_cam_y, alpha_u8)
+        self._sphere_geom_cache[img_sz] = geom
+        return geom
 
     def cleanup(self) -> None:
         self._gl.cleanup()
@@ -604,7 +627,7 @@ class PoseCanvasWidget(QWidget):
 
         axcol = (QColor("#ef4444"), QColor("#22c55e"), QColor("#38bdf8"))
         ax_ext = span * 1.2
-        p.setFont(QFont("JetBrains Mono", 9, QFont.Bold))
+        p.setFont(self._font_axis)
         for i in range(3):
             lo = np.array(ax_mid)
             hi = np.array(ax_mid)
@@ -619,7 +642,7 @@ class PoseCanvasWidget(QWidget):
 
         # Axis ticks on fixed main world axes (screen-space perpendicular handles any camera R_cam)
         e_ax = (np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]))
-        p.setFont(QFont("JetBrains Mono", 7))
+        p.setFont(self._font_tick)
         p0_scr = np.array(sx(ax_mid))
         for i in range(3):
             p1_scr = np.array(sx(ax_mid + e_ax[i]))
@@ -771,19 +794,29 @@ class PoseCanvasWidget(QWidget):
                 ca_arr, sa_arr = np.cos(ang), np.sin(ang)
 
                 def _draw_circle3d(local_pts: np.ndarray, front_pen: QPen, back_pen: QPen | None) -> None:
-                    world_pts = pos + local_pts @ R.T
-                    sx_pts = [sx(wp) for wp in world_pts]
-                    dy_pts = [proj(wp)[1] - center_cam_y for wp in world_pts]
+                    rel_cam = (pos - cam_center) @ R_ae_Tcam.T + (local_pts @ (R_ae_Tcam @ R).T)
+                    sx_pts = cx + rel_cam[:, 0] * scale
+                    sy_pts = cy - rel_cam[:, 2] * scale
+                    dy_pts = rel_cam[:, 1] - center_cam_y
+                    sx_l = sx_pts.tolist()
+                    sy_l = sy_pts.tolist()
+                    dy_l = dy_pts.tolist()
+                    thresh = 0.02 * half
+                    front_segs: list[QLineF] = []
+                    back_segs: list[QLineF] = []
                     for i in range(n_seg):
                         j = (i + 1) % n_seg
-                        dmid = 0.5 * (dy_pts[i] + dy_pts[j])
-                        if dmid <= 0.02 * half:
-                            p.setPen(front_pen)
+                        seg = QLineF(sx_l[i], sy_l[i], sx_l[j], sy_l[j])
+                        if 0.5 * (dy_l[i] + dy_l[j]) <= thresh:
+                            front_segs.append(seg)
                         elif back_pen is not None:
-                            p.setPen(back_pen)
-                        else:
-                            continue
-                        p.drawLine(QPointF(*sx_pts[i]), QPointF(*sx_pts[j]))
+                            back_segs.append(seg)
+                    if back_segs and back_pen is not None:
+                        p.setPen(back_pen)
+                        p.drawLines(back_segs)
+                    if front_segs:
+                        p.setPen(front_pen)
+                        p.drawLines(front_segs)
 
                 if fill == "实心":
                     # True 3D per-pixel normal shading with symmetric fixed-world studio light
@@ -801,11 +834,7 @@ class PoseCanvasWidget(QWidget):
                         H2 /= h2n
 
                     img_sz = max(16, min(168, int(round(r * 2.0)) + 4))
-                    coords = np.linspace(-1.0, 1.0, img_sz, dtype=np.float32)
-                    ug, vg = np.meshgrid(coords, -coords)
-                    d2 = ug * ug + vg * vg
-                    inside = d2 <= 1.0
-                    nz_cam_y = -np.sqrt(np.maximum(0.0, 1.0 - d2))
+                    ug, vg, nz_cam_y, alpha_u8 = self._get_sphere_geom(img_sz)
 
                     # Outward 3D normal in camera basis (x1 right, y2 into screen, z2 up)
                     dot1 = ug * L1[0] + nz_cam_y * L1[1] + vg * L1[2]
@@ -821,12 +850,10 @@ class PoseCanvasWidget(QWidget):
 
                     rgb = np.array([base_col.red(), base_col.green(), base_col.blue()], dtype=np.float32)
                     col_img = rgb[None, None, :] * diff[:, :, None] + spec[:, :, None] * 255.0
-                    dist_px = (1.0 - np.sqrt(np.maximum(0.0, d2))) * (img_sz * 0.5)
-                    alpha = np.where(inside | (dist_px > -0.7), np.clip(dist_px + 0.65, 0.0, 1.0) * 255.0, 0.0)
 
                     rgba = np.empty((img_sz, img_sz, 4), dtype=np.uint8)
                     rgba[:, :, :3] = np.clip(col_img, 0.0, 255.0).astype(np.uint8)
-                    rgba[:, :, 3] = np.clip(alpha, 0.0, 255.0).astype(np.uint8)
+                    rgba[:, :, 3] = alpha_u8
                     qimg = QImage(rgba.data, img_sz, img_sz, img_sz * 4, QImage.Format_RGBA8888)
                     p.drawImage(QRectF(X - r, Y - r, 2.0 * r, 2.0 * r), qimg)
 
@@ -1017,8 +1044,11 @@ class PoseCanvasWidget(QWidget):
             info += " · 已暂停"
         if self._pv._mesh_pending:
             info += f" · 模型加载中 ({len(self._pv._mesh_pending)})…"
+        fam = str(cfg.get("font_family", "Noto Sans CJK SC"))
+        if self._font_info is None or self._font_info[0] != fam:
+            self._font_info = (fam, QFont(fam, 9))
         p.setPen(muted)
-        p.setFont(QFont(cfg.get("font_family", "Noto Sans CJK SC"), 9))
+        p.setFont(self._font_info[1])
         p.drawText(18, h - 18, info)
         p.end()
         self._paint_gen += 1
@@ -1964,11 +1994,16 @@ class PoseView(QWidget):
         if cur == self._last_bound:
             return
         prev = set(self._last_bound)
-        self._last_bound = cur
         if self._on_ensure_watch is not None:
+            resolved_names: list[str] = []
             for nm in cur:
-                if nm not in prev:
-                    self._on_ensure_watch(nm)
+                if nm in prev:
+                    resolved_names.append(nm)
+                elif self._on_ensure_watch(nm) is not False:
+                    resolved_names.append(nm)
+            self._last_bound = tuple(resolved_names)
+        else:
+            self._last_bound = cur
         if self._on_watch_meta is not None:
             self._on_watch_meta()
 

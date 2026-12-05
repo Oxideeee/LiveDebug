@@ -77,7 +77,7 @@
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/Oxideeee/LiveDebug.git
+git clone https://github.com/RoboMaster-DTS/LiveDebug.git
 cd LiveDebug
 
 # 2. 安装核心依赖（已包含离线 Mock 模式）
