@@ -8,8 +8,8 @@
 #endif
 
 #define AppName "Live Debug"
-#define AppPublisher "SUT-DTS"
-#define AppURL "https://github.com/SUT-DTS/LiveDebug"
+#define AppPublisher "Oxideeee"
+#define AppURL "https://github.com/Oxideeee/LiveDebug"
 #define AppExeName "live-debug.exe"
 
 [Setup]

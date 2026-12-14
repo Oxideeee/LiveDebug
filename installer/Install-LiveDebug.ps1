@@ -23,7 +23,7 @@ public class LiveDebugProcCapture {
 "@
 }
 
-$ZipUrl = "https://codeload.github.com/SUT-DTS/LiveDebug/zip/refs/heads/main"
+$ZipUrl = "https://codeload.github.com/Oxideeee/LiveDebug/zip/refs/heads/main"
 $JLinkUrl = "https://www.segger.com/downloads/jlink/"
 $TsinghuaMirror = "https://pypi.tuna.tsinghua.edu.cn/simple"
 $TsinghuaHost = "pypi.tuna.tsinghua.edu.cn"
@@ -520,7 +520,7 @@ $btnInstall.Add_Click({
         } else {
             $tmpZip = Join-Path $env:TEMP ("LiveDebug_" + [Guid]::NewGuid().ToString("N") + ".zip")
             $tmpExt = Join-Path $env:TEMP ("LiveDebugExt_" + [Guid]::NewGuid().ToString("N"))
-            Write-Log "正在从 SUT-DTS/LiveDebug 下载最新源码包..." 26
+            Write-Log "正在从 Oxideeee/LiveDebug 下载最新源码包..." 26
             Invoke-WebDownloadAsync -Url $ZipUrl -OutFile $tmpZip -BasePct 26 -MaxPct 40
             Write-Log "正在解压安装文件..." 42
             Expand-Archive -Path $tmpZip -DestinationPath $tmpExt -Force

@@ -4769,7 +4769,7 @@ def main() -> None:
         try:
             import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SUT-DTS.LiveDebug")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Oxideeee.LiveDebug")
         except Exception:  # noqa: BLE001
             pass
 

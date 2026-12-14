@@ -19,7 +19,7 @@ from typing import Callable, Sequence
 
 from . import __version__
 
-GITHUB_OWNER = "SUT-DTS"
+GITHUB_OWNER = "Oxideeee"
 GITHUB_REPO = "LiveDebug"
 OFFICIAL_REPO_WEB_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
 OFFICIAL_GIT_URL = f"{OFFICIAL_REPO_WEB_URL}.git"
@@ -30,8 +30,8 @@ RAW_INIT_URL = f"https://raw.githubusercontent.com/{GITHUB_OWNER}/{GITHUB_REPO}/
 MAIN_ZIP_URL = f"https://codeload.github.com/{GITHUB_OWNER}/{GITHUB_REPO}/zip/refs/heads/main"
 
 _LEGACY_REPO_FRAGMENTS = (
-    "github.com/oxideeee/livedebug",
-    "github.com:oxideeee/livedebug",
+    "github.com/sut-dts/livedebug",
+    "github.com:sut-dts/livedebug",
     "github.com/robomaster-dts/livedebug",
     "github.com:robomaster-dts/livedebug",
 )
@@ -146,7 +146,7 @@ def _is_legacy_repo_url(url: str) -> bool:
 
 
 def _resolve_git_remote(app_root: Path) -> tuple[str, str]:
-    """Return (remote_name_to_use, effective_url), upgrading legacy Oxideeee remote."""
+    """Return (remote_name_to_use, effective_url), upgrading legacy org remotes."""
     if not shutil.which("git"):
         return "origin", OFFICIAL_GIT_URL
     res = _run_git(["remote", "get-url", "origin"], app_root, timeout=5.0)

@@ -1,5 +1,5 @@
 <h1 align="center">
-  <a href="https://github.com/SUT-DTS/LiveDebug/releases">
+  <a href="https://github.com/Oxideeee/LiveDebug/releases">
     <img src="assets/icon.png" width="144" height="144" alt="LiveDebug Logo" /><br>
   </a>
 </h1>
@@ -10,7 +10,7 @@
   <a href="#-installation">Installation</a> |
   <a href="#-screenshots">Screenshots</a> |
   <a href="#-key-features">Features</a> |
-  <a href="https://github.com/SUT-DTS/LiveDebug/issues">Feedback</a>
+  <a href="https://github.com/Oxideeee/LiveDebug/issues">Feedback</a>
 </p>
 
 <div align="center">
@@ -23,9 +23,9 @@
 </div>
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-v0.2.2-0EA5E9?style=flat-square)](https://github.com/SUT-DTS/LiveDebug/releases)
+[![Version](https://img.shields.io/badge/Version-v0.2.2-0EA5E9?style=flat-square)](https://github.com/Oxideeee/LiveDebug/releases)
 [![Probes](https://img.shields.io/badge/Probes-J--Link%20%C2%B7%20CMSIS--DAP%20%C2%B7%20ST--Link%20%C2%B7%20probe--rs%20%C2%B7%20OpenOCD-14B8A6?style=flat-square)](#-multi-probe-support--workspace)
-[![GitHub Stars](https://img.shields.io/github/stars/SUT-DTS/LiveDebug?style=flat-square&logo=github&color=F59E0B)](https://github.com/SUT-DTS/LiveDebug/stargazers)
+[![GitHub Stars](https://img.shields.io/github/stars/Oxideeee/LiveDebug?style=flat-square&logo=github&color=F59E0B)](https://github.com/Oxideeee/LiveDebug/stargazers)
 [![License](https://img.shields.io/badge/License-MIT-6366F1?style=flat-square)](LICENSE)
 
 </div>
@@ -88,7 +88,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 - 🔌 **Multi-Probe Routing**: Switch seamlessly between `SEGGER J-Link`, `CMSIS-DAP / DAPLink`, `ST-Link`, `probe-rs`, `OpenOCD`, `pyOCD`, and remote `GDB Server`, with one-click probe discovery and `.livedebug` portable project files.
 - 📡 **Cross-Probe SEGGER RTT**: Full bidirectional ANSI terminal + command history across **J-Link Native RTT** and **universal SWD `_SEGGER_RTT` ring buffers** (`ST-Link` / `CMSIS-DAP` / `OpenOCD` / `pyOCD`), plus **JustFloat** / **Fixed** binary stream decoding into `rtt.ch*` virtual channels for live waveforms, FFT, and Time Machine.
 - 🤖 **Local AI / MCP Bridge & Closed-Loop Engine**: Localhost-only (`127.0.0.1`) HTTP + MCP bridge (`python -m live_debug.mcp` stdio & Streamable HTTP `/mcp`) with 18 `ld_*` tools to inspect DWARF declarations, SVD peripherals, HardFault frames, RTT logs, FFT metrics, and orchestrate 3D/Waveform layouts. Includes built-in **Sine / Square / Chirp / AST-safe Expr / LQR / `.npz` MLP** generators plus high-speed **`POST /controller/step`** for external PyTorch/ONNX policies — protected by **Scheme X** (`shadow` virtual plots by default, explicit RAM-write unlock, `[min, max]` hard clamps, watchdog timeout downgrade, and one-click Emergency Stop).
-- 🪟 **Multi-Window M3 Stage**: Detachable snap-to-edge subwindows, 12 curated themes, custom blurred backgrounds, and silent startup update checks from `SUT-DTS/LiveDebug`.
+- 🪟 **Multi-Window M3 Stage**: Detachable snap-to-edge subwindows, 12 curated themes, custom blurred backgrounds, and silent startup update checks from `Oxideeee/LiveDebug`.
 
 ---
 
@@ -139,7 +139,7 @@ Measured on real **`STM32F407IG`** (`Linux x86_64`, USB 12 Mbps FS, `PollPacer` 
 Run in PowerShell to launch the GUI installer (auto-installs 64-bit Python 3.12 via `winget` if missing, defaults to Tsinghua PyPI mirror with automatic official PyPI fallback, and streams live logs):
 
 ```powershell
-irm https://raw.githubusercontent.com/SUT-DTS/LiveDebug/main/installer/Install-LiveDebug.ps1 | iex
+irm https://raw.githubusercontent.com/Oxideeee/LiveDebug/main/installer/Install-LiveDebug.ps1 | iex
 ```
 
 Or if you already downloaded the archive, extract and double-click **`Install-LiveDebug.bat`**.
@@ -154,7 +154,7 @@ python install_wizard.py
 python install_wizard.py --prefix D:\LiveDebug --yes
 
 # Manual editable install
-git clone https://github.com/SUT-DTS/LiveDebug.git
+git clone https://github.com/Oxideeee/LiveDebug.git
 cd LiveDebug
 pip install -e ".[jlink]"
 python main.py
@@ -180,7 +180,7 @@ iscc packaging/windows_installer.iss
 ## Linux (x86_64 / ARM64)
 
 ```bash
-git clone https://github.com/SUT-DTS/LiveDebug.git
+git clone https://github.com/Oxideeee/LiveDebug.git
 cd LiveDebug
 
 # Option A: Interactive GUI / CLI wizard (installs isolated .venv & app menu shortcut)
@@ -198,7 +198,7 @@ make app                   # Builds dist/live-debug via PyInstaller
 
 ## Software Updates
 
-- **Built-in Auto-Updater**: Checks `SUT-DTS/LiveDebug` silently on startup (no popup if up to date); triggers interactive one-click upgrade when a newer release/commit is available.
+- **Built-in Auto-Updater**: Checks `Oxideeee/LiveDebug` silently on startup (no popup if up to date); triggers interactive one-click upgrade when a newer release/commit is available.
 - **Manual Git Update**: `git pull --ff-only origin main`
 
 ---
@@ -240,7 +240,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # Contributors
 
-CHY maintains LiveDebug. Codex assisted with the [AI collaboration guidelines](AGENTS.md).
+CHY maintains LiveDebug. Codex assisted with the [AI collaboration guidelines](AGENTS.md), and Gemini assisted with repository migration and maintenance.
 
 ---
 

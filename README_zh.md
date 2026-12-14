@@ -1,5 +1,5 @@
 <h1 align="center">
-  <a href="https://github.com/SUT-DTS/LiveDebug/releases">
+  <a href="https://github.com/Oxideeee/LiveDebug/releases">
     <img src="assets/icon.png" width="144" height="144" alt="LiveDebug Logo" /><br>
   </a>
 </h1>
@@ -10,7 +10,7 @@
   <a href="#-快速安装">快速安装</a> |
   <a href="#-界面预览">界面预览</a> |
   <a href="#-核心特性">核心特性</a> |
-  <a href="https://github.com/SUT-DTS/LiveDebug/issues">问题反馈</a>
+  <a href="https://github.com/Oxideeee/LiveDebug/issues">问题反馈</a>
 </p>
 
 <div align="center">
@@ -23,9 +23,9 @@
 </div>
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-v0.2.2-0EA5E9?style=flat-square)](https://github.com/SUT-DTS/LiveDebug/releases)
+[![Version](https://img.shields.io/badge/Version-v0.2.2-0EA5E9?style=flat-square)](https://github.com/Oxideeee/LiveDebug/releases)
 [![Probes](https://img.shields.io/badge/Probes-J--Link%20%C2%B7%20CMSIS--DAP%20%C2%B7%20ST--Link%20%C2%B7%20probe--rs%20%C2%B7%20OpenOCD-14B8A6?style=flat-square)](#-多探针与工程工作区)
-[![GitHub Stars](https://img.shields.io/github/stars/SUT-DTS/LiveDebug?style=flat-square&logo=github&color=F59E0B)](https://github.com/SUT-DTS/LiveDebug/stargazers)
+[![GitHub Stars](https://img.shields.io/github/stars/Oxideeee/LiveDebug?style=flat-square&logo=github&color=F59E0B)](https://github.com/Oxideeee/LiveDebug/stargazers)
 [![License](https://img.shields.io/badge/License-MIT-6366F1?style=flat-square)](LICENSE)
 
 </div>
@@ -139,7 +139,7 @@
 在 PowerShell 中执行以下一行命令即可启动图形安装器（自动检测/通过 `winget` 安装 64 位 Python 3.12、**默认启用清华 PyPI 镜像加速且失败自动回退官方源**、实时流式显示下载日志并创建桌面快捷方式与卸载脚本）：
 
 ```powershell
-irm https://raw.githubusercontent.com/SUT-DTS/LiveDebug/main/installer/Install-LiveDebug.ps1 | iex
+irm https://raw.githubusercontent.com/Oxideeee/LiveDebug/main/installer/Install-LiveDebug.ps1 | iex
 ```
 
 若已下载仓库压缩包，解压后直接双击根目录 **`Install-LiveDebug.bat`** 即可。
@@ -154,7 +154,7 @@ python install_wizard.py
 python install_wizard.py --prefix D:\LiveDebug --yes
 
 # 手动克隆安装
-git clone https://github.com/SUT-DTS/LiveDebug.git
+git clone https://github.com/Oxideeee/LiveDebug.git
 cd LiveDebug
 pip install -e ".[jlink]"
 python main.py
@@ -180,7 +180,7 @@ iscc packaging/windows_installer.iss
 ## Linux（x86_64 / ARM64）
 
 ```bash
-git clone https://github.com/SUT-DTS/LiveDebug.git
+git clone https://github.com/Oxideeee/LiveDebug.git
 cd LiveDebug
 
 # 方式 A：图形/终端安装向导（自选目录、创建独立 .venv 与桌面菜单）
@@ -198,7 +198,7 @@ make app                   # PyInstaller 输出 dist/live-debug
 
 ## 软件更新
 
-- **内置自动更新**：每次启动后台静默检测 `SUT-DTS/LiveDebug`，仅发现新版时弹窗提示一键升级；也可在 `⚙ 设置 -> 采集与存储 -> 立即检查更新` 手动触发。
+- **内置自动更新**：每次启动后台静默检测 `Oxideeee/LiveDebug`，仅发现新版时弹窗提示一键升级；也可在 `⚙ 设置 -> 采集与存储 -> 立即检查更新` 手动触发。
 - **Git 手动更新**：`git pull --ff-only origin main`
 
 ---
@@ -240,7 +240,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # 贡献者
 
-CHY 维护 LiveDebug，Codex 协助编写了 [AI 协作规范](AGENTS.md)。
+CHY 维护 LiveDebug，Codex 协助编写了 [AI 协作规范](AGENTS.md)，Gemini 协助完成了仓库迁移与相关维护。
 
 ---
 

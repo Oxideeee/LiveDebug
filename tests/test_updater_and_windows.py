@@ -28,9 +28,13 @@ from live_debug.qt_app import LiveDebugMainWindow, _resolve_app_icon
 from live_debug.qt_dialogs import SettingsDialog, UpdateDialog
 from live_debug.qt_theme import show_message_box
 from live_debug.updater import (
+    GITHUB_OWNER,
+    OFFICIAL_GIT_URL,
     UpdateApplyResult,
     UpdateInfo,
     _check_github_api_update,
+    _is_legacy_repo_url,
+    _resolve_git_remote,
     _safe_extract_github_zip,
     apply_update,
     check_for_updates,
@@ -185,6 +189,46 @@ class TestUpdaterCore(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(RuntimeError):
                 _safe_extract_github_zip(bad_buf.getvalue(), Path(td))
+
+    def test_legacy_sut_dts_remote_migrates_to_oxideeee(self) -> None:
+        self.assertEqual(GITHUB_OWNER, "Oxideeee")
+        self.assertEqual(OFFICIAL_GIT_URL, "https://github.com/Oxideeee/LiveDebug.git")
+        self.assertTrue(_is_legacy_repo_url("https://github.com/SUT-DTS/LiveDebug.git"))
+        self.assertTrue(_is_legacy_repo_url("git@github.com:SUT-DTS/LiveDebug.git"))
+        self.assertTrue(_is_legacy_repo_url("https://github.com/Robomaster-DTS/LiveDebug.git"))
+        self.assertFalse(_is_legacy_repo_url(OFFICIAL_GIT_URL))
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            remote = base / "remote.git"
+            _git(base, "init", "--bare", str(remote))
+            author = base / "author"
+            _git(base, "clone", str(remote), str(author))
+            _git(author, "checkout", "-b", "main")
+            (author / "live_debug").mkdir()
+            (author / "live_debug" / "__init__.py").write_text('__version__ = "0.2.2"\n', encoding="utf-8")
+            _git(author, "add", ".")
+            _git(author, "commit", "-m", "基础版本")
+            _git(author, "push", "-u", "origin", "main")
+            _git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
+
+            client = base / "client"
+            _git(base, "clone", str(remote), str(client))
+            _git(client, "remote", "set-url", "origin", "https://github.com/SUT-DTS/LiveDebug.git")
+            self.assertEqual(_resolve_git_remote(client), ("origin", OFFICIAL_GIT_URL))
+
+            (author / "live_debug" / "__init__.py").write_text('__version__ = "0.2.3"\n', encoding="utf-8")
+            _git(author, "add", ".")
+            _git(author, "commit", "-m", "迁移新仓库")
+            _git(author, "push", "origin", "main")
+
+            with patch("live_debug.updater.OFFICIAL_GIT_URL", str(remote)):
+                info = check_for_updates(client, current_version="0.2.2")
+                self.assertTrue(info.has_update)
+                res = apply_update(info, client)
+                self.assertTrue(res.success, msg=res.error)
+                self.assertEqual(_git(client, "remote", "get-url", "origin"), str(remote))
+                self.assertIn("0.2.3", (client / "live_debug" / "__init__.py").read_text(encoding="utf-8"))
 
 
 class TestWindowsAdaptationAndUI(unittest.TestCase):
@@ -443,9 +487,11 @@ class TestInstallWizard(unittest.TestCase):
         ps1_text = ps1_bytes.decode("utf-8-sig")
         self.assertIn("Invoke-LoggedProcess", ps1_text)
         self.assertIn("LiveDebugProcCapture", ps1_text)
+        self.assertIn("https://codeload.github.com/Oxideeee/LiveDebug/zip/refs/heads/main", ps1_text)
         self.assertIn("pypi.tuna.tsinghua.edu.cn/simple", ps1_text)
         self.assertIn("$chkMirror.Checked = $true", ps1_text)
         self.assertIn("sys.maxsize > 2**32", ps1_text)
+        self.assertIn("https://github.com/Oxideeee/LiveDebug", iss.decode("utf-8-sig"))
 
     def test_pyproject_uses_pep639_license_metadata(self) -> None:
         import tomllib
