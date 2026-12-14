@@ -589,6 +589,58 @@ class TestInstallWizard(unittest.TestCase):
             self.assertTrue(Path(log_path).is_file())
             self.assertIn("QtWidgets", Path(log_path).read_text(encoding="utf-8"))
 
+    def test_qt_app_main_handles_none_stdio_without_sys_shadowing(self) -> None:
+        from live_debug import qt_app
+
+        opened_streams: list = []
+
+        class _FakeApp:
+            def __init__(self, argv):
+                self.argv = argv
+
+            def setApplicationName(self, _n):  # noqa: N802
+                return None
+
+            def setApplicationDisplayName(self, _n):  # noqa: N802
+                return None
+
+            def setDesktopFileName(self, _n):  # noqa: N802
+                return None
+
+            def setWindowIcon(self, _i):  # noqa: N802
+                return None
+
+            def exec(self):
+                return 0
+
+        class _FakeWin:
+            def __init__(self, **_kw):
+                pass
+
+            def show(self):
+                return None
+
+        orig_out, orig_err = qt_app.sys.stdout, qt_app.sys.stderr
+        try:
+            with patch.object(qt_app.sys, "stdout", None), patch.object(
+                qt_app.sys, "stderr", None
+            ), patch.object(qt_app.sys, "argv", ["live-debug", "--probe", "mock"]), patch.object(
+                qt_app, "QApplication", _FakeApp
+            ), patch.object(qt_app, "LiveDebugMainWindow", _FakeWin):
+                with self.assertRaises(SystemExit) as cm:
+                    qt_app.main()
+                self.assertEqual(cm.exception.code, 0)
+                if qt_app.sys.stdout is not None and qt_app.sys.stdout is not orig_out:
+                    opened_streams.append(qt_app.sys.stdout)
+                if qt_app.sys.stderr is not None and qt_app.sys.stderr is not orig_err:
+                    opened_streams.append(qt_app.sys.stderr)
+        finally:
+            for st in opened_streams:
+                try:
+                    st.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()

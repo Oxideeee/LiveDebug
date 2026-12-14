@@ -4765,8 +4765,6 @@ def main() -> None:
     if not proj_path and str(args.project_pos or "").strip().lower().endswith(".livedebug"):
         proj_path = str(args.project_pos).strip()
 
-    import sys
-
     if os.name == "nt":
         try:
             import ctypes
