@@ -238,6 +238,12 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 ---
 
+# Contributors
+
+CHY maintains LiveDebug. Codex assisted with the [AI collaboration guidelines](AGENTS.md).
+
+---
+
 # 📄 License
 
 Released under the [MIT License](LICENSE). Bundled pure-Python fallback libraries in `live_debug/vendor/` retain their original licenses: [LICENSE.pyelftools](live_debug/vendor/LICENSE.pyelftools) (Public Domain / Unlicense) and [LICENSE.pylink.md](live_debug/vendor/LICENSE.pylink.md) (Apache License 2.0).

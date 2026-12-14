@@ -238,6 +238,12 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 ---
 
+# 贡献者
+
+CHY 维护 LiveDebug，Codex 协助编写了 [AI 协作规范](AGENTS.md)。
+
+---
+
 # 📄 开源许可
 
 本项目采用 [MIT License](LICENSE) 开源。`live_debug/vendor/` 中内置的纯 Python 回退库保留各自原始许可证：[LICENSE.pyelftools](live_debug/vendor/LICENSE.pyelftools)（Public Domain / Unlicense）与 [LICENSE.pylink.md](live_debug/vendor/LICENSE.pylink.md)（Apache License 2.0）。
