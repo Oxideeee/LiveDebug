@@ -529,6 +529,66 @@ class TestInstallWizard(unittest.TestCase):
             self.assertEqual((icon256 / "live-debug.png").read_bytes(), (root / "assets" / "icon.png").read_bytes())
             self.assertEqual((icon_svg / "live-debug.svg").read_bytes(), (root / "assets" / "icon.svg").read_bytes())
 
+    def test_windows_launchers_encoding_direct_pythonw_and_startup_log(self) -> None:
+        import base64
+        from types import SimpleNamespace
+        import install_wizard
+        import main as entry_main
+
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "中文目录" / "LiveDebug"
+            scripts = target / ".venv" / "Scripts"
+            scripts.mkdir(parents=True)
+            py_exe = scripts / "python.exe"
+            pyw_exe = scripts / "pythonw.exe"
+            py_exe.write_bytes(b"")
+            pyw_exe.write_bytes(b"")
+            (target / "assets").mkdir()
+            (target / "assets" / "icon.ico").write_bytes(b"ico")
+            (target / "main.py").write_text("", encoding="utf-8")
+
+            ps_calls: list[list[str]] = []
+
+            def _fake_subproc_run(cmd, **_kw):
+                ps_calls.append(list(cmd))
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            desk_dir = Path(td) / "Desktop"
+            with patch.dict(os.environ, {"APPDATA": str(Path(td) / "AppData")}), patch.object(
+                install_wizard.subprocess, "run", side_effect=_fake_subproc_run
+            ), patch("install_wizard._windows_desktop_dir", return_value=desk_dir):
+                vbs, _uninst = install_wizard._setup_windows_launchers(
+                    target,
+                    py_exe,
+                    create_desktop=True,
+                    create_menu=False,
+                    log_cb=lambda _m: None,
+                    force_shortcuts=True,
+                )
+
+            vbs_bytes = vbs.read_bytes()
+            self.assertTrue(vbs_bytes.startswith(b"\xff\xfe"), "VBS must use UTF-16LE BOM for non-ASCII Windows paths")
+            self.assertIn("pythonw.exe", vbs_bytes.decode("utf-16"))
+            bat_text = (target / "LiveDebug.bat").read_text(encoding="utf-8")
+            self.assertIn("chcp 65001 >nul", bat_text)
+
+            enc_cmds = [c for c in ps_calls if "-EncodedCommand" in c]
+            self.assertTrue(enc_cmds)
+            decoded_ps = base64.b64decode(enc_cmds[0][-1]).decode("utf-16-le")
+            self.assertIn(f'$sc.TargetPath = "{pyw_exe}"', decoded_ps)
+            self.assertIn("main.py", decoded_ps)
+
+            # Startup error handler records traceback when sys.stderr is None (pythonw.exe)
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(Path(td) / "cfg")}), patch.object(
+                entry_main.sys, "stderr", None
+            ):
+                log_path = entry_main._report_startup_error(
+                    ImportError("DLL load failed while importing QtWidgets"),
+                    "Traceback...\nImportError: DLL load failed while importing QtWidgets\n",
+                )
+            self.assertTrue(Path(log_path).is_file())
+            self.assertIn("QtWidgets", Path(log_path).read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

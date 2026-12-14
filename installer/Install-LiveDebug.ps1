@@ -601,8 +601,14 @@ $btnInstall.Add_Click({
         Write-Log "安装成功！位置：$targetDir" 100
         [System.Windows.Forms.MessageBox]::Show("Live Debug 已安装至：`n$targetDir`n`n可通过桌面快捷方式「Live Debug」直接启动。", "安装完成") | Out-Null
         if ($chkLaunch.Checked) {
-            $vbs = Join-Path $targetDir "Launch-LiveDebug.vbs"
-            if (Test-Path $vbs) { Start-Process "wscript.exe" -ArgumentList "`"$vbs`"" }
+            $venvPyw = Join-Path $venvDir "Scripts\pythonw.exe"
+            $mainPy = Join-Path $targetDir "main.py"
+            if ((Test-Path $venvPyw) -and (Test-Path $mainPy)) {
+                Start-Process -FilePath $venvPyw -ArgumentList "`"$mainPy`"" -WorkingDirectory $targetDir
+            } else {
+                $vbs = Join-Path $targetDir "Launch-LiveDebug.vbs"
+                if (Test-Path $vbs) { Start-Process "wscript.exe" -ArgumentList "`"$vbs`"" -WorkingDirectory $targetDir }
+            }
         }
         $script:IsInstalling = $false
         $form.Close()

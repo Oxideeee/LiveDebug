@@ -6,10 +6,71 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+
+
+def _ensure_stdio_streams() -> None:
+    """Guard against sys.stdout/stderr being None under pythonw.exe on Windows."""
+    if sys.stdout is None:
+        try:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            pass
+    if sys.stderr is None:
+        try:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            pass
+
+
+def _startup_log_path() -> str:
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "live_debug", "startup_error.log")
+
+
+def _report_startup_error(exc: BaseException, tb_text: str) -> str:
+    """Persist startup traceback to disk and show a native Windows alert when consoleless."""
+    log_file = _startup_log_path()
+    try:
+        os.makedirs(os.path.dirname(log_file), exist_ok=True)
+        with open(log_file, "w", encoding="utf-8") as fh:
+            fh.write(f"Python: {sys.executable}\n")
+            fh.write(f"Version: {sys.version}\n")
+            fh.write(f"CWD: {os.getcwd()}\n\n")
+            fh.write(tb_text)
+    except OSError:
+        log_file = ""
+
+    hint = ""
+    low = tb_text.lower()
+    if os.name == "nt" and ("dll load failed" in low or "pyside6" in low or "shiboken6" in low):
+        hint = (
+            "常见原因：系统缺少 Microsoft Visual C++ 2015–2022 (x64) 运行库，"
+            "或当前 Python/.venv 中的 PySide6 安装不完整。\n\n"
+        )
+
+    msg = f"Live Debug 启动失败：\n{exc}\n\n{hint}"
+    if log_file:
+        msg += f"详细错误日志已保存至：\n{log_file}\n\n"
+    msg += tb_text[-1200:]
+
+    if sys.stderr is not None and sys.stderr.name != os.devnull:
+        sys.stderr.write(tb_text + "\n")
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(0, msg, "Live Debug 启动失败", 0x10)
+        except Exception:  # noqa: BLE001
+            pass
+    return log_file
 
 
 def _pyside6_candidates() -> list[str]:
@@ -48,9 +109,9 @@ def _ensure_pyside6() -> None:
     if getattr(sys, "frozen", False):
         return
     try:
-        import PySide6  # noqa: F401
+        from PySide6 import QtWidgets  # noqa: F401
         return
-    except ImportError:
+    except Exception:  # noqa: BLE001
         pass
     if os.environ.get("LIVE_DEBUG_REEXEC"):
         return
@@ -69,7 +130,7 @@ def _ensure_pyside6() -> None:
         else:
             try:
                 ok = subprocess.run(
-                    [cand, "-c", "import PySide6"],
+                    [cand, "-c", "from PySide6 import QtWidgets"],
                     capture_output=True,
                     timeout=10,
                     **extra_kw,
@@ -84,10 +145,16 @@ def _ensure_pyside6() -> None:
         os.execve(cand, cmd, env)
 
 
-_ensure_pyside6()
-
-from live_debug.app import main  # noqa: E402
-
 if __name__ == "__main__":
     mp.freeze_support()
-    main()
+    _ensure_stdio_streams()
+    try:
+        _ensure_pyside6()
+        from live_debug.app import main  # noqa: E402
+
+        main()
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001
+        _report_startup_error(exc, traceback.format_exc())
+        raise SystemExit(1) from exc

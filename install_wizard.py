@@ -8,6 +8,7 @@ and headless/CLI mode (``--prefix /path/to/LiveDebug --yes``).
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import shlex
 import shutil
@@ -237,6 +238,7 @@ def _setup_windows_launchers(
     create_desktop: bool,
     create_menu: bool,
     log_cb: Callable[[str], None],
+    force_shortcuts: bool = False,
 ) -> tuple[Path, Path]:
     pyw = py_exe.with_name("pythonw.exe")
     runner = pyw if pyw.is_file() else py_exe
@@ -245,15 +247,17 @@ def _setup_windows_launchers(
 
     vbs_path = target_dir / "Launch-LiveDebug.vbs"
     vbs_text = (
-        'Set sh = CreateObject("WScript.Shell")\n'
-        f'sh.CurrentDirectory = "{str(target_dir)}"\n'
-        f'sh.Run """{str(runner)}"" ""{str(main_py)}""", 0, False\n'
+        'Set sh = CreateObject("WScript.Shell")\r\n'
+        f'sh.CurrentDirectory = "{str(target_dir)}"\r\n'
+        f'sh.Run """{str(runner)}"" ""{str(main_py)}""", 0, False\r\n'
     )
-    vbs_path.write_text(vbs_text, encoding="utf-8")
+    # wscript.exe parses UTF-8 as ANSI/GBK on Chinese Windows; UTF-16LE BOM handles all paths
+    vbs_path.write_text(vbs_text, encoding="utf-16")
 
     bat_path = target_dir / "LiveDebug.bat"
     bat_path.write_text(
         "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
         f'cd /d "{str(target_dir)}"\r\n'
         f'start "" "{str(runner)}" "{str(main_py)}" %*\r\n',
         encoding="utf-8",
@@ -286,22 +290,33 @@ def _setup_windows_launchers(
 
     def _mk_lnk(lnk: Path) -> None:
         lnk.parent.mkdir(parents=True, exist_ok=True)
-        ps_cmd = (
-            '$ws = New-Object -ComObject WScript.Shell; '
-            f'$sc = $ws.CreateShortcut("{str(lnk)}"); '
-            f'$sc.TargetPath = "{str(vbs_path)}"; '
-            f'$sc.WorkingDirectory = "{str(target_dir)}"; '
-            '$sc.Description = "Live Debug - 嵌入式实时波形与 3D 调试工具"; '
-            + (f'$sc.IconLocation = "{str(icon_ico)}"; ' if icon_ico.is_file() else "")
-            + "$sc.Save()"
-        )
+        # Launch pythonw.exe directly when present so hijacked .vbs associations or WSH policies cannot block startup
+        if runner.name.lower() == "pythonw.exe":
+            sc_target = str(runner)
+            sc_args = f'"{str(main_py)}"'
+        else:
+            wscript_exe = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "wscript.exe"
+            sc_target = str(wscript_exe) if wscript_exe.is_file() else "wscript.exe"
+            sc_args = f'"{str(vbs_path)}"'
+        ps_lines = [
+            '$ws = New-Object -ComObject WScript.Shell',
+            f'$sc = $ws.CreateShortcut("{str(lnk)}")',
+            f'$sc.TargetPath = "{sc_target}"',
+            f'$sc.Arguments = \'{sc_args.replace(chr(39), chr(39) * 2)}\'',
+            f'$sc.WorkingDirectory = "{str(target_dir)}"',
+            '$sc.Description = "Live Debug - 嵌入式实时波形与 3D 调试工具"',
+        ]
+        if icon_ico.is_file():
+            ps_lines.append(f'$sc.IconLocation = "{str(icon_ico)}"')
+        ps_lines.append('$sc.Save()')
+        encoded = base64.b64encode("\n".join(ps_lines).encode("utf-16-le")).decode("ascii")
         subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
             capture_output=True,
             check=False,
         )
 
-    if os.name == "nt":
+    if os.name == "nt" or force_shortcuts:
         if create_desktop:
             _mk_lnk(desktop_lnk)
             log_cb(f"已创建桌面快捷方式：{desktop_lnk}")

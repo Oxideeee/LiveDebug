@@ -4361,6 +4361,16 @@ def main() -> None:
     import argparse
 
     mp.freeze_support()
+    if sys.stdout is None:
+        try:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            pass
+    if sys.stderr is None:
+        try:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            pass
 
     parser = argparse.ArgumentParser(description="live_debug GUI")
     parser.add_argument("project_pos", nargs="?", default="", help="Optional .livedebug project file")
