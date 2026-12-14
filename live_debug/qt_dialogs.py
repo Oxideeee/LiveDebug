@@ -710,6 +710,10 @@ class SymbolPaletteDialog(QDialog):
         sz_txt = f"{var.bit_size}b" if var.bit_size > 0 else str(var.size)
         cols = [var.name, addr_txt, sz_txt, type_label(var)]
         item = QTreeWidgetItem(self.tree, cols) if parent is None else QTreeWidgetItem(parent, cols)
+        if getattr(var, "decl_file", ""):
+            loc = f"{var.decl_file}:{var.decl_line}" if getattr(var, "decl_line", 0) > 0 else var.decl_file
+            for col_i in range(4):
+                item.setToolTip(col_i, f"源码定义: {loc}")
         self._nodes[id(item)] = var
         if expandable(var):
             item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)

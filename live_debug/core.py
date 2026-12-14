@@ -3015,6 +3015,10 @@ def refine_vars_with_dwarf(symbols: list[Var], d: dict) -> tuple[int, int, int, 
         var = by_name.get(name)
         if var is None:
             continue
+        if getattr(node, "decl_file", ""):
+            var.decl_file = str(node.decl_file)
+        if getattr(node, "decl_line", 0):
+            var.decl_line = int(node.decl_line)
         if node.kind in ("struct", "union"):
             var.is_struct = True
             var.is_ptr = False

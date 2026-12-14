@@ -346,6 +346,8 @@ class Var:
     bit_size: int = 0
     enum_map: dict[int, str] | None = None
     fmt: str = "auto"
+    decl_file: str = ""
+    decl_line: int = 0
 
     @property
     def is_dynamic_ptr(self) -> bool:
@@ -924,6 +926,7 @@ class MockBackend:
     _RTT_DOWN0_SIZE = 512
 
     def __init__(self) -> None:
+        self._io_lock = threading.RLock()
         self._mem: dict[int, bytearray] = {}
         self._vars: dict[str, Var] = {}
         self._t0 = time.monotonic()
@@ -1446,6 +1449,10 @@ class MockBackend:
         return bool(self._halted)
 
     def tick(self) -> None:
+        with self._io_lock:
+            self._tick_locked()
+
+    def _tick_locked(self) -> None:
         if self._halted:
             return
         self._pump_mock_rtt()
@@ -1532,6 +1539,10 @@ class MockBackend:
                 struct.pack_into("<f", self._mem[rv.addr], 0, val)
 
     def read(self, addr: int, size: int) -> bytes:
+        with self._io_lock:
+            return self._read_locked(addr, size)
+
+    def _read_locked(self, addr: int, size: int) -> bytes:
         if (
             self._connected
             and not self._halted
@@ -1559,6 +1570,10 @@ class MockBackend:
         return {id(r): self.read(r.addr, r.size) for r in regions}
 
     def write(self, addr: int, data: bytes) -> None:
+        with self._io_lock:
+            self._write_locked(addr, data)
+
+    def _write_locked(self, addr: int, data: bytes) -> None:
         buf = self._mem.get(addr)
         wrote_done = False
         if buf is not None and len(buf) >= len(data):

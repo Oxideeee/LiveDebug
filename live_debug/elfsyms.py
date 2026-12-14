@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Sequence
 
@@ -30,6 +30,8 @@ class TypeNode:
     enum_map: dict[int, str] = field(default_factory=dict)  # {int_val: enumerator_name}
     bit_offset: int | None = None  # LSB offset inside storage unit when bit_size > 0
     bit_size: int = 0  # bitfield width in bits (0 when non-bitfield)
+    decl_file: str = ""
+    decl_line: int = 0
 
 
 _SYM_TYPE_NAMES = {
@@ -429,9 +431,61 @@ def _parse_type(die, dwarf, cu, depth: int = 0, memo: dict | None = None) -> Typ
     return None
 
 
+def _extract_decl_location(die, dwarf, cu, line_hdr_cache: dict) -> tuple[str, int]:
+    """Extract (source_file_path, line_number) from a DWARF DIE's DW_AT_decl_file/line."""
+    targets = [die]
+    for attr_ref in ("DW_AT_specification", "DW_AT_abstract_origin"):
+        ref = _get_ref(die, dwarf, cu, attr=attr_ref)
+        if ref is not None:
+            targets.append(ref)
+
+    f_idx = 0
+    line_no = 0
+    owner_cu = cu
+    for cur_die in targets:
+        if f_idx <= 0:
+            fa = cur_die.attributes.get("DW_AT_decl_file")
+            if fa is not None and isinstance(fa.value, int) and fa.value > 0:
+                f_idx = int(fa.value)
+                owner_cu = getattr(cur_die, "cu", cu) or cu
+        if line_no <= 0:
+            la = cur_die.attributes.get("DW_AT_decl_line")
+            if la is not None and isinstance(la.value, int) and la.value > 0:
+                line_no = int(la.value)
+        if f_idx > 0 and line_no > 0:
+            break
+
+    src_path = ""
+    if f_idx > 0:
+        cu_off = getattr(owner_cu, "cu_offset", id(owner_cu))
+        if cu_off not in line_hdr_cache:
+            try:
+                lp = dwarf.line_program_for_CU(owner_cu)
+                line_hdr_cache[cu_off] = lp.header if lp is not None else None
+            except Exception:  # noqa: BLE001
+                line_hdr_cache[cu_off] = None
+        hdr = line_hdr_cache.get(cu_off)
+        if hdr is not None:
+            src_path = _line_entry_path(hdr, f_idx)
+            if src_path and not src_path.startswith(("/", "\\")) and not (len(src_path) >= 2 and src_path[1] == ":"):
+                top_die = owner_cu.get_top_DIE()
+                comp_dir = _attr_name(top_die, "DW_AT_comp_dir") if top_die is not None else ""
+                if comp_dir:
+                    if "\\" in comp_dir and "/" not in comp_dir:
+                        import ntpath
+
+                        src_path = ntpath.normpath(ntpath.join(comp_dir, src_path.replace("/", "\\")))
+                    else:
+                        import posixpath
+
+                        src_path = posixpath.normpath(posixpath.join(comp_dir.replace("\\", "/"), src_path.replace("\\", "/")))
+    return src_path, line_no
+
+
 def load_dwarf_types(elf_path: str | Path) -> dict[str, TypeNode]:
     """Parse DWARF debug info: returns {variable_name: TypeNode} for global vars.
 
+    Includes declaration source locations (``decl_file`` / ``decl_line``) when present.
     Empty dict when the ELF has no debug info or parsing fails.
     """
     from elftools.elf.elffile import ELFFile
@@ -439,6 +493,7 @@ def load_dwarf_types(elf_path: str | Path) -> dict[str, TypeNode]:
     elf_path = Path(elf_path)
     result: dict[str, TypeNode] = {}
     memo: dict = {}
+    line_hdr_cache: dict = {}
     try:
         with open(elf_path, "rb") as fh:
             elf = ELFFile(fh)
@@ -457,10 +512,23 @@ def load_dwarf_types(elf_path: str | Path) -> dict[str, TypeNode]:
                         continue
                     node = _parse_type(ref, dwarf, cu, memo=memo)
                     if node is not None and node.size > 0:
-                        result[vname] = node
+                        decl_file, decl_line = _extract_decl_location(die, dwarf, cu, line_hdr_cache)
+                        if decl_file or decl_line > 0:
+                            result[vname] = replace(node, decl_file=decl_file, decl_line=decl_line)
+                        else:
+                            result[vname] = node
     except Exception:  # noqa: BLE001
         return {}
     return result
+
+
+def load_dwarf_decl_locations(elf_path: str | Path) -> dict[str, tuple[str, int]]:
+    """Return {variable_name: (decl_file, decl_line)} parsed from ELF DWARF debug info."""
+    return {
+        name: (node.decl_file, int(node.decl_line))
+        for name, node in load_dwarf_types(elf_path).items()
+        if node.decl_file or node.decl_line > 0
+    }
 
 
 # --------------------------------------------------------------------------

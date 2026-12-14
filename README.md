@@ -63,7 +63,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 - 🔍 **Fuzzy Symbol Search & Expansion**: Press `Ctrl+K` to search `.symtab` / DWARF symbols and expand structs, unions, arrays, and **multi-level pointers** (`p->member`, `*p`, `**pp`, `p[i]`) with cycle & null/MMIO guard protection.
 - 🧩 **Bitfields, Enums & Number Formats**: Automatic DWARF2–5 bitfield & enum decoding; switch per-variable display across `Auto / Dec / Hex / Bin / ASCII / Q15 / Q24 / Q31` with lossless waveform scaling.
 - ✏️ **Safe Inline RAM Write**: Double-click values in the floating HUD capsule to write scalars, vectors, hex/binary, enums, or bitfields (via Read-Modify-Write without disturbing adjacent bits).
-- 🔄 **ELF Hot-Reload**: Watches firmware rebuilds automatically and migrates active variable addresses and struct/pointer offsets while preserving sample history.
+- 🔄 **ELF Hot-Reload & DWARF Source Locations**: Watches firmware rebuilds automatically, migrates active addresses and offsets while preserving history, and surfaces variable declaration locations (`DW_AT_decl_file` / `DW_AT_decl_line`) in symbol tooltips & AI queries.
 
 ## High-Speed Oscilloscope & Analysis
 
@@ -87,6 +87,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 
 - 🔌 **Multi-Probe Routing**: Switch seamlessly between `SEGGER J-Link`, `CMSIS-DAP / DAPLink`, `ST-Link`, `probe-rs`, `OpenOCD`, `pyOCD`, and remote `GDB Server`, with one-click probe discovery and `.livedebug` portable project files.
 - 📡 **Cross-Probe SEGGER RTT**: Full bidirectional ANSI terminal + command history across **J-Link Native RTT** and **universal SWD `_SEGGER_RTT` ring buffers** (`ST-Link` / `CMSIS-DAP` / `OpenOCD` / `pyOCD`), plus **JustFloat** / **Fixed** binary stream decoding into `rtt.ch*` virtual channels for live waveforms, FFT, and Time Machine.
+- 🤖 **Local AI / MCP Bridge & Closed-Loop Engine**: Localhost-only (`127.0.0.1`) HTTP + MCP bridge (`python -m live_debug.mcp` stdio & Streamable HTTP `/mcp`) with 18 `ld_*` tools to inspect DWARF declarations, SVD peripherals, HardFault frames, RTT logs, FFT metrics, and orchestrate 3D/Waveform layouts. Includes built-in **Sine / Square / Chirp / AST-safe Expr / LQR / `.npz` MLP** generators plus high-speed **`POST /controller/step`** for external PyTorch/ONNX policies — protected by **Scheme X** (`shadow` virtual plots by default, explicit RAM-write unlock, `[min, max]` hard clamps, watchdog timeout downgrade, and one-click Emergency Stop).
 - 🪟 **Multi-Window M3 Stage**: Detachable snap-to-edge subwindows, 12 curated themes, custom blurred backgrounds, and silent startup update checks from `SUT-DTS/LiveDebug`.
 
 ---
@@ -207,7 +208,7 @@ make app                   # Builds dist/live-debug via PyInstaller
 | Area | Action | Behavior |
 | :--- | :--- | :--- |
 | **Global** | `Ctrl+K` / `Ctrl+L` / `Space` | Open Symbol Palette / Toggle Log Drawer / Kernel Halt-Resume |
-| **Top Bar** | Target Pill / `+` / `Reset ▾` / `Fault` | Switch probe, `.livedebug` project, Reset Run/Halt, or HardFault diagnosis |
+| **Top Bar** | Target Pill / `+` / `Reset ▾` / `Fault` / `AI Interface` | Switch probe/project, spawn views, Reset Run/Halt, HardFault diagnosis, or open MCP/AI Bridge |
 | **Watch HUD** | Drag `⋮⋮` / Double-click Header | Reposition capsule / Reset to top-left |
 | **Watch HUD** | Drag Rows / Double-click Value / Right-click | Reorder / Inline RAM write / Format (`Hex`/`Bin`/`Q15`...), SVD/Hex jump, 3D bind |
 | **Waveform** | Left-drag / Wheel / Middle-click / `Alt+Drag` | Pan / Zoom / Pin time cursor / Scrub Time-Machine across views |

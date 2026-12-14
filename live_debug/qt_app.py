@@ -13,6 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QRectF,
     QSize,
     Qt,
@@ -123,6 +124,23 @@ from .qt_rtt import RttTerminalView
 from .qt_wave import WaveView
 from .qt_workspace import SNAP_ZONES, WorkspaceStage, WorkspaceSubWindow
 from .updater import UpdateInfo, apply_update, check_for_updates, restart_application
+from .ai_bridge import AI_BRIDGE_DEFAULT_PORT, AiBridgeServer
+from .ai_engine import ClosedLoopControllerHub
+from .ai_handlers import build_ai_state, execute_ai_tool, step_external_policy
+from .qt_ai_dialog import AiBridgeDialog
+
+_AI_DISPATCH_EVENT_TYPE = QEvent.Type(QEvent.registerEventType())
+_AI_DRAIN_EVENT_TYPE = QEvent.Type(QEvent.registerEventType())
+
+
+class _AiDispatchEvent(QEvent):
+    """Execute a synchronous callable on the Qt main thread cleanly."""
+
+    def __init__(self, fn, done: threading.Event, result_box: list) -> None:
+        super().__init__(_AI_DISPATCH_EVENT_TYPE)
+        self.fn = fn
+        self.done = done
+        self.result_box = result_box
 
 
 class LiveDebugMainWindow(QWidget):
@@ -242,6 +260,22 @@ class LiveDebugMainWindow(QWidget):
         self._settings_dlg: SettingsDialog | None = None
         self._update_dlg: UpdateDialog | None = None
         self._fault_dlg: FaultDiagnosisDialog | None = None
+        self._ai_dlg: AiBridgeDialog | None = None
+
+        self._ai_hub = ClosedLoopControllerHub()
+        self._ai_write_unlocked = False
+        self._ai_virt_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._ai_t0: float | None = None
+        self._ai_last_inj_t = 0.0
+        self._ai_drain_pending = False
+        self._ai_bridge = AiBridgeServer(
+            on_execute_command=self._on_ai_command,
+            on_controller_step=self._on_ai_controller_step,
+            on_activity=self._on_ai_activity,
+        )
+        self._ai_inj_timer = QTimer(self)
+        self._ai_inj_timer.setInterval(20)
+        self._ai_inj_timer.timeout.connect(self._on_ai_inj_timer)
 
         self._update_checker = check_for_updates
         self._update_applier = apply_update
@@ -377,6 +411,12 @@ class LiveDebugMainWindow(QWidget):
         self.diag_btn.setEnabled(False)
         self.diag_btn.clicked.connect(self._open_fault_diagnosis)
         tl.addWidget(self.diag_btn)
+
+        self.ai_btn = QPushButton("AI 接口")
+        self.ai_btn.setFocusPolicy(Qt.NoFocus)
+        self.ai_btn.setToolTip("打开 AI 调试接口与本地 MCP 网桥（信号注入 / 闭环策略 / 视图编排 / 故障分析）")
+        self.ai_btn.clicked.connect(self._open_ai_dialog)
+        tl.addWidget(self.ai_btn)
 
         self.settings_btn = QPushButton("⚙")
         self.settings_btn.setObjectName("ghost")
@@ -810,6 +850,7 @@ class LiveDebugMainWindow(QWidget):
         menu.addAction("📡 RTT 终端", lambda: self._spawn_component("rtt"))
         diag_act = menu.addAction("🩺 HardFault 一键诊断…", self._open_fault_diagnosis)
         diag_act.setEnabled(self._backend_connected())
+        menu.addAction("🤖 AI 调试接口…", self._open_ai_dialog)
         menu.addSeparator()
         menu.addAction("📂 导入 CSV 数据回放…", self._import_csv)
         menu.addSeparator()
@@ -941,6 +982,8 @@ class LiveDebugMainWindow(QWidget):
             self._settings_dlg.sync_theme()
         if self._fault_dlg is not None and self._fault_dlg.isVisible():
             self._fault_dlg.sync_theme()
+        if self._ai_dlg is not None and self._ai_dlg.isVisible():
+            self._ai_dlg.sync_theme()
         if self.cfg.get("adaptive_poll_pace", False):
             self._skip_count = 0
             self._skip_warned = False
@@ -1940,7 +1983,7 @@ class LiveDebugMainWindow(QWidget):
         missing: list[str] = []
         with self._state_lock:
             for it in self.watch:
-                if getattr(it, "_offline", False) or getattr(it, "_rtt_stream", False) or it.var.name.startswith("@"):
+                if getattr(it, "_offline", False) or self._is_virtual_watch(it) or it.var.name.startswith("@"):
                     continue
                 nv = resolve_var(it.var.name, self.symbols)
                 if nv is not None:
@@ -2504,8 +2547,8 @@ class LiveDebugMainWindow(QWidget):
         if item_hit is not None and getattr(item_hit, "_offline", False):
             show_message_box(self, "information", "提示", "离线导入的 CSV 变量仅供回放分析，不支持写入目标内存")
             return
-        if item_hit is not None and getattr(item_hit, "_rtt_stream", False):
-            show_message_box(self, "information", "提示", "RTT 虚拟流通道仅用于波形与频谱观测，不支持写入目标内存")
+        if item_hit is not None and self._is_virtual_watch(item_hit):
+            show_message_box(self, "information", "提示", "AI / RTT 虚拟流通道仅用于波形对比与观测，不支持写入目标内存")
             return
         if self.backend is None or not self.backend.connected:
             show_message_box(self, "information", "提示", "请先连接设备")
@@ -2577,7 +2620,7 @@ class LiveDebugMainWindow(QWidget):
                 self._pose_var_cache[name] = cvals
                 return cvals
         watch_it = next((w for w in self.watch if w.var.name == name), None)
-        if watch_it is not None and getattr(watch_it, "_rtt_stream", False) and watch_it.last_vals:
+        if watch_it is not None and self._is_virtual_watch(watch_it) and watch_it.last_vals:
             self._pose_var_cache[name] = watch_it.last_vals
             return watch_it.last_vals
         var = (watch_it.var if watch_it is not None else None) or resolve_var(
@@ -2953,6 +2996,7 @@ class LiveDebugMainWindow(QWidget):
         self._skip_warned = False
         self._last_sample_t = 0.0
         self._rtt_stream_t_offset = None
+        self._ai_t0 = None
         self._last_hud_upd = 0.0
         self._last_wave_draw = 0.0
         self._last_pose_draw = 0.0
@@ -3234,6 +3278,8 @@ class LiveDebugMainWindow(QWidget):
 
     def _stop_session(self) -> None:
         self._stop_polling()
+        self._ai_hub.emergency_stop()
+        self._sync_ai_timers()
         for sv in self._all_views(SvdPeripheralView):
             sv.cleanup()
             sv.auto_chk.setChecked(False)
@@ -3294,7 +3340,7 @@ class LiveDebugMainWindow(QWidget):
             for w in self.watch
             if getattr(w, "_offline", False)
             or getattr(w, "_missing_sym", False)
-            or getattr(w, "_rtt_stream", False)
+            or self._is_virtual_watch(w)
         }
         roots = [
             w.var for w in self.watch
@@ -3735,6 +3781,15 @@ class LiveDebugMainWindow(QWidget):
                 swd_err_warned = False
                 t_s = max(last_t, ((t_before + t_after) * 0.5) - self._t0)
                 last_t = t_s
+                if self._ai_hub.has_active_injectors():
+                    in_map: dict[str, float] = {}
+                    for nm, vals, _raw in snaps:
+                        if vals:
+                            in_map[nm] = float(vals[0])
+                    for cid, vals, _raw in c_snaps:
+                        if vals:
+                            in_map[cid] = float(vals[0])
+                    snaps.extend(self._step_ai_injectors(t_after, in_map, allow_hw_read=False))
 
                 skip_inc, sleep_until = pacer.step(
                     t_before,
@@ -3877,6 +3932,8 @@ class LiveDebugMainWindow(QWidget):
                 else:
                     self.hud.update_values(last_by_name, last_children)
 
+        self._drain_ai_virtual_queue(render=False)
+        self._check_ai_watchdogs(now)
         self._render_dirty_views(now)
 
     def _render_dirty_views(self, now: float) -> None:
@@ -4000,6 +4057,12 @@ class LiveDebugMainWindow(QWidget):
         for item in self.watch:
             item.clear_samples()
         self._rtt_stream_t_offset = None
+        self._ai_t0 = None
+        while True:
+            try:
+                self._ai_virt_queue.get_nowait()
+            except queue.Empty:
+                break
         self._pose_var_cache.clear()
         self._child_last_vals.clear()
         for pv in self._all_views(PoseView):
@@ -4288,10 +4351,325 @@ class LiveDebugMainWindow(QWidget):
         if not self._closing:
             self.start_update_check(interactive=False)
 
+    # ------------------------------------------------------------------ AI Bridge & Closed-Loop Engine (#23)
+    @staticmethod
+    def _is_virtual_watch(item: WatchItem) -> bool:
+        return bool(getattr(item, "_virtual_stream", False) or getattr(item, "_rtt_stream", False))
+
+    def _ensure_virtual_watch_var(self, name: str, color_hint: str = "") -> WatchItem:
+        existing = self._get_watch_item(name)
+        if existing is not None:
+            existing._virtual_stream = True
+            return existing
+        item = self._ensure_watch_var(Var(name, 0, 4, "f32", 1))
+        item._virtual_stream = True
+        if color_hint:
+            item.color = color_hint
+        self._sync_hud_and_views()
+        return item
+
+    def _enqueue_virtual_samples(self, ts_mono: float, pairs: list[tuple[str, float]]) -> None:
+        if pairs and not self._closing:
+            self._ai_virt_queue.put((float(ts_mono), list(pairs)))
+
+    def _drain_ai_virtual_queue(self, render: bool = True) -> None:
+        self._ai_drain_pending = False
+        if self._closing or self._paused:
+            while True:
+                try:
+                    self._ai_virt_queue.get_nowait()
+                except queue.Empty:
+                    break
+            return
+        batches: list[tuple[float, list[tuple[str, float]]]] = []
+        while len(batches) < 256:
+            try:
+                batches.append(self._ai_virt_queue.get_nowait())
+            except queue.Empty:
+                break
+        if not batches:
+            return
+        now = time.monotonic()
+        last_by_name: dict[str, tuple[list, bytes]] = {}
+        added_any = False
+        existing_map = {w.var.name: w for w in self.watch}
+
+        for ts_mono, pairs in batches:
+            if self._running and self._t0 > 0.0:
+                t = max(0.0, ts_mono - self._t0)
+            else:
+                if self._ai_t0 is None:
+                    self._ai_t0 = ts_mono - max(0.0, float(self._last_sample_t))
+                t = max(self._last_sample_t + 1e-6 if self._last_sample_t > 0.0 else 0.0, ts_mono - self._ai_t0)
+                self._last_sample_t = t
+            for nm, fv in pairs:
+                it = existing_map.get(nm)
+                if it is None:
+                    it = self._ensure_watch_var(Var(nm, 0, 4, "f32", 1))
+                    it._virtual_stream = True
+                    existing_map[nm] = it
+                    added_any = True
+                elif not getattr(it, "_virtual_stream", False):
+                    it._virtual_stream = True
+                t_ch = float(t)
+                if it.sample_count > 0:
+                    prev_t = float(it.times_view()[-1])
+                    if t_ch <= prev_t:
+                        t_ch = prev_t + 1e-6
+                raw_f = struct.pack("<f", float(fv))
+                it.append_sample(t_ch, [float(fv)], raw_f)
+                last_by_name[nm] = ([float(fv)], raw_f)
+
+        if added_any:
+            self._sync_hud_and_views()
+        if last_by_name:
+            self._wave_dirty = True
+            if not self._replay_active:
+                self._pose_dirty = True
+            self._aux_dirty = True
+            if now - self._last_hud_upd >= 1.0 / 30.0:
+                self._last_hud_upd = now
+                if not self._replay_active:
+                    self.hud.update_values(last_by_name, [])
+        if render:
+            self._render_dirty_views(now)
+
+    def _step_ai_injectors(
+        self,
+        now_mono: float,
+        in_map: dict[str, float] | None = None,
+        *,
+        allow_hw_read: bool = True,
+    ) -> list[tuple[str, list[float], bytes]]:
+        injectors = self._ai_hub.list_injectors()
+        if not injectors:
+            return []
+        backend = self.backend
+        connected = bool(backend is not None and backend.connected)
+        can_write_hw = bool(self._ai_write_unlocked and connected and not self._paused)
+        src_map = dict(in_map or {})
+        out_snaps: list[tuple[str, list[float], bytes]] = []
+
+        with self._state_lock:
+            sym_list = list(self.symbols)
+            child_map = dict(self._child_vars)
+            watch_snap = {w.var.name: w for w in self.watch}
+
+        for b in injectors:
+            in_vals: list[float] = []
+            for nm in b.inputs:
+                if nm in src_map:
+                    in_vals.append(float(src_map[nm]))
+                    continue
+                w = watch_snap.get(nm)
+                var = w.var if w is not None else resolve_var(nm, sym_list, child_map)
+                got_v = None
+                if allow_hw_read and connected and var is not None and not (w is not None and self._is_virtual_watch(w)):
+                    try:
+                        taddr = (
+                            resolve_pointer_var_addr(var, lambda a, s: backend.read(a, s))
+                            if var.is_dynamic_ptr
+                            else var.addr
+                        )
+                        if taddr is not None:
+                            vals = unpack_value(var, backend.read(taddr, var.total_bytes))
+                            if vals:
+                                got_v = float(vals[0])
+                    except Exception:  # noqa: BLE001
+                        pass
+                if got_v is None and w is not None and w.last_vals:
+                    got_v = float(w.last_vals[0])
+                in_vals.append(0.0 if got_v is None else got_v)
+
+            try:
+                vals_out = b.evaluate(now_mono, in_vals)
+            except Exception as exc:  # noqa: BLE001
+                self._ai_hub.remove_injector(b.id)
+                self._queue.put(("log", self._run_id, f"AI 注入 {b.id} 运行异常已自动停止: {exc}", "error"))
+                continue
+
+            for om, cval in zip(b.outputs, vals_out):
+                if b.mode == "write" and can_write_hw and om.target:
+                    tvar = resolve_var(om.target, sym_list, child_map)
+                    if tvar is not None:
+                        try:
+                            taddr = (
+                                resolve_pointer_var_addr(tvar, lambda a, s: backend.read(a, s))
+                                if tvar.is_dynamic_ptr
+                                else tvar.addr
+                            )
+                            if taddr is not None:
+                                vcast = (
+                                    int(round(cval))
+                                    if tvar.dtype in ("u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64")
+                                    else float(cval)
+                                )
+                                if tvar.bit_size > 0:
+                                    apply_bitfield_write(backend, taddr, tvar, int(vcast))
+                                else:
+                                    backend.write(taddr, pack_value(tvar, [vcast]))
+                        except Exception:  # noqa: BLE001
+                            pass
+                fv = float(cval)
+                if om.virtual_name:
+                    out_snaps.append((om.virtual_name, [fv], struct.pack("<f", fv)))
+        return out_snaps
+
+    def _check_ai_watchdogs(self, now_mono: float) -> None:
+        tripped = self._ai_hub.check_watchdogs(now_mono)
+        for pol_id in tripped:
+            self._log(f"AI 外部策略 {pol_id} 心跳超时，已安全降级为 shadow 模式", "warn")
+        if tripped and self._ai_dlg is not None and self._ai_dlg.isVisible():
+            self._ai_dlg.refresh_state(refresh_prompt=False)
+
+    def _on_ai_inj_timer(self) -> None:
+        if self._closing:
+            return
+        now = time.monotonic()
+        self._check_ai_watchdogs(now)
+        if not self._running and self._ai_hub.has_active_injectors() and not self._paused:
+            snaps = self._step_ai_injectors(now, allow_hw_read=True)
+            if snaps:
+                self._enqueue_virtual_samples(now, [(nm, vals[0]) for nm, vals, _ in snaps if vals])
+        self._drain_ai_virtual_queue(render=True)
+        self._sync_ai_timers()
+
+    def _sync_ai_timers(self) -> None:
+        need = bool(self._ai_hub.has_active_injectors() or self._ai_hub.list_policies())
+        if need and not self._closing:
+            if not self._ai_inj_timer.isActive():
+                self._ai_inj_timer.start()
+        elif self._ai_virt_queue.empty():
+            if self._ai_inj_timer.isActive():
+                self._ai_inj_timer.stop()
+
+    def event(self, ev) -> bool:  # noqa: N802
+        if ev.type() == _AI_DISPATCH_EVENT_TYPE and isinstance(ev, _AiDispatchEvent):
+            try:
+                ev.result_box.append((True, ev.fn()))
+            except Exception as exc:  # noqa: BLE001
+                ev.result_box.append((False, exc))
+            finally:
+                ev.done.set()
+            return True
+        if ev.type() == _AI_DRAIN_EVENT_TYPE:
+            self._drain_ai_virtual_queue(render=True)
+            return True
+        return super().event(ev)
+
+    def _run_on_main(self, fn):
+        if self._closing:
+            return {"ok": False, "error_code": "WINDOW_CLOSING", "error": "主窗口正在关闭"}
+        if threading.current_thread() is threading.main_thread():
+            return fn()
+        done = threading.Event()
+        box: list = []
+        QApplication.postEvent(self, _AiDispatchEvent(fn, done, box))
+        if not done.wait(timeout=4.0):
+            return {"ok": False, "error_code": "DISPATCH_TIMEOUT", "error": "主线程响应超时"}
+        if not box:
+            return {"ok": False, "error_code": "DISPATCH_EMPTY", "error": "无返回结果"}
+        ok, payload = box[0]
+        if not ok:
+            return {"ok": False, "error_code": "EXECUTION_ERROR", "error": str(payload)}
+        return payload
+
+    def _on_ai_command(self, cmd_name: str, args: dict) -> dict:
+        return self._run_on_main(lambda: execute_ai_tool(self, cmd_name, args))
+
+    def _on_ai_controller_step(self, payload: dict) -> dict:
+        return step_external_policy(self, payload)
+
+    def _on_ai_activity(self) -> None:
+        if not self._closing and not self._ai_drain_pending:
+            self._ai_drain_pending = True
+            QApplication.postEvent(self, QEvent(_AI_DRAIN_EVENT_TYPE))
+
+    def _start_ai_bridge(self, port: int = AI_BRIDGE_DEFAULT_PORT) -> tuple[bool, str]:
+        try:
+            actual = self._ai_bridge.start(port=int(port))
+            self._log(f"AI 本地网桥已启动: http://127.0.0.1:{actual} (MCP + HTTP)", "ok")
+            return True, f"已监听 127.0.0.1:{actual}"
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"AI 网桥启动失败: {exc}", "error")
+            return False, f"启动失败: {exc}"
+
+    def _stop_ai_bridge(self) -> None:
+        if self._ai_bridge.running:
+            self._ai_bridge.stop()
+            self._log("AI 本地网桥已停止", "info")
+
+    def _set_ai_write_unlocked(self, unlocked: bool) -> None:
+        self._ai_write_unlocked = bool(unlocked)
+        if not self._ai_write_unlocked:
+            # Immediately enforce Scheme X lock across active write injections/policies
+            res = self._ai_hub.emergency_stop()
+            if res["stopped_injectors"] or res["downgraded_policies"]:
+                self._sync_ai_timers()
+        self._log(
+            "AI 写入目标内存已解锁（方案 X）" if self._ai_write_unlocked else "AI 写入目标内存已重新锁定为只读+影子",
+            "warn" if self._ai_write_unlocked else "info",
+        )
+
+    def _ai_emergency_stop(self) -> dict:
+        self._ai_write_unlocked = False
+        stats = self._ai_hub.emergency_stop()
+        self._sync_ai_timers()
+        self._log(
+            f"AI 一键急停：已停止 {stats['stopped_injectors']} 路注入、降级 {stats['downgraded_policies']} 路外部写入并锁定写权限",
+            "warn",
+        )
+        if self._ai_dlg is not None and self._ai_dlg.isVisible():
+            self._ai_dlg.refresh_state()
+        return {"write_unlocked": False, **stats}
+
+    def _insert_ai_demo_wave(self) -> dict:
+        return execute_ai_tool(
+            self,
+            "ld_inject_signal",
+            {
+                "id": "demo_sine",
+                "kind": "sine",
+                "mode": "shadow",
+                "outputs": [{"virtual_name": "ai.demo_sine.ref"}],
+                "params": {"amp": 1.0, "freq": 1.5, "offset": 0.0},
+                "auto_plot": True,
+            },
+        )
+
+    def _open_ai_dialog(self) -> None:
+        if self._ai_dlg is None:
+            self._ai_dlg = AiBridgeDialog(
+                self,
+                self.cfg,
+                get_state=lambda: build_ai_state(self),
+                is_bridge_running=lambda: self._ai_bridge.running,
+                get_port=lambda: self._ai_bridge.port,
+                get_recent_calls=self._ai_bridge.recent_calls,
+                on_start_bridge=self._start_ai_bridge,
+                on_stop_bridge=self._stop_ai_bridge,
+                on_set_write_unlocked=self._set_ai_write_unlocked,
+                on_emergency_stop=self._ai_emergency_stop,
+                on_insert_demo_wave=self._insert_ai_demo_wave,
+            )
+        else:
+            self._ai_dlg.refresh_state()
+        g = self.frameGeometry()
+        cx = g.x() + max(20, (g.width() - self._ai_dlg.width()) // 2)
+        cy = g.y() + max(20, (g.height() - self._ai_dlg.height()) // 2)
+        self._ai_dlg.move(cx, cy)
+        self._ai_dlg.sync_theme()
+        self._ai_dlg.show()
+        self._ai_dlg.raise_()
+        self._ai_dlg.activateWindow()
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
         self._startup_upd_timer.stop()
         self._replay_timer.stop()
+        self._ai_inj_timer.stop()
+        self._ai_hub.emergency_stop()
+        self._ai_bridge.stop()
         for dlg in (
             self._palette_dlg,
             self._picker_dlg,
@@ -4299,6 +4677,7 @@ class LiveDebugMainWindow(QWidget):
             self._settings_dlg,
             self._update_dlg,
             self._fault_dlg,
+            self._ai_dlg,
         ):
             if dlg is not None:
                 try:
