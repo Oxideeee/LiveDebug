@@ -8,7 +8,7 @@
 
 - **仓库目录**：`/home/oxide/live_debug_app`（远端：`https://github.com/Oxideeee/LiveDebug.git`）
 - **版本与架构**：`v0.2.2`（已从早期的 Tkinter 单窗口原型全面演进为 **PySide6 + NumPy/SciPy + OpenGL** 多窗口桌面级调试工作区，已完整适配 **Linux** 与 **Windows 10/11 64-bit**）
-- **当前代码基线**：`main` 分支（完整覆盖路线图 `#1`–`#7`、`#10`–`#13`、`#15`–`#18`、`#24`、`#26`，并已通过 `Horco CMSIS-DAP`、`ST-Link V2` 与 `SEGGER J-Link V9.70` 实体 `STM32F407IG` 高刷采集真机联调及 130 项自动化测试）
+- **当前代码基线**：`main` 分支（`00fe5c2`，完整覆盖路线图 `#1`–`#7`、`#10`–`#13`、`#15`–`#18`、`#24`、`#26`，并已通过 `Horco CMSIS-DAP`、`ST-Link V2` 与 `SEGGER J-Link V9.70` 实体 `STM32F407IG` 高刷采集真机联调及 **141 项**自动化测试）
 - **默认运行与测试环境**：
   - 核心依赖（见 [pyproject.toml](pyproject.toml)）：`PySide6>=6.5`、`numpy>=1.24`、`scipy>=1.10`、`pyelftools>=0.30`；可选依赖 `[jlink]` 与 `[app]`（PyInstaller 打包）
   - 启动入口：`live_debug.app:main`（`python -m live_debug` 或安装后的 CLI 脚本，详见 [app.py](live_debug/app.py) 与 [pyproject.toml](pyproject.toml)）
@@ -24,11 +24,11 @@
 
 ### 2.1 文档联动与版本管理规则
 
-1. **简体中文提交与及时推送**：所有 Git commit message 必须统一使用**简体中文**精准描述修改内容；每次功能开发或修复并在本地测试验证通过后，及时提交并推送至 `origin/main`。
+1. **简体中文提交与及时推送（防遗漏）**：所有 Git commit message 统一使用**简体中文**精准描述修改内容；每次功能开发或修复并在本地测试通过后，按「`unittest` 全量通过 → 检查 `git status` → 核对 [AGENTS.md](AGENTS.md) 署名与 `git log -1 --format=full` → 推送 `origin/main`」闭环执行，不攒未推送改动。
 2. **推送前联动更新双文档**：
-   - 改动涉及安装方式、系统适配、启动命令或面向用户的说明时，推送前必须同步更新 [README.md](README.md) 与 [README_zh.md](README_zh.md)（保持中英双语同步完整，暂未适配的系统明确写「暂无」）；
+   - 改动涉及安装方式、系统适配、启动命令、面向用户的说明或新增 AI 协作者时，推送前必须同步更新 [README.md](README.md) 与 [README_zh.md](README_zh.md)（保持中英双语同步完整，暂未适配的系统明确写「暂无」）；
    - 改动涉及功能实现、模块架构、技术坑位、性能优化或测试基准时，推送前必须同步更新本文档（[HANDOVER.md](HANDOVER.md)）。
-3. **保护本地调试工程目录**：[project/](project) 等本地个人调试工程（如 `UserCtl.livedebug`）切勿误暂存或提交到公共仓库。
+3. **保护本地调试工程目录**：[project/](project) 与 `*.livedebug` 等本地个人调试工程（如 `UserCtl.livedebug`）已纳入 `.gitignore`，切勿强制暂存或提交到公共仓库。
 4. **优先跨领域参考成熟开源项目并先征询意见**：面对新功能、交互/架构重设计、图标视觉或对外展示（README/GitHub 简介与标签等）改版时，优先调研不同领域高星开源项目的成熟范式并附可查证仓库网址，整理多套方案供用户挑选确认后再实施。
 
 ### 2.2 UI 视觉、文案与交互铁律
@@ -108,7 +108,7 @@
    - 在设置中新增 **「桌面背景」第 3 标签页**（图片导入、cover/contain/stretch/center 适应模式、模糊半径 `0–40 px`、背景透明与暗角蒙版、`bg_win_opacity` 子窗画布透明）；
    - 彻底理顺采集按钮状态机与 MCU 内核级暂停语义。
 4. **启动自动检查更新、Windows 10/11 适配与图形安装向导**（`6129138`、`3899003`、`c30b9e9`）：
-   - 新增 [updater.py](live_debug/updater.py) 与 `UpdateDialog`，启动静默检查 `SUT-DTS/LiveDebug` 更新，最新版不弹窗、发现新版支持一键升级/跳过，并兼容旧个人/旧组织地址迁移及 GitHub API 限流降级；
+   - 新增 [updater.py](live_debug/updater.py) 与 `UpdateDialog`，启动静默检查 `Oxideeee/LiveDebug` 更新，最新版不弹窗、发现新版支持一键升级/跳过，并兼容旧个人/旧组织地址迁移及 GitHub API 限流降级；
    - Windows 适配注册表/多盘符/PATH/STM32CubeIDE J-Link DLL 搜索、64/32 位位数误配提示、`%APPDATA%` 配置路径、高分屏/`OpenGL` 安全回退与不截断 `show_message_box`；
    - 提供零依赖 PowerShell WinForms 安装器 [installer/Install-LiveDebug.ps1](installer/Install-LiveDebug.ps1)、[Install-LiveDebug.bat](Install-LiveDebug.bat)、跨平台 [install_wizard.py](install_wizard.py) 与 Inno Setup 脚本 [packaging/windows_installer.iss](packaging/windows_installer.iss)。
 5. **全新启动隔离、交互修复、毛玻璃实时透视同步与全链路流畅动效**（`4bff7c5`、`c37d651`）：
@@ -126,7 +126,7 @@
 
 ## 4. 代码库全貌与近期已修改文件清单
 
-目前 `live_debug/` 与 `tests/` 合计 **46,518 行 Python 代码**（核心包 **37,330** 行 + 测试 **9,188** 行）。
+目前 `live_debug/` 与 `tests/` 合计 **46,564 行 Python 代码**（核心包 **37,330** 行 + 测试 **9,234** 行）。
 
 ### 4.1 核心包模块地图（`live_debug/`）
 
@@ -180,11 +180,23 @@
 | [test_wave_history_perf.py](tests/test_wave_history_perf.py)                 | 318 | `WatchItem` 存储/归档/Min-Max 金字塔抽稀、CSV 无损导出与性能基准                                                                                                                                                                                                                                                                         |
 | [test_symbols_formats_and_anims.py](tests/test_symbols_formats_and_anims.py) | 362 | GCC DWARF-4/2 真实 ELF 指针环/位域/枚举解析、动态指针追踪与防野指针、RMW 位域写入、多进制/Q15 曲线缩放及 `DialogOpenAnimator`                                                                                                                                                                                                            |
 | [test_time_machine.py](tests/test_time_machine.py)                           | 250 | `#18` 时光机：向量历史查找、`px/py/pz` 与 `m4` 历史轨迹切片、Wave↔3D 姿态↔XY↔HUD 双向同步、暂停/停止自动弹出与恢复/收起及矢量图标校验                                                                                                                                                                                             |
-| [test_updater_and_windows.py](tests/test_updater_and_windows.py)             | 646 | 更新检测、Git/ZIP 升级路径安全、Windows 注册表/盘符 J-Link 查找、`APPDATA`/字体适配、PEP 639 构建配置、图标缓存同步与安装向导（含 Windows 直接 `pythonw.exe` 启动快捷方式、`qt_app.main()` 无控制台防护与启动错误日志）                                                                                                   |
+| [test_updater_and_windows.py](tests/test_updater_and_windows.py)             | 692 | 更新检测、Git/ZIP 升级路径安全、Windows 注册表/盘符 J-Link 查找、`APPDATA`/字体适配、PEP 639 构建配置、图标缓存同步与安装向导（含 Windows 直接 `pythonw.exe` 启动快捷方式、`qt_app.main()` 无控制台防护与启动错误日志）                                                                                                   |
 | [test_ux_fixes.py](tests/test_ux_fixes.py)                                   | 477 | 全新启动、切换 ELF 清理、窗口序号复用、设置点击「应用」隔离与 12 主题切换实时同步、顶边分屏选框零残影、非画布子窗零递归 `grab()` 与最大化窗口壳体无残影、内联改值不重叠及动效快速通道                                                                                                                                                    |
 | [test_qt_app.py](tests/test_qt_app.py)                                       | 2439 | 主窗口全流程 UI 测试：多子图/归一化、桌面工作区、XY/FFT 视图、A/B 标尺、8 模型拟合、区间频谱、自定义桌面背景与停核暂停                                                                                                                                                                                                                     |
 
-### 4.3 近期核心 Commit 脉络（从 PySide6 落地至当前）
+### 4.3 近期核心 Commit 脉络
+
+- **近期关键里程碑（`47f048c`–`00fe5c2`）**：
+
+28. `47f048c`：ST-Link 全链路优化与三探针标准化真机基准测试——(1) 修复 [probes.py](live_debug/probes.py) `_parse_host_port` 将 6 位以上纯数字 USB 序列号误判为 `127.0.0.1:65535` 端口的 Bug；(2) 修复 `ST-LINK_gdbserver -q` 漏传 `-cp` 与未匹配 `ST-LINK:<SN>` 导致 ST-Link 克隆版序列号在 sysfs 退化成 `'w'` 的问题；(3) 将 `STLinkGdbServerBackend` 调至 `stlink` 路由首位（1ch `2498 -> 3554 Hz` +42%、连接 `0.56s -> 0.11s`、4ch `2000 Hz` 零跳拍），并修复 `ST-LINK_gdbserver` `Attach`/`monitor reset` 默认停核问题（健康目标自动 `resume_core()`、Fault 现场保留停机）；(4) 完成 `Horco CMSIS-DAP`、`ST-Link V2`、`SEGGER J-Link V9.70` 三探针标准化实测并将基准表写入双语 README 与交接文档
+29. `1f57ec0`：完成 **`#24` SEGGER RTT 全探针双向日志与高速二进制帧流**——(1) 新增 [rtt.py](live_debug/rtt.py) 实现双栈 RTT 传输：`JLinkRttTransport`（原生 `JLINK_RTTERMINAL_*`）与通用 `SwdRttTransport`（通过任意探针 `read/write` 直接扫描/解析 `_SEGGER_RTT` 控制块与绕回环形指针，兼顾 `ST-Link` / `CMSIS-DAP` / `OpenOCD` / `pyOCD` / `probe-rs` / `MockBackend`）；(2) 内置增量 ANSI SGR 16/256/RGB 解析与 **JustFloat**（含动态通道检测与半包重同步）/ **Fixed** 定长二进制解码；(3) [backend.py](live_debug/backend.py) 扩充 `JLinkBackend` 线程安全 `rtt_*` 生命周期方法与断连自动停止，以及 `MockBackend` 完整模拟 `_SEGGER_RTT` 上下行/波形流；(4) 新增 [qt_rtt.py](live_debug/qt_rtt.py) `RttTerminalView` 并在 [qt_app.py](live_debug/qt_app.py) 接入工作区 `+ -> RTT 终端` 与 `rtt.ch*` 虚拟流通道（直入波形/FFT/XY/3D/HUD 且豁免 SWD RAM 轮询）；(5) 新增 [test_rtt.py](tests/test_rtt.py)（8 项全通过，全库 130 项回归通过）
+30. `e0281f1`：修复 Windows 安装后双击桌面快捷方式无反应的问题——(1) [install_wizard.py](install_wizard.py) `_setup_windows_launchers` 将 `Launch-LiveDebug.vbs` 改为 `utf-16`（UTF-16LE BOM）编码并在 `LiveDebug.bat` 增加 `chcp 65001 >nul`，桌面/开始菜单 `.lnk` 改为通过 PowerShell `-EncodedCommand`（UTF-16LE Base64）创建且在存在 `pythonw.exe` 时直接指向 `pythonw.exe` 启动 `main.py`（绕过 `.vbs` 文件关联劫持/WSH 策略拦截及中文路径乱码）；同步更新 [Install-LiveDebug.ps1](installer/Install-LiveDebug.ps1) 安装后直接启动路径；(2) [main.py](main.py) 与 [qt_app.py](live_debug/qt_app.py) `main()` 为 `pythonw.exe` 保护 `sys.stdout`/`sys.stderr` 为 `None` 的场景，并将启动阶段未捕获异常写入 `%LOCALAPPDATA%\live_debug\startup_error.log` 兼调用 Win32 `MessageBoxW` 弹窗提示（含缺少 VC++ 运行库诊断）；(3) [test_updater_and_windows.py](tests/test_updater_and_windows.py) 新增 Windows 启动器编码与无控制台异常日志单测（全库 131 项回归通过）
+31. `e1dce68`：完成 **`#23` DWARF 源码行直达 + 本地 AI / MCP 调试与闭环控制接口（双支持 + 方案 X + 4 卡片对话框）**——(1) [elfsyms.py](live_debug/elfsyms.py) / [core.py](live_debug/core.py) / [backend.py](live_debug/backend.py) 提取 `DW_AT_decl_file`/`DW_AT_decl_line`（规范化相对路径与 `specification`/`abstract_origin` 回溯）并在 `SymbolPaletteDialog` 悬浮提示展示源码位置；(2) 新增 [ai_engine.py](live_debug/ai_engine.py) 提供正弦/方波/三角/阶跃/扫频/常数/AST 安全表达式/LQR/`.npz` MLP 内置引擎、`ExternalPolicyBinding` 看门狗、硬限幅与 FFT 波形统计；(3) 新增 [ai_bridge.py](live_debug/ai_bridge.py)、[mcp.py](live_debug/mcp.py) 与 [ai_handlers.py](live_debug/ai_handlers.py) 提供严格 `127.0.0.1` 的 HTTP + MCP 双模协议（18 个 `ld_*` 工具及 `/controller/step` 外置策略闭环快路径），落实 **方案 X**（默认只读 + `shadow` 虚拟曲线、显式解锁写权限、硬限幅、看门狗降级与急停）；(4) 新增 [qt_ai_dialog.py](live_debug/qt_ai_dialog.py) 4 卡片 M3 半透明「AI 调试接口」弹窗并接入 [qt_app.py](live_debug/qt_app.py) 主窗、`MockBackend._io_lock` 与统一虚拟流隔离；(5) 新增 [test_ai_bridge_and_mcp.py](tests/test_ai_bridge_and_mcp.py)（全库 139 项测试全通过）
+32. `ea37c6a`：定位并根治 `qt_app.py` `main()` 无法启动回归（`UnboundLocalError: cannot access local variable 'sys'`）——`e0281f1` 在 `main()` 首部加入 `sys.stdout is None` 保护，而末尾 `main()` 体中遗留局部 `import sys` 将 `sys` 绑定为局部变量，导致桌面快捷方式与直接启动必现崩溃并记录至 `~/.config/live_debug/startup_error.log`；删除冗余局部 `import sys`、AST 全量扫描 `live_debug/` 无其余遮蔽，并在 `test_updater_and_windows.py` 增加 `qt_app.main()` 无控制台单测及 `DISPLAY=:1` 实机启动验证（全库 140 项回归全通过）
+33. `055e9ca` / `842b846` / `00fe5c2`：引入 [AGENTS.md](AGENTS.md) AI 协作与署名规范；将官方仓库与自动更新/安装地址统一迁至 `Oxideeee/LiveDebug`——(1) [updater.py](live_debug/updater.py) `GITHUB_OWNER` 切换为 `"Oxideeee"`，并将 `github.com/sut-dts/livedebug` 与 `github.com:sut-dts/livedebug` 纳入 `_LEGACY_REPO_FRAGMENTS` 以兼容旧克隆在自动更新时自动迁回新地址；(2) 同步更新 [Install-LiveDebug.ps1](installer/Install-LiveDebug.ps1)（保持 UTF-8 BOM + CRLF）、[windows_installer.iss](packaging/windows_installer.iss)、[qt_app.py](live_debug/qt_app.py) `AppUserModelID`（`"Oxideeee.LiveDebug"`）与中英双语 README（含贡献者名单），并在 [test_updater_and_windows.py](tests/test_updater_and_windows.py) 增补 `SUT-DTS` 旧地址迁移单测（全库 141 项回归全通过）
+
+<details>
+<summary>展开早期迭代明细（PySide6 落地至 v0.2.2 门面升级，提交 1–27）</summary>
 
 1. `9f6512d` / `255a9e1`：PySide6 HUD + 3D 姿态初始版本及 README 文档更新
 2. `2ea6572` / `89e2647`：P0 组合落地（`#1` 合并读、`#2` HSS、`#3` 亚毫秒 Hz、`#4` NumPy 金字塔、`#5` 无损历史导出）
@@ -212,13 +224,9 @@
 24. `1ca5c5f`：基于实物 `SEGGER J-Link V9.70`（`SN 29734569`、`USB 12 Mbps` + `STM32F407IG`）定位并根治 J-Link 最高被锁死在 `1000 Hz` 的两大原因与界面 GIL 抢占——(1) 修复 `JLinkBackend.connect()` 调用 `pylink.JLink.connect()` 默认 `speed='auto'` 把用户 `4000/8000/12000 kHz` 覆盖重置为 `2000 kHz`（实测 `863–1007 Hz`）的隐藏 Bug，`connect()` / `reset()` 后立即重设并支持连接态 `set_speed()` 热更新，同时缓存 `JLINKARM_ReadMemEx` 原型与复用 ctypes 读缓冲 (`ctypes.string_at`)；(2) `_poll_loop` 在目标频率高于探针 `hss_caps["max_freq"] * 1.05`（V9.70 为 `1000 Hz`）时自动动态旁路 HSS 切换 SWD 块合并轮询（降频回 `<= max_freq` 自动恢复 HSS）；(3) 非 Mock 轮询期将 Python GIL 切换间隔降至 `0.1 ms`，并在 `>= 1000 Hz` 实机采集中将界面限帧收紧至 `31 FPS` 波 / `22 FPS` 3D 释放 GIL；`12000 kHz` 下真机 `DISPLAY=:1` 实测单变量最高达 `4109–4361 Hz`（`2000 Hz` 稳定）、`UserCtl` 双变量全屏/分屏稳达 `1996–2052 Hz`（`skip=1`）
 25. `704fe8f`：修复 Windows 安装卡死与 `BuildBackendWarning`——(1) [pyproject.toml](pyproject.toml) 迁移至 PEP 639 `license = "MIT"` / `license-files = ["LICENSE"]` 并声明 `requires = ["setuptools>=77.0.0", "packaging>=24.2"]`，消除 `setuptools>=77` 隔离构建弃用警告及 `packaging<24.2` 缺依赖报错；(2) [Install-LiveDebug.ps1](installer/Install-LiveDebug.ps1)（保持 UTF-8 BOM）与 [install_wizard.py](install_wizard.py) 改为子进程异步流式日志（避免 WinForms 主线程冻结、控制台 QuickEdit 误触挂起及全量缓冲无输出），新增默认勾选的清华 PyPI 镜像加速与失败自动回退官方源机制、`pip < 22.0` 按需升级与 64 位 Python 校验
 26. `294f500`：门面与图标全面升级——(1) 新增 `7C` 极简几何矢量图标（`L` 字样过渡示波脉冲曲线，更新 [assets/icon.svg](assets/icon.svg)、[assets/icon.png](assets/icon.png)、[assets/icon.ico](assets/icon.ico)）；(2) 参考 Cherry Studio 排版重写中英双语 [README.md](README.md) 与 [README_zh.md](README_zh.md)，同步更新 [pyproject.toml](pyproject.toml) 包描述，并将「优先跨领域参考成熟开源项目并先征询意见」沉淀入第 2.1 节协作规则
-27. `71f4476`：升级版本号至 `0.2.2` 并完善图标缓存刷新与进程图标绑定——(1) [qt_app.py](live_debug/qt_app.py) 启动设置 Windows `SetCurrentProcessExplicitAppUserModelID("SUT-DTS.LiveDebug")` 与 `QApplication.setWindowIcon`；(2) [updater.py](live_debug/updater.py) 新增 `sync_installed_icons()`，更新后自动覆盖 `~/.local/share/icons/hicolor/` 并刷新 `gtk-update-icon-cache`（Windows 下调用 `SHChangeNotify`/`ie4uinit.exe`）；(3) [install_wizard.py](install_wizard.py) 兼容 OneDrive 重定向桌面路径与自动刷新图标缓存；同步完成 GitHub About 简介与 14 个 Topics 设置
-28. `47f048c`：ST-Link 全链路优化与三探针标准化真机基准测试——(1) 修复 [probes.py](live_debug/probes.py) `_parse_host_port` 将 6 位以上纯数字 USB 序列号误判为 `127.0.0.1:65535` 端口的 Bug；(2) 修复 `ST-LINK_gdbserver -q` 漏传 `-cp` 与未匹配 `ST-LINK:<SN>` 导致 ST-Link 克隆版序列号在 sysfs 退化成 `'w'` 的问题；(3) 将 `STLinkGdbServerBackend` 调至 `stlink` 路由首位（1ch `2498 -> 3554 Hz` +42%、连接 `0.56s -> 0.11s`、4ch `2000 Hz` 零跳拍），并修复 `ST-LINK_gdbserver` `Attach`/`monitor reset` 默认停核问题（健康目标自动 `resume_core()`、Fault 现场保留停机）；(4) 完成 `Horco CMSIS-DAP`、`ST-Link V2`、`SEGGER J-Link V9.70` 三探针标准化实测并将基准表写入双语 README 与交接文档
-29. `1f57ec0`：完成 **`#24` SEGGER RTT 全探针双向日志与高速二进制帧流**——(1) 新增 [rtt.py](live_debug/rtt.py) 实现双栈 RTT 传输：`JLinkRttTransport`（原生 `JLINK_RTTERMINAL_*`）与通用 `SwdRttTransport`（通过任意探针 `read/write` 直接扫描/解析 `_SEGGER_RTT` 控制块与绕回环形指针，兼顾 `ST-Link` / `CMSIS-DAP` / `OpenOCD` / `pyOCD` / `probe-rs` / `MockBackend`）；(2) 内置增量 ANSI SGR 16/256/RGB 解析与 **JustFloat**（含动态通道检测与半包重同步）/ **Fixed** 定长二进制解码；(3) [backend.py](live_debug/backend.py) 扩充 `JLinkBackend` 线程安全 `rtt_*` 生命周期方法与断连自动停止，以及 `MockBackend` 完整模拟 `_SEGGER_RTT` 上下行/波形流；(4) 新增 [qt_rtt.py](live_debug/qt_rtt.py) `RttTerminalView` 并在 [qt_app.py](live_debug/qt_app.py) 接入工作区 `+ -> RTT 终端` 与 `rtt.ch*` 虚拟流通道（直入波形/FFT/XY/3D/HUD 且豁免 SWD RAM 轮询）；(5) 新增 [test_rtt.py](tests/test_rtt.py)（8 项全通过，全库 130 项回归通过）
-30. `e0281f1`：修复 Windows 安装后双击桌面快捷方式无反应的问题——(1) [install_wizard.py](install_wizard.py) `_setup_windows_launchers` 将 `Launch-LiveDebug.vbs` 改为 `utf-16`（UTF-16LE BOM）编码并在 `LiveDebug.bat` 增加 `chcp 65001 >nul`，桌面/开始菜单 `.lnk` 改为通过 PowerShell `-EncodedCommand`（UTF-16LE Base64）创建且在存在 `pythonw.exe` 时直接指向 `pythonw.exe` 启动 `main.py`（绕过 `.vbs` 文件关联劫持/WSH 策略拦截及中文路径乱码）；同步更新 [Install-LiveDebug.ps1](installer/Install-LiveDebug.ps1) 安装后直接启动路径；(2) [main.py](main.py) 与 [qt_app.py](live_debug/qt_app.py) `main()` 为 `pythonw.exe` 保护 `sys.stdout`/`sys.stderr` 为 `None` 的场景，并将启动阶段未捕获异常写入 `%LOCALAPPDATA%\live_debug\startup_error.log` 兼调用 Win32 `MessageBoxW` 弹窗提示（含缺少 VC++ 运行库诊断）；(3) [test_updater_and_windows.py](tests/test_updater_and_windows.py) 新增 Windows 启动器编码与无控制台异常日志单测（全库 131 项回归通过）
-31. `e1dce68`：完成 **`#23` DWARF 源码行直达 + 本地 AI / MCP 调试与闭环控制接口（双支持 + 方案 X + 4 卡片对话框）**——(1) [elfsyms.py](live_debug/elfsyms.py) / [core.py](live_debug/core.py) / [backend.py](live_debug/backend.py) 提取 `DW_AT_decl_file`/`DW_AT_decl_line`（规范化相对路径与 `specification`/`abstract_origin` 回溯）并在 `SymbolPaletteDialog` 悬浮提示展示源码位置；(2) 新增 [ai_engine.py](live_debug/ai_engine.py) 提供正弦/方波/三角/阶跃/扫频/常数/AST 安全表达式/LQR/`.npz` MLP 内置引擎、`ExternalPolicyBinding` 看门狗、硬限幅与 FFT 波形统计；(3) 新增 [ai_bridge.py](live_debug/ai_bridge.py)、[mcp.py](live_debug/mcp.py) 与 [ai_handlers.py](live_debug/ai_handlers.py) 提供严格 `127.0.0.1` 的 HTTP + MCP 双模协议（18 个 `ld_*` 工具及 `/controller/step` 外置策略闭环快路径），落实 **方案 X**（默认只读 + `shadow` 虚拟曲线、显式解锁写权限、硬限幅、看门狗降级与急停）；(4) 新增 [qt_ai_dialog.py](live_debug/qt_ai_dialog.py) 4 卡片 M3 半透明「AI 调试接口」弹窗并接入 [qt_app.py](live_debug/qt_app.py) 主窗、`MockBackend._io_lock` 与统一虚拟流隔离；(5) 新增 [test_ai_bridge_and_mcp.py](tests/test_ai_bridge_and_mcp.py)（全库 139 项测试全通过）
-32. `ea37c6a`：定位并根治 `qt_app.py` `main()` 无法启动回归（`UnboundLocalError: cannot access local variable 'sys'`）——`e0281f1` 在 `main()` 首部加入 `sys.stdout is None` 保护，而末尾 `main()` 体中遗留局部 `import sys` 将 `sys` 绑定为局部变量，导致桌面快捷方式与直接启动必现崩溃并记录至 `~/.config/live_debug/startup_error.log`；删除冗余局部 `import sys`、AST 全量扫描 `live_debug/` 无其余遮蔽，并在 `test_updater_and_windows.py` 增加 `qt_app.main()` 无控制台单测及 `DISPLAY=:1` 实机启动验证（全库 140 项回归全通过）
-33. `055e9ca` / `842b846` + 本次仓库迁移：引入 [AGENTS.md](AGENTS.md) AI 协作与署名规范；将官方仓库与自动更新/安装地址统一迁至 `Oxideeee/LiveDebug`——(1) [updater.py](live_debug/updater.py) `GITHUB_OWNER` 切换为 `"Oxideeee"`，并将 `github.com/sut-dts/livedebug` 与 `github.com:sut-dts/livedebug` 纳入 `_LEGACY_REPO_FRAGMENTS` 以兼容旧克隆在自动更新时自动迁回新地址；(2) 同步更新 [Install-LiveDebug.ps1](installer/Install-LiveDebug.ps1)（保持 UTF-8 BOM + CRLF）、[windows_installer.iss](packaging/windows_installer.iss)、[qt_app.py](live_debug/qt_app.py) `AppUserModelID` 与中英双语 README（含贡献者名单），并在 [test_updater_and_windows.py](tests/test_updater_and_windows.py) 增补 `SUT-DTS` 旧地址迁移单测
+27. `71f4476`：升级版本号至 `0.2.2` 并完善图标缓存刷新与进程图标绑定——(1) [qt_app.py](live_debug/qt_app.py) 启动设置 Windows `SetCurrentProcessExplicitAppUserModelID("SUT-DTS.LiveDebug")`（已于 `00fe5c2` 迁为 `"Oxideeee.LiveDebug"`）与 `QApplication.setWindowIcon`；(2) [updater.py](live_debug/updater.py) 新增 `sync_installed_icons()`，更新后自动覆盖 `~/.local/share/icons/hicolor/` 并刷新 `gtk-update-icon-cache`（Windows 下调用 `SHChangeNotify`/`ie4uinit.exe`）；(3) [install_wizard.py](install_wizard.py) 兼容 OneDrive 重定向桌面路径与自动刷新图标缓存；同步完成 GitHub About 简介与 14 个 Topics 设置
+
+</details>
 
 ---
 
