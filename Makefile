@@ -1,4 +1,4 @@
-.PHONY: install install-jlink app desktop uninstall-desktop
+.PHONY: install install-jlink native native-probe app desktop uninstall-desktop
 
 # pip 安装（核心 / 带 J-Link / 带打包）
 install:
@@ -6,6 +6,13 @@ install:
 
 install-jlink:
 	python -m pip install -e ".[jlink]"
+
+# 可选 PyO3 扩展。常规安装不依赖 Rust。
+native:
+	python -m pip install ./native --config-settings="build-args=--locked"
+
+native-probe:
+	python -m pip install ./native --config-settings="build-args=--features=probe-rs --locked"
 
 app: install-jlink
 	python -m pip install -e ".[app]"

@@ -1,11 +1,13 @@
-"""ELF symbol resolution and DWARF type layout using pyelftools."""
+"""ELF symbol resolution and DWARF type layout with optional Rust acceleration and a pyelftools fallback."""
 
 from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Sequence
+from typing import NamedTuple, Sequence
+
+from .native import core as native_core
 
 
 @dataclass
@@ -80,9 +82,16 @@ def _sym_type(type_str: str) -> str:
 
 def list_symbols(elf_path: str | Path) -> list[Symbol]:
     """Return all global/weak object symbols with an address and size."""
+    elf_path = Path(elf_path)
+    if native_core is not None:
+        try:
+            symbols = [Symbol(*row) for row in native_core.elf_symbols(elf_path)]
+            symbols.sort(key=lambda s: (s.name.lower(), s.addr))
+            return symbols
+        except (ValueError, OSError):
+            pass  # Preserve the original exceptions for missing or invalid ELFs.
     from elftools.elf.elffile import ELFFile
 
-    elf_path = Path(elf_path)
     result: list[Symbol] = []
     seen: set[str] = set()
 
@@ -169,17 +178,18 @@ def format_bytes(data: bytes) -> str:
 # DWARF type layout (for expanding structs / arrays in the GUI)
 # --------------------------------------------------------------------------
 
-def _read_uleb(data: bytes, i: int = 0) -> tuple[int, int]:
-    r = 0
-    s = 0
-    while i < len(data):
-        b = data[i]
-        i += 1
-        r |= (b & 0x7F) << s
-        if not (b & 0x80):
-            break
-        s += 7
-    return r, i
+def _member_expression_offset(data) -> int:
+    """Accept a single DW_OP_plus_uconst with a complete unsigned 64-bit LEB128."""
+    if not isinstance(data, (bytes, bytearray, list, tuple)) or not 2 <= len(data) <= 11 or data[0] != 0x23:
+        return 0
+    offset = 0
+    for i, byte in enumerate(data[1:]):
+        if not isinstance(byte, int) or not 0 <= byte <= 255 or (i == 9 and byte > 1):
+            return 0
+        offset |= (byte & 0x7F) << (i * 7)
+        if byte < 0x80:
+            return offset if i == len(data) - 2 else 0
+    return 0
 
 
 def _attr_name(die, attr="DW_AT_name") -> str:
@@ -221,11 +231,9 @@ def _member_location_bits(die) -> tuple[int, int | None, int, int]:
         v = loc.value
         if isinstance(v, int):
             byte_off = v
-        elif isinstance(v, bytes) and len(v) >= 2 and v[0] == 0x23:  # DW_OP_plus_uconst
-            try:
-                byte_off = _read_uleb(v, 1)[0]
-            except Exception:  # noqa: BLE001
-                byte_off = 0
+        else:
+            # pyelftools returns a ListContainer for DW_FORM_block and exprloc.
+            byte_off = _member_expression_offset(v)
 
     if bit_size > 0:
         if dbit_attr is not None:
@@ -467,19 +475,74 @@ def _extract_decl_location(die, dwarf, cu, line_hdr_cache: dict) -> tuple[str, i
         hdr = line_hdr_cache.get(cu_off)
         if hdr is not None:
             src_path = _line_entry_path(hdr, f_idx)
-            if src_path and not src_path.startswith(("/", "\\")) and not (len(src_path) >= 2 and src_path[1] == ":"):
-                top_die = owner_cu.get_top_DIE()
-                comp_dir = _attr_name(top_die, "DW_AT_comp_dir") if top_die is not None else ""
-                if comp_dir:
-                    if "\\" in comp_dir and "/" not in comp_dir:
-                        import ntpath
-
-                        src_path = ntpath.normpath(ntpath.join(comp_dir, src_path.replace("/", "\\")))
-                    else:
-                        import posixpath
-
-                        src_path = posixpath.normpath(posixpath.join(comp_dir.replace("\\", "/"), src_path.replace("\\", "/")))
+            top_die = owner_cu.get_top_DIE()
+            comp_dir = _attr_name(top_die, "DW_AT_comp_dir") if top_die is not None else ""
+            src_path = _resolve_decl_path(src_path, comp_dir)
     return src_path, line_no
+
+
+def _resolve_decl_path(src_path: str, comp_dir: str) -> str:
+    if not src_path or src_path.startswith(("/", "\\")) or (len(src_path) >= 2 and src_path[1] == ":"):
+        return src_path
+    if comp_dir:
+        if "\\" in comp_dir and "/" not in comp_dir:
+            import ntpath
+
+            src_path = ntpath.normpath(ntpath.join(comp_dir, src_path.replace("/", "\\")))
+        else:
+            import posixpath
+
+            src_path = posixpath.normpath(posixpath.join(comp_dir.replace("\\", "/"), src_path.replace("\\", "/")))
+    return src_path
+
+
+class _IndexedAttribute(NamedTuple):
+    value: str | int
+
+
+class _IndexedDie:
+    """Minimal lazy view of a native layout row for the shared type parser."""
+
+    __slots__ = ("offset", "tag", "attributes", "_children", "_index")
+
+    def __init__(self, index, offset, row):
+        self.offset = offset
+        self.tag, name, fields, self._children = row
+        self.attributes = {k: _IndexedAttribute(v) for k, v in fields}
+        if name:
+            self.attributes["DW_AT_name"] = _IndexedAttribute(name)
+        self._index = index
+
+    def iter_children(self):
+        return map(self._index.get_DIE_from_refaddr, self._children)
+
+
+class _LayoutIndex:
+    # gimli has already converted every CU-local reference to a .debug_info offset.
+    cu_offset = 0
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def get_DIE_from_refaddr(self, offset):
+        row = self.rows.get(offset)
+        if row is None:
+            return None
+        return _IndexedDie(self, offset, row)
+
+
+def _indexed_types(rows, variables) -> dict[str, TypeNode]:
+    index = _LayoutIndex(rows)
+    memo = {}
+    result = {}
+    for name, offset, path, line, comp_dir in variables:
+        ref = index.get_DIE_from_refaddr(offset)
+        node = _parse_type(ref, index, index, memo=memo)
+        if node is not None and node.size > 0:
+            if path or line:
+                node = replace(node, decl_file=_resolve_decl_path(path, comp_dir), decl_line=line)
+            result[name] = node
+    return result
 
 
 def load_dwarf_types(elf_path: str | Path) -> dict[str, TypeNode]:
@@ -488,9 +551,14 @@ def load_dwarf_types(elf_path: str | Path) -> dict[str, TypeNode]:
     Includes declaration source locations (``decl_file`` / ``decl_line``) when present.
     Empty dict when the ELF has no debug info or parsing fails.
     """
+    elf_path = Path(elf_path)
+    if native_core is not None:
+        try:
+            return _indexed_types(*native_core.elf_types(elf_path))
+        except (ValueError, OSError):
+            pass  # Unsupported DWARF constructs use the full pyelftools reader.
     from elftools.elf.elffile import ELFFile
 
-    elf_path = Path(elf_path)
     result: dict[str, TypeNode] = {}
     memo: dict = {}
     line_hdr_cache: dict = {}
@@ -663,11 +731,15 @@ class CodeResolver:
 
 def load_code_resolver(elf_path: str | Path) -> CodeResolver:
     """Parse ELF STT_FUNC table and DWARF .debug_line program into a CodeResolver."""
-    from elftools.elf.elffile import ELFFile
-
     p = Path(elf_path)
     if not p.is_file():
         return CodeResolver()
+    if native_core is not None:
+        try:
+            return CodeResolver(*native_core.elf_code(p))
+        except (ValueError, OSError):
+            pass
+    from elftools.elf.elffile import ELFFile
 
     funcs: list[tuple[int, int, str]] = []
     lines: list[tuple[int, str, int]] = []

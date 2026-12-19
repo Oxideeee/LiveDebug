@@ -7,3 +7,4 @@ dist/
 venv/
 project/
 *.livedebug
+native/target/

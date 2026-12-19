@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from .backend import _SIZES, Var, pack_value, var_display_scale
+from .native import core as native_core
 
 PALETTE = [
     "#A8C7FA", "#FFB787", "#81C995", "#D0BCFF", "#7BDFF2",
@@ -1374,7 +1375,7 @@ def decimate_watch_item(
     width_px: int,
     render_style: str = "阶跃",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float]:
-    """O(log N) binary window slice + vectorized NumPy / L1-pyramid min-max decimation.
+    """Binary window slice + L1 pyramid + Rust or NumPy pixel envelopes.
 
     Returns ``(t_pts, ymin_pts, ymax_pts, ylast_pts, win_ylo, win_yhi)``.
     """
@@ -1457,6 +1458,18 @@ def decimate_watch_item(
         return t_sub, mn_sub, mx_sub, ls_sub, win_ylo, win_yhi
 
     span = max(1e-12, hi - lo)
+    # Above 16K post-pyramid samples the snapshot cost can outweigh NumPy's
+    # vectorized step reduction. Line mode also removes a Python per-pixel loop.
+    if native_core is not None and (render_style == "折线" or len(t_sub) <= 16_384):
+        try:
+            points = native_core.wave_envelope(
+                t_sub, mn_sub, mx_sub, ls_sub, (lo, span, max_buckets), render_style == "折线"
+            )
+            return (*points, win_ylo, win_yhi)
+        except (TypeError, ValueError):
+            # A custom history may supply non-float64 or unaligned views.
+            pass
+
     px = np.clip(np.floor((t_sub - lo) / span * max_buckets).astype(np.int64), 0, max_buckets - 1)
     breaks = np.flatnonzero(px[1:] != px[:-1]) + 1
     starts = np.concatenate(([0], breaks))
@@ -1473,9 +1486,6 @@ def decimate_watch_item(
         n_b = len(starts)
         t_list = np.empty(n_b * 2, dtype=np.float64)
         y_list = np.empty(n_b * 2, dtype=np.float64)
-        idx_min = np.empty(n_b, dtype=np.int64)
-        idx_max = np.empty(n_b, dtype=np.int64)
-        # Fast vectorized min/max intra-bucket index approximation via min/max values for multi-sample buckets
         out_i = 0
         for b in range(n_b):
             a, e = int(starts[b]), int(ends[b])
@@ -1502,7 +1512,6 @@ def decimate_watch_item(
                     t_list[out_i + 1] = float(t_sub[k_mn])
                     y_list[out_i + 1] = float(mn_sub[k_mn])
                     out_i += 2
-        del idx_min, idx_max
         t_res = t_list[:out_i]
         y_res = y_list[:out_i]
         return t_res, y_res, y_res, y_res, win_ylo, win_yhi

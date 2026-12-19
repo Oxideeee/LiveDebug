@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .native import make_sample_plan
 from dataclasses import replace
 from .backend import (
     Backend,
@@ -3354,6 +3355,16 @@ class LiveDebugMainWindow(QWidget):
         ]
         return roots, child_pairs
 
+    @staticmethod
+    def _read_plan_key(roots, child_pairs) -> tuple:
+        # Decode metadata and destination may change even when address/size do not.
+        return (
+            tuple((v.name, v.addr, v.total_bytes, v.dtype, v.count, v.deref_offsets,
+                   v.ptr_root, v.bit_offset, v.bit_size) for v in roots),
+            tuple((cid, v.addr, v.total_bytes, v.dtype, v.count, v.deref_offsets,
+                   v.ptr_root, v.bit_offset, v.bit_size) for cid, v in child_pairs),
+        )
+
     def _snapshot_read_plan(
         self,
     ) -> tuple[tuple, list[Var], list[Var], list[Var], set[str], set[str], list[ReadRegion]]:
@@ -3364,10 +3375,7 @@ class LiveDebugMainWindow(QWidget):
         all_vars = roots + [v for _, v in child_pairs]
         static_vars = [v for v in all_vars if not v.is_dynamic_ptr]
         dynamic_vars = [v for v in all_vars if v.is_dynamic_ptr]
-        key = tuple(
-            (v.name, v.addr, v.total_bytes, v.deref_offsets, v.ptr_root, v.bit_offset, v.bit_size)
-            for v in all_vars
-        )
+        key = self._read_plan_key(roots, child_pairs)
         static_regions = coalesce_read_regions(static_vars, max_gap=256, max_block_bytes=1024)
         return key, all_vars, static_vars, dynamic_vars, root_names, child_names, static_regions
 
@@ -3439,7 +3447,15 @@ class LiveDebugMainWindow(QWidget):
         raw_blobs: list[bytes],
         root_names: set[str],
         child_names: set[str],
+        plan=None,
     ) -> tuple[list, list]:
+        if plan is not None:
+            try:
+                return plan.decode(raw_blobs)
+            except TypeError:
+                # Some third-party backends supply bytearray/memoryview objects.
+                # Reuse these bytes without issuing a second hardware read.
+                pass
         snapshots = []
         child_snaps = []
         seen_root: set[str] = set()
@@ -3467,6 +3483,7 @@ class LiveDebugMainWindow(QWidget):
         if run_id is None:
             run_id = self._run_id
         cached_key: tuple | None = None
+        sample_plan = hss_plan = None
         all_vars: list[Var] = []
         static_vars: list[Var] = []
         dynamic_vars: list[Var] = []
@@ -3547,22 +3564,13 @@ class LiveDebugMainWindow(QWidget):
 
                 with self._state_lock:
                     roots, child_pairs = self._live_watch_vars_locked()
-                    cur_key = tuple(
-                        (v.name, v.addr, v.total_bytes, v.deref_offsets,
-                         v.ptr_root, v.bit_offset, v.bit_size)
-                        for v in roots
-                    ) + tuple(
-                        (cid, v.addr, v.total_bytes, v.deref_offsets,
-                         v.ptr_root, v.bit_offset, v.bit_size)
-                        for cid, v in child_pairs
-                    )
+                    cur_key = self._read_plan_key(roots, child_pairs)
                 if cur_key != cached_key:
                     (
                         cached_key, all_vars, static_vars, dynamic_vars,
                         root_names, child_names, regions,
                     ) = self._snapshot_read_plan()
-                    if len(cur_key) != len(cached_key):
-                        cached_key = cur_key
+                    sample_plan = make_sample_plan(regions, root_names, child_names)
 
                 if not regions and not dynamic_vars:
                     _flush_pending()
@@ -3645,6 +3653,9 @@ class LiveDebugMainWindow(QWidget):
                                     self._queue.put(("log", run_id, f"{err}，自动切换为 SWD 块合并轮询", "warn"))
                                 else:
                                     hss_regions = cand_regions
+                                    hss_plan = sample_plan if hss_regions is regions else make_sample_plan(
+                                        hss_regions, root_names, child_names
+                                    )
                                     hss_key = want_hss_key
                                     now_hss = time.monotonic()
                                     last_hss_data_mono = now_hss
@@ -3672,6 +3683,19 @@ class LiveDebugMainWindow(QWidget):
                             if _should_stop() or _paused_or_epoch_changed():
                                 continue
                             if batch:
+                                # Reject the suspect batch before advancing last_t or
+                                # publishing it to the UI. SWD continues on the last good time.
+                                if getattr(self.backend, "hss_glitch_count", 0) >= 5:
+                                    self.backend.hss_stop()
+                                    hss_key = None
+                                    hss_disabled = True
+                                    self._queue.put((
+                                        "log",
+                                        run_id,
+                                        "HSS 时间戳异常，已丢弃当前批次并切换至 SWD 块合并轮询",
+                                        "warn",
+                                    ))
+                                    continue
                                 now_hss = time.monotonic()
                                 last_hss_data_mono = now_hss
                                 hss_restarted_on_stall = False
@@ -3682,21 +3706,10 @@ class LiveDebugMainWindow(QWidget):
                                         t_s = last_t
                                     last_t = t_s
                                     snaps, c_snaps = self._unpack_regions(
-                                        hss_regions, block_parts, root_names, child_names
+                                        hss_regions, block_parts, root_names, child_names, hss_plan
                                     )
                                     frames.append((t_s, snaps, c_snaps))
                                 self._queue.put(("batch", run_id, frames, "HSS", 0))
-                                if getattr(self.backend, "hss_glitch_count", 0) >= 5:
-                                    self.backend.hss_stop()
-                                    hss_key = None
-                                    hss_disabled = True
-                                    self._queue.put((
-                                        "log",
-                                        run_id,
-                                        "检测到 HSS 时间戳异常跳变，已自动切换 SWD 块合并轮询",
-                                        "warn",
-                                    ))
-                                    continue
                                 rate_elapsed = now_hss - hss_rate_win_t0
                                 if rate_elapsed >= 0.6:
                                     actual_hz = hss_rate_samples / rate_elapsed
@@ -3766,7 +3779,7 @@ class LiveDebugMainWindow(QWidget):
                         self._queue.put(("log", run_id, hint, "error"))
                     time.sleep(max(0.01, min(0.05, period)))
                     continue
-                snaps, c_snaps = self._unpack_regions(regions, blobs, root_names, child_names)
+                snaps, c_snaps = self._unpack_regions(regions, blobs, root_names, child_names, sample_plan)
                 dyn_rc = 0
                 if dynamic_vars:
                     d_snaps, d_csnaps, dyn_rc = self._poll_dynamic_vars(

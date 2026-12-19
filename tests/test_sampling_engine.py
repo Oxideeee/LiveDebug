@@ -209,7 +209,26 @@ class TestSamplingEngine(unittest.TestCase):
             self.assertEqual(win.watch[0].sample_count, 10)
             self.assertAlmostEqual(float(win.watch[0].times_view()[-1] - win.watch[0].times_view()[0]), 0.0045, places=5)
 
-            # 2) Unsupported target (-4) auto-falls back to coalesced SWD polling cleanly
+            # Reject an entire batch that reaches the timestamp glitch limit.
+            # SWD produces 99.0, so a leaked HSS sample would be visible here.
+            win._clear_plots()
+            dll.chunks.append(b"".join(struct.pack("<If", i * 500_000, -1.0) for i in range(6)))
+            win._start_polling()
+            try:
+                deadline = time.monotonic() + 0.5
+                while time.monotonic() < deadline and not (
+                    win._acq_mode.startswith("SWD") and win.watch[0].sample_count > 6
+                ):
+                    qapp.processEvents()
+                    time.sleep(0.005)
+                self.assertEqual(jb.hss_glitch_count, 5)
+                self.assertTrue(win._acq_mode.startswith("SWD"))
+                self.assertGreater(win.watch[0].sample_count, 6)
+                self.assertTrue((win.watch[0].disp_view() == 99.0).all())
+            finally:
+                win._stop_polling()
+
+            # Unsupported target (-4) auto-falls back to coalesced SWD polling cleanly
             win._clear_plots()
             dll_fail = _FakeHssDll(fail_start_rc=-4)
             jb._jlink._dll = dll_fail

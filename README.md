@@ -108,6 +108,8 @@ Measured on real **`STM32F407IG`** (`Linux x86_64`, USB 12 Mbps FS, `PollPacer` 
 | **Paced 1000 / 2000 Hz** *(4ch Coalesced)* | **`1000 / 2000 Hz`** (`skips=0`, 8 MHz) | **`1000 / 2000 Hz`** (`skips=0`) | **`1000 / 2000 Hz`** (`skips=0`) |
 | **Hardware HSS** | — | — | `996 Hz` (`glitch=0`, V9.70 HW cap `1 kHz`) |
 
+The HSS figure above is for one channel. A later four-channel run showed timestamp jumps. After five jumps in a session, LiveDebug discards the affected batch and switches to SWD polling. [See test conditions](HANDOVER.md#rust-bench).
+
 > **Coalesced vs. Scattered**: Merging nearby struct/array variables into a single SWD block boosts 4-channel and 16-channel throughput by **2.8×–4.4×** across all probes. On J-Link V9.70 (`HSS max 1 kHz`), LiveDebug automatically switches to coalesced SWD polling when target Hz exceeds `1050 Hz`.
 
 ---
@@ -196,6 +198,32 @@ make desktop               # Uninstall with: make uninstall-desktop
 make app                   # Builds dist/live-debug via PyInstaller
 ```
 
+## Optional Rust acceleration
+
+The standard installation works without Rust. From a full source checkout, use the same Python environment as LiveDebug and restart the app after installation. Building from source requires Rust, Cargo and a native linker. The extension has been tested on Linux x86_64. Windows verification is pending.
+
+```bash
+python -m pip install ./native --config-settings="build-args=--locked"
+python -c "from live_debug.native import status; print(status)"
+```
+
+A status of `native` enables faster ELF/DWARF parsing, static sample decoding and dense waveform reduction. LiveDebug uses Python if the extension is absent, incompatible or disabled via `LIVEDEBUG_NATIVE=0` before launch. App updates do not rebuild the extension. Repeat the installation command when needed. Run `python -m benchmarks.bench_native --elf firmware.elf --render` to compare both paths. See the [benchmark notes](HANDOVER.md#rust-bench).
+
+<details>
+<summary>Experimental direct probe-rs USB connection</summary>
+
+The existing probe drivers remain the default. For direct access, build with the `probe-rs` feature. Linux builds also need `pkg-config` and the libudev development package.
+
+```bash
+python -m pip install ./native --config-settings="build-args=--features=probe-rs --locked"
+```
+
+Set `LIVEDEBUG_PROBE_RS=native` before launch and select **probe-rs**. This path supports SWD on Cortex-M core 0. Leave the target blank for a single probe or specify `VID:PID:SERIAL`. Remote `host:port` connections still use GDB. A failed direct connection never retries via another driver. Unset the variable to restore the default.
+
+**Caution** — Opening or closing a probe-rs session can briefly halt the target and clear hardware breakpoints. Avoid sharing a target with other debuggers or using this mode when uninterrupted execution is required. Only offline tests have covered the direct driver so far.
+
+</details>
+
 ## Software Updates
 
 - **Built-in Auto-Updater**: Checks `Oxideeee/LiveDebug` silently on startup (no popup if up to date); triggers interactive one-click upgrade when a newer release/commit is available.
@@ -225,6 +253,7 @@ LiveDebug/
 ├── Install-LiveDebug.bat    # Windows one-click launcher for PowerShell wizard
 ├── installer/               # Zero-dependency Windows WinForms installer
 ├── live_debug/              # Core application package (PySide6, DWARF, Probes, OpenGL, SVD, Fault)
+├── native/                  # Optional Rust extension (PyO3, gimli, probe-rs)
 ├── packaging/               # PyInstaller .spec, Inno Setup .iss & release workflow
 ├── assets/                  # App icons (svg / png / ico) & UI vector assets
 └── tests/                   # Unit & headless PySide6 integration test suite
@@ -240,7 +269,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # Contributors
 
-CHY maintains LiveDebug. Codex assisted with the [AI collaboration guidelines](AGENTS.md), and Gemini assisted with repository migration and maintenance.
+CHY maintains LiveDebug. Codex assisted with the Rust extension and [AI collaboration guidelines](AGENTS.md), and Gemini assisted with repository migration and maintenance.
 
 ---
 

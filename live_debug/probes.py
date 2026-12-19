@@ -25,6 +25,7 @@ from .backend import (
     _assemble_fault_context,
     _is_side_effect_free_mem,
 )
+from .native import core as native_core
 
 
 # ---------------------------------------------------------------------------
@@ -2223,6 +2224,128 @@ class ProbeRsBackend(GdbServerBackend):
         return cmd
 
 
+class NativeProbeRsBackend(_CoreDebugMixin):
+    """Explicitly selected SWD session. Never retry an attach via a second driver."""
+
+    probe_tag = "probe-rs (Rust)"
+
+    def __init__(self, device: str, speed_khz: int, probe_target: str) -> None:
+        self.device = device
+        self.speed_khz = max(10, int(speed_khz))
+        self.probe_target = probe_target
+        self._session = None
+        # Keep multi-step operations (fault snapshots, disconnect) atomic with
+        # respect to the acquisition and RTT threads even while Rust releases the GIL.
+        self._io_lock = threading.RLock()
+
+    @property
+    def connected(self) -> bool:
+        return self._session is not None
+
+    @property
+    def probe_info(self) -> str:
+        with self._io_lock:
+            return self._session.info if self.connected else ""
+
+    def _require_session(self):
+        if self._session is None:
+            raise ConnectionError("probe-rs 未连接")
+        return self._session
+
+    def connect(self, mode: str = "attach") -> bool:
+        with self._io_lock:
+            if self.connected:
+                return True
+            factory = getattr(native_core, "ProbeRsSession", None)
+            if factory is None:
+                raise RuntimeError(
+                    "未启用 probe-rs 直连，请安装带 probe-rs 功能的 livedebug-native 并启用 Rust 核心，"
+                    "或取消 LIVEDEBUG_PROBE_RS=native 以使用 GDB。"
+                )
+            session = factory(resolve_probe_rs_chip(self.device), self.probe_target, self.speed_khz)
+            try:
+                if mode == "download":
+                    session.reset(False)
+                session.is_halted()  # fail here if core 0 is inaccessible
+            except Exception:
+                session.close()
+                raise
+            self._session = session
+            return True
+
+    def disconnect(self) -> None:
+        with self._io_lock:
+            session, self._session = self._session, None
+            if session is not None:
+                session.close()
+
+    def tick(self) -> None:
+        pass
+
+    def read(self, addr: int, size: int) -> bytes:
+        with self._io_lock:
+            return self._require_session().read_regions([(addr, size)])[0]
+
+    def read_regions(self, regions: Sequence[ReadRegion]) -> dict[int, bytes]:
+        with self._io_lock:
+            try:
+                blobs = self._require_session().read_regions([(r.addr, r.size) for r in regions])
+            except (ValueError, OverflowError) as exc:
+                # Tell the polling loop not to retry a rejected batch piecemeal.
+                raise OSError(f"probe-rs 读取范围无效: {exc}") from exc
+            if len(blobs) != len(regions):
+                raise OSError("probe-rs 返回的内存区域数量不匹配")
+            return {id(r): blob for r, blob in zip(regions, blobs)}
+
+    def write(self, addr: int, data: bytes) -> None:
+        with self._io_lock:
+            self._require_session().write(addr, data)
+
+    def is_halted(self) -> bool:
+        with self._io_lock:
+            return self.connected and self._session.is_halted()
+
+    def halt_core(self) -> tuple[bool, str]:
+        with self._io_lock:
+            pc = self._require_session().halt()
+            return True, f"PC=0x{pc:08X}"
+
+    def resume_core(self) -> bool:
+        with self._io_lock:
+            if not self.connected:
+                return False
+            self._session.run()
+            return True
+
+    def reset_core(self, halt: bool = False) -> tuple[bool, str]:
+        with self._io_lock:
+            pc = self._require_session().reset(halt)
+            return True, f"PC=0x{pc:08X}" if pc is not None else ""
+
+    def read_fault_context(self, scenario: str = "") -> dict:
+        with self._io_lock:
+            was_halted = self._require_session().is_halted()
+            if not was_halted:
+                self.halt_core()
+            regs = self._coredebug_read_regs()
+            ctx = _assemble_fault_context(
+                target_mode=self.probe_tag,
+                was_halted=was_halted,
+                now_halted=True,
+                auto_resumed=False,
+                core_regs=regs,
+                read_mem_fn=self.read,
+            )
+            scb = ctx["scb_regs"]
+            ipsr = (scb.get("ICSR", 0) or regs.get("xPSR", 0)) & 0x1FF
+            # Keep a faulted core halted. Missing status registers are not proof of health.
+            if not was_halted and {"ICSR", "CFSR", "HFSR"} <= scb.keys():
+                if not (scb["CFSR"] or scb["HFSR"] & 0xC000_0002 or ipsr in (3, 4, 5, 6)):
+                    self.resume_core()
+                    ctx.update(now_halted=False, auto_resumed=True)
+            return ctx
+
+
 class STLinkGdbServerBackend(GdbServerBackend):
     """Managed ``ST-LINK_gdbserver`` (STM32CubeIDE) or ``st-util`` backend for ST-Link probes."""
 
@@ -2649,6 +2772,12 @@ def create_probe_backend(
     if pid == "openocd":
         return OpenOCDBackend(device=device, speed_khz=speed_khz, interface_kind="auto", probe_target=tgt, probe_label="OpenOCD")
     if pid == "probe_rs":
+        # USB PIDs and serials may be all digits. Recognize a complete USB
+        # selector before interpreting its final component as a TCP port.
+        if os.environ.get("LIVEDEBUG_PROBE_RS", "").strip().lower() == "native":
+            is_usb = re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}(?::.*)?", tgt)
+            if is_usb or _parse_host_port(tgt) is None:
+                return NativeProbeRsBackend(device, speed_khz, tgt)
         return ProbeRsBackend(device=device, speed_khz=speed_khz, probe_target=tgt, probe_label="probe-rs")
     if pid == "gdb_server":
         return GdbServerBackend(device=device, speed_khz=speed_khz, probe_target=tgt or "127.0.0.1:3333", probe_label="GDB Server")
@@ -2685,6 +2814,7 @@ __all__ = [
     "GdbRspClient",
     "GdbServerBackend",
     "MultiProbeRouterBackend",
+    "NativeProbeRsBackend",
     "OpenOCDBackend",
     "OpenOCDTclClient",
     "PROBE_DEFS",

@@ -108,6 +108,8 @@
 | **1000 / 2000 Hz 闭环稳采** *(4ch 合并)* | **`1000 / 2000 Hz`** (`skips=0`, 8 MHz) | **`1000 / 2000 Hz`** (`skips=0`) | **`1000 / 2000 Hz`** (`skips=0`) |
 | **硬件 HSS** | — | — | `996 Hz` (`glitch=0`, V9.70 硬件上限 `1 kHz`) |
 
+表中 HSS 数据来自单通道测试。后续四通道实测出现时间戳跳变，同一 HSS 会话累计异常达到 5 次时，LiveDebug 会丢弃触发回退的批次并切换到 SWD 轮询。详见[实测记录](HANDOVER.md#rust-bench)。
+
 > **块合并优化收益**：相邻结构体/数组合并为单次 SWD 读取后，三款探针的 4 通道与 16 通道采集频率相比分散块均提升 **2.8×–4.4×**；J-Link V9.70 在目标频率超过 `1050 Hz` 时会自动旁路 `HSS` 切换 SWD 块合并轮询。
 
 ---
@@ -196,6 +198,32 @@ make desktop               # 卸载：make uninstall-desktop
 make app                   # PyInstaller 输出 dist/live-debug
 ```
 
+## 可选 Rust 加速
+
+常规安装无需 Rust。使用 LiveDebug 所在的 Python 环境，在完整源码仓库根目录安装扩展后重启应用。源码构建需要 Rust 工具链（含 Cargo）和本地链接器。已验证 Linux x86_64，Windows 原生扩展仍待实测。
+
+```bash
+python -m pip install ./native --config-settings="build-args=--locked"
+python -c "from live_debug.native import status; print(status)"
+```
+
+输出 `native` 表示扩展已加载。它加速 ELF/DWARF 解析、静态采样解码与密集波形抽稀。未安装、接口不兼容或启动前设置 `LIVEDEBUG_NATIVE=0` 时自动使用 Python。应用自更新不会重新编译扩展，必要时重新执行安装命令。可运行 `python -m benchmarks.bench_native --elf firmware.elf --render` 比较两条路径的耗时，详见[实测记录](HANDOVER.md#rust-bench)。
+
+<details>
+<summary>实验性 probe-rs USB 直连</summary>
+
+常规探针驱动不变。要启用直连，请安装含 `probe-rs` 的扩展（Linux 构建还需要 `pkg-config` 和 libudev 开发包）。
+
+```bash
+python -m pip install ./native --config-settings="build-args=--features=probe-rs --locked"
+```
+
+启动前设置 `LIVEDEBUG_PROBE_RS=native` 并选择 **probe-rs**。支持 SWD、Cortex-M 内核 0。单探针可留空，多探针使用 `VID:PID:SERIAL` 指定，远程 `host:port` 仍走 GDB。直连失败时不会自动改用其他驱动。取消该环境变量即可恢复默认路径。
+
+**注意**：probe-rs 连接或释放会话时可能短暂停核、清除硬件断点。请勿与其他调试器共用，也请勿用于要求持续运行的目标。当前直连仅通过离线验证。
+
+</details>
+
 ## 软件更新
 
 - **内置自动更新**：每次启动后台静默检测 `Oxideeee/LiveDebug`，仅发现新版时弹窗提示一键升级；也可在 `⚙ 设置 -> 采集与存储 -> 立即检查更新` 手动触发。
@@ -225,6 +253,7 @@ LiveDebug/
 ├── Install-LiveDebug.bat    # Windows 一键启动图形安装器入口
 ├── installer/               # Windows 零依赖 PowerShell WinForms 安装器
 ├── live_debug/              # 核心源码包（PySide6、DWARF、多探针、OpenGL、SVD、Fault）
+├── native/                  # 可选 Rust 扩展（PyO3、gimli、probe-rs）
 ├── packaging/               # PyInstaller .spec、Inno Setup .iss 与发布工作流模板
 ├── assets/                  # 应用图标 (svg / png / ico) 与矢量控件资源
 └── tests/                   # 单元测试与无头 PySide6 集成测试
@@ -240,7 +269,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # 贡献者
 
-CHY 维护 LiveDebug，Codex 协助编写了 [AI 协作规范](AGENTS.md)，Gemini 协助完成了仓库迁移与相关维护。
+CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作规范](AGENTS.md)，Gemini 协助完成了仓库迁移与相关维护。
 
 ---
 

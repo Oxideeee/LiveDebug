@@ -1,6 +1,6 @@
 # 交接文档 — LiveDebug（嵌入式实时变量调试与 3D 姿态可视化）
 
-> 本文档面向接手开发或测试的工程师与 AI Agent，记录项目截至最新迭代（`main` 分支，已完成 **`#24` SEGGER RTT 全探针双向日志与二进制帧流**、**`#26` 多探针扩展**、**三探针标准化真机基准测试** 及 **Windows 安装向导异步流式日志与国内镜像加速修复**）的**当前进度、项目专属规则、完整模块地图、关键技术决策与已知坑位、验证现状，以及下一阶段的剩余待办清单**。
+> 本文记录 LiveDebug 的工程约定、64 项路线图和验证结果。当前 #30 已接入可选 Rust 扩展，性能数据与真机验证范围见[第 6 节](#rust-bench)。
 
 ---
 
@@ -8,7 +8,7 @@
 
 - **仓库目录**：`/home/oxide/live_debug_app`（远端：`https://github.com/Oxideeee/LiveDebug.git`）
 - **版本与架构**：`v0.2.2`（已从早期的 Tkinter 单窗口原型全面演进为 **PySide6 + NumPy/SciPy + OpenGL** 多窗口桌面级调试工作区，已完整适配 **Linux** 与 **Windows 10/11 64-bit**）
-- **当前代码基线**：`main` 分支（`00fe5c2`，完整覆盖路线图 `#1`–`#7`、`#10`–`#13`、`#15`–`#18`、`#24`、`#26`，并已通过 `Horco CMSIS-DAP`、`ST-Link V2` 与 `SEGGER J-Link V9.70` 实体 `STM32F407IG` 高刷采集真机联调及 **141 项**自动化测试）
+- **当前代码基线**：`main`，#1–#7、#10–#13、#15–#18、#23、#24、#26 已完成。#30 已接入 Rust 核心，实验性 probe-rs 直连仍待真机验证。
 - **默认运行与测试环境**：
   - 核心依赖（见 [pyproject.toml](pyproject.toml)）：`PySide6>=6.5`、`numpy>=1.24`、`scipy>=1.10`、`pyelftools>=0.30`；可选依赖 `[jlink]` 与 `[app]`（PyInstaller 打包）
   - 启动入口：`live_debug.app:main`（`python -m live_debug` 或安装后的 CLI 脚本，详见 [app.py](live_debug/app.py) 与 [pyproject.toml](pyproject.toml)）
@@ -58,7 +58,11 @@
 
 ---
 
-## 3. 功能与优化路线图总进度（对照 30 项规划表）
+## 3. 功能与优化路线图（#1–#64）
+
+原 30 项中 18 项已完成，#30 已实现并进入验证阶段，其他 11 项待开发。新增 #31–#64 共 34 项，按方向单列。
+
+### 原路线图（#1–#30）
 
 > 对照此前整理的 30 项规划表，目前已彻底完成 **P0 全部 5 项（`#1`–`#5`）**、**P1 中的 `#6`、`#7`（含扩展拟合与频谱分析）、`#10`、`#11`、`#12`、`#13`、`#15`、`#16`、`#17`**、**P2 独占特性 `#18`、`#23`** 以及 **P3 协议与探针扩展 `#24`、`#26`**；并在路线图之外额外完成了**多窗口桌面工作区、3D 姿态渲染加速与异步加载、整体帧率深度优化、自定义桌面背景与毛玻璃实时透视同步、完整采集生命周期与全新启动/切换 ELF 隔离、启动自动检查更新、Windows 10/11 全链路适配与图形安装向导**。
 
@@ -93,7 +97,48 @@
 | **#27** | 探针/协议 | 接入 `XRDAP` 后端（`xrdap-ffi`）支持高采与真无线           |    **未开始**    | 绑定 `xrdap-ffi` 与硬件探针                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | **#28** | 探针/协议 | 串口 / CAN / TCP / UDP 流式协议后端                            |    **未开始**    | 新增流式协议后端                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **#29** | 固件配合  | 可选固件侧环形录制器（Recorder `c/h` 模块）                  |    **未开始**    | 面向无 SWO 芯片或电流环的超高速本地录制读出                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| **#30** | 底层重构  | 采集与计算内核下沉 Rust（`PyO3` + `gimli` + `probe-rs`） |    **未开始**    | 长期底层高性能重构目标                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| **#30** | 底层重构 | 采集与计算内核下沉 Rust（PyO3、gimli、probe-rs） | **已实现，部分验证待补** | ELF/DWARF、采样解码和波形抽稀已实测。可选 probe-rs 直连仅离线验证，见第 6 节。 |
+
+### 扩展路线图（#31–#64）
+
+以下 34 项均为待开发建议。★ 表示优先推荐，编号用于追踪需求，实施顺序见第 7 节。长期方向是联通 LiveDebug、HeavyEngineer_RUA 和 MuJoCo，将实机观测、仿真对照、控制分析与经授权的实验放在同一工作区。
+
+| 编号 | 方向 | 功能 | 预期能力 |
+| --- | --- | --- | --- |
+| #31 ★ | 波形分析 | 波特图与系统辨识 | 对输入与反馈做扫频分析，估计幅频和相频响应。 |
+| #32 | 波形分析 | 时频瀑布图 | 展示频谱随时间的变化，定位机械振动。 |
+| #33 ★ | 波形分析 | 信号延迟分析 | 估算目标与反馈的时延和相关性。 |
+| #34 | 波形分析 | 在线数字滤波器设计 | 配置低通、高通和陷波器，对照滤波前后的波形。 |
+| #35 | 波形分析 | 状态机时间轴 | 展示枚举跳转、各状态驻留时间及事件顺序。 |
+| #36 | 波形分析 | 多次实验叠加 | 对齐多组历史数据的时间轴并叠加比较。 |
+| #37 ★ | 控制与电机 | PID 自动整定 | 基于实验数据推荐 PID 参数。 |
+| #38 ★ | 控制与电机 | FOC 分析面板 | 展示 Clarke/Park 变换、电流矢量和 d/q 轴分量。 |
+| #39 | 控制与电机 | 电机参数辨识 | 估计电阻、电感、转动惯量与摩擦系数。 |
+| #40 | 控制与电机 | 控制器参数版本管理 | 保存参数组及对应实验结果，支持比较和回滚。 |
+| #41 | 控制与电机 | 卡尔曼滤波分析 | 对比原始量、预测值、融合值与残差。 |
+| #42 | 控制与电机 | 在线算法原型验证 | 在上位机运行控制算法，与 MCU 的实际输出对比。 |
+| #43 ★ | 机器人 | 多板同步调试 | 同时连接底盘、云台和机械臂等主控，对齐采样时间。 |
+| #44 ★ | 机器人 | 机械臂运动学分析 | 分析正逆运动学、末端轨迹、工作空间与奇异点。 |
+| #45 | 机器人 | 实时坐标系可视化 | 显示各关节坐标系和坐标变换关系。 |
+| #46 | 机器人 | 轨迹跟踪精度评估 | 对照目标和实测轨迹，统计位置及姿态误差。 |
+| #47 ★ | 机器人 | MuJoCo 仿真联动 | 同步仿真与实机的机器人状态。 |
+| #48 | 机器人 | 碰撞与关节限位预警 | 检测模型干涉、关节越界和危险姿态。 |
+| #49 | 机器人 | 相机画面同步 | 在统一时间轴上回放视频、波形和 3D 模型。 |
+| #50 ★ | 底层调试 | FreeRTOS 任务监视 | 查看任务状态、优先级、栈余量和 CPU 占用率。 |
+| #51 ★ | 底层调试 | 中断与任务时序分析 | 显示中断嵌套、任务抢占及执行耗时。 |
+| #52 | 底层调试 | ELF 与固件一致性检测 | 核对版本或可读固件片段，预防符号地址错配。 |
+| #53 | 底层调试 | CAN 总线分析器 | 基于 #28 解码 DBC、统计总线负载和诊断节点掉线。 |
+| #54 | 底层调试 | 内存使用分析 | 展示堆栈布局、内存变化，提供栈溢出预警。 |
+| #55 | 底层调试 | 固件烧录管理 | 串联编译、烧录、复位和 ELF 重载。 |
+| #56 | 底层调试 | 调试操作记录 | 记录变量修改、寄存器写入及操作时间。 |
+| #57 ★ | AI 与 RUA | AI 自动故障分析 | 结合源码、波形、寄存器与历史记录定位异常。 |
+| #58 ★ | AI 与 RUA | AI 自动调参 | 在明确授权的参数范围内运行实验、评估并迭代。 |
+| #59 | AI 与 RUA | AI 实验编排 | 从自然语言生成多步测试与分析流程。 |
+| #60 ★ | AI 与 RUA | 神经网络策略对比 | 用相同历史输入比较各版本输出与推理耗时。 |
+| #61 | AI 与 RUA | 强化学习数据集采集 | 记录观测、动作和奖励等训练数据。 |
+| #62 | AI 与 RUA | Sim2Real 差异分析 | 量化仿真和实机的动态响应差异。 |
+| #63 | AI 与 RUA | 自动化回归测试 | 固件更新后自动检验控制精度与性能退化。 |
+| #64 ★ | AI 与 RUA | RUA 实验工作区 | 集成视觉、机器人状态、AI 决策与实测执行反馈。 |
 
 ### 路线图之外已完成的重要工作
 
@@ -126,16 +171,17 @@
 
 ## 4. 代码库全貌与近期已修改文件清单
 
-目前 `live_debug/` 与 `tests/` 合计 **46,564 行 Python 代码**（核心包 **37,330** 行 + 测试 **9,234** 行）。
+核心包与测试代码分别位于 `live_debug/` 和 `tests/`。Rust 扩展见 [native/src/](native/src/)，性能对照脚本见 [benchmarks/](benchmarks/)。
 
 ### 4.1 核心包模块地图（`live_debug/`）
 
 | 文件                                                                                |  行数  | 核心职责与主要类/符号                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | :---------------------------------------------------------------------------------- | :----: | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [core.py](live_debug/core.py)                                                        |  3153  | 主题预设与配置持久化（`cfg_version=7`、`AppData`/`XDG` 兼容、含 `default_probe`/`default_probe_target`/`recent_svds`/`recent_projects`/`auto_reload_elf`/`adaptive_poll_pace`）；双环闭环节拍与自适应 `sleep` 过冲校准 `PollPacer`（`0.85 ms` 最小休眠门限，解耦跳拍遥测与 `max(15 ms, min(50 ms, 40 周期))` 追赶窗口）；DWARF 展开 `children_of`/`resolve_var` 与共用精炼 `refine_vars_with_dwarf`（保留 `decl_file`/`decl_line`）；`WatchItem`（含 `_offline`/`_missing_sym` 标记、环形+归档+金字塔+`set_display_format`）；`decimate_watch_item`；时光机历史查找 `values_at`/`watch_time_bounds`/`trail_points_at`；A/B 统计与 8 模型拟合；CSV 导出/导入与 `.livedebug` 便携工程读写 `save_project_file`/`load_project_file` |
+| [native.py](live_debug/native.py) | 45 | 可选扩展加载、API 检查和静态采样计划。 |
+| [core.py](live_debug/core.py)                                                        |  3162  | 主题预设与配置持久化（`cfg_version=7`、`AppData`/`XDG` 兼容、含 `default_probe`/`default_probe_target`/`recent_svds`/`recent_projects`/`auto_reload_elf`/`adaptive_poll_pace`）；双环闭环节拍与自适应 `sleep` 过冲校准 `PollPacer`（`0.85 ms` 最小休眠门限，解耦跳拍遥测与 `max(15 ms, min(50 ms, 40 周期))` 追赶窗口）；DWARF 展开 `children_of`/`resolve_var` 与共用精炼 `refine_vars_with_dwarf`（保留 `decl_file`/`decl_line`）；`WatchItem`（含 `_offline`/`_missing_sym` 标记、环形+归档+金字塔+`set_display_format`）；`decimate_watch_item`；时光机历史查找 `values_at`/`watch_time_bounds`/`trail_points_at`；A/B 统计与 8 模型拟合；CSV 导出/导入与 `.livedebug` 便携工程读写 `save_project_file`/`load_project_file` |
 | [backend.py](live_debug/backend.py)                                                  |  2299  | `Var`（含 `decl_file`/`decl_line`）、`resolve_pointer_var_addr`（动态防野指针）、`apply_bitfield_write`（RMW 安全写入）、`format_var_values`/`parse_formatted_value`（Dec/Hex/Bin/ASCII/Enum/Q15..Q31）；`ReadRegion`/`coalesce_read_regions`；`MockBackend`（含可重入 `_io_lock`、真实 32 位 `_SEGGER_RTT` 控制块与 Up0 ANSI 日志/Up1 JustFloat 3 通道流/Down0 命令回显、`demo_ptr`/`demo_state`/`demo_flags`/`demo_q15`、`trigger_mock_fault`/`reset_core` 与 `_seed_demo_peripherals()`）与 Windows/Linux `JLinkBackend`（HSS + `ReadMemEx` 缓存 + 线程安全 `rtt_start`/`rtt_stop`/`rtt_list_buffers`/`rtt_read`/`rtt_write` + 断连自动 `rtt_stop` + 重设 SWD 时钟/MMIO 保护/`halt_core`/`resume_core`/`reset_core`/`read_fault_context`）  |
-| [probes.py](live_debug/probes.py)                                                    |  2706  | `#26` 多探针抽象与扩展层：`PROBE_DEFS` / `normalize_probe_id` / `create_probe_backend` / `discover_connected_probes`（融合 `pyocd`、`probe-rs list`、`ST-LINK_gdbserver -q`（带 `-cp` 与 `ST-LINK:<SN>`）与 Linux USB sysfs）；`_PipeTailDrainer` 持续管道排水；`OpenOCDTclClient`（零拷贝接收）+ `OpenOCDBackend`（`_ld_p` 6 字节裸调用、0.11 回退）；`GdbRspClient`（`NoAck`、RLE、`target.xml`）+ `GdbServerBackend` / `ProbeRsBackend` / `STLinkGdbServerBackend`（路由器首位兼健康自动恢复运行）/ `PyOCDBackend` / `MultiProbeRouterBackend` 与 `_CoreDebugMixin`                                                                                                                                  |
-| [elfsyms.py](live_debug/elfsyms.py)                                                  |  725  | `Symbol`、`TypeNode`、`CodeLocation`、`CodeResolver`、`list_symbols`、`load_dwarf_types`（含 `(cu, die)` 环保护指针、DWARF2–5 Bitfield/Enum 与 `DW_AT_decl_file`/`DW_AT_decl_line` + `comp_dir` 归一化提取）、`load_dwarf_decl_locations`、`load_code_resolver`/`resolve_code_addresses`（`SHF_EXECINSTR` + Thumb 位掩码 + DWARF2–5 行号）、`infer_dtype`                                                                                                                                                                                                                                                                                                                                                                                           |
+| [probes.py](live_debug/probes.py)                                                    |  2836  | `#26` 多探针抽象与扩展层：`PROBE_DEFS` / `normalize_probe_id` / `create_probe_backend` / `discover_connected_probes`（融合 `pyocd`、`probe-rs list`、`ST-LINK_gdbserver -q`（带 `-cp` 与 `ST-LINK:<SN>`）与 Linux USB sysfs）；`_PipeTailDrainer` 持续管道排水；`OpenOCDTclClient`（零拷贝接收）+ `OpenOCDBackend`（`_ld_p` 6 字节裸调用、0.11 回退）；`GdbRspClient`（`NoAck`、RLE、`target.xml`）+ `GdbServerBackend` / `ProbeRsBackend` / `STLinkGdbServerBackend`（路由器首位兼健康自动恢复运行）/ `PyOCDBackend` / `MultiProbeRouterBackend` 与 `_CoreDebugMixin`                                                                                                                                  |
+| [elfsyms.py](live_debug/elfsyms.py)                                                  |  797  | `Symbol`、`TypeNode`、`CodeLocation`、`CodeResolver`、`list_symbols`、`load_dwarf_types`（含 `(cu, die)` 环保护指针、DWARF2–5 Bitfield/Enum 与 `DW_AT_decl_file`/`DW_AT_decl_line` + `comp_dir` 归一化提取）、`load_dwarf_decl_locations`、`load_code_resolver`/`resolve_code_addresses`（`SHF_EXECINSTR` + Thumb 位掩码 + DWARF2–5 行号）、`infer_dtype`                                                                                                                                                                                                                                                                                                                                                                                           |
 | [fault.py](live_debug/fault.py)                                                      |  520  | `#15` Cortex-M HardFault 一键诊断核心：`MOCK_FAULT_SCENARIOS`、`FaultFinding`、`FaultReport`、`analyze_fault_snapshot()`、`format_fault_report()`，解码 `HFSR`/`MMFSR`/`BFSR`/`UFSR`、`MMFAR`/`BFAR` 地址区段与邻近变量匹配、堆叠 `PC`/`LR` 及栈回溯候选地址源码定位                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | [rtt.py](live_debug/rtt.py)                                                          |  845  | `#24` SEGGER RTT 跨探针传输与协议层：`RttBufferDesc`/`RttControlBlock`/`parse_rtt_cb`/`scan_rtt_cb`/`resolve_rtt_symbol_addr`、`JLinkRttTransport`（原生 `JLINK_RTTERMINAL_*`）与 `SwdRttTransport`（跨探针环形队列绕回安全读写 + 写屏屏障顺序提交指针）、`create_rtt_transport`、`AnsiStyleState`/`parse_ansi_segments`（流式 16/256/RGB ANSI SGR 解码）、`RttStreamDecoder`（JustFloat 自动检测通道与半包重同步 + Fixed 定长多类型可选帧头解码）                                                                                                                                                                                                                                                                          |
 | [svd.py](live_debug/svd.py)                                                          |  881  | 标准 CMSIS-SVD XML 解析器（`SvdDevice`/`SvdPeripheral`/`SvdRegister`/`SvdField`/`parse_svd_xml`/`load_svd_file`，支持 `derivedFrom`、`<dim>` 数组与簇、3 种位域语法、`readAction` 与枚举解码）、`discover_svd_files` 本机 STM32CubeIDE/Ozone 自动发现（跳过 `<256B` 内核占位符、按最近使用与芯片型号排序）、位域 RMW 编解码及内置 `build_mock_svd_device()`                                                                                                                                                                                                                                                                                                                                                                   |
@@ -145,7 +191,7 @@
 | [ai_handlers.py](live_debug/ai_handlers.py)                                          |  1620 | `#23` 工具分发与外置策略快路径：`execute_ai_tool` 完整实现 18 个 `ld_*` 工具（DWARF 源码查询、波形统计/FFT、SVD 寄存器与 HardFault 诊断、RTT 读写、多窗口/Watch/波形/3D/XY/FFT 编排、方案 X 写入锁检查）与线程安全 `step_external_policy`（外部神经网络闭环单次往返写入+回采+虚拟通道入队） |
 | [mcp.py](live_debug/mcp.py)                                                          |  182  | `#23` 零依赖 MCP `stdio` 网桥（`python -m live_debug.mcp --url http://127.0.0.1:8770`），同时兼容 NDJSON 与 `Content-Length` 帧并在离线时回退返回内置完整工具目录 |
 | [qt_ai_dialog.py](live_debug/qt_ai_dialog.py)                                        |  559  | `#23` M3 透明毛玻璃 4 卡片「AI 调试接口」对话框：`AiBridgeDialog`（卡片 A 本地闭环脚本与一键影子正弦演示、卡片 B 127.0.0.1 端口启停/方案 X 写入解锁/急停按钮/MCP JSON 与启动命令复制/实时调用日志、卡片 C HTTP 脚本示例、卡片 D 动态系统提示词生成） |
-| [qt_app.py](live_debug/qt_app.py)                                                    |  4792  | `LiveDebugMainWindow` 主控台：动态指针合并读 `_poll_dynamic_vars`、`PollPacer` 闭环追赶/GIL 优化/`>= 1000 Hz` 4 帧批入队、`#15` `复位▾`/`故障诊断`、`#16` SVD/Memory、`#17` CSV 导入/热重载/`.livedebug`、`#18` 时光机、`#23` AI 接口顶栏/`+` 入口、跨线程 `QEvent` 安全调度、`_poll_loop`/独立 50Hz 注入定时器与 `ai.*`/`nn.*` 虚拟流统一隔离、`#24` 工作区 `RTT 终端` 与 `_ingest_rtt_stream_frames`、`#26` 多探针 `create_probe_backend` 与共用 `_render_dirty_views` 帧率门控 |
+| [qt_app.py](live_debug/qt_app.py)                                                    |  4805  | `LiveDebugMainWindow` 主控台：动态指针合并读 `_poll_dynamic_vars`、`PollPacer` 闭环追赶/GIL 优化/`>= 1000 Hz` 4 帧批入队、`#15` `复位▾`/`故障诊断`、`#16` SVD/Memory、`#17` CSV 导入/热重载/`.livedebug`、`#18` 时光机、`#23` AI 接口顶栏/`+` 入口、跨线程 `QEvent` 安全调度、`_poll_loop`/独立 50Hz 注入定时器与 `ai.*`/`nn.*` 虚拟流统一隔离、`#24` 工作区 `RTT 终端` 与 `_ingest_rtt_stream_frames`、`#26` 多探针 `create_probe_backend` 与共用 `_render_dirty_views` 帧率门控 |
 | [qt_workspace.py](live_debug/qt_workspace.py)                                        |  1195  | `WorkspaceStage`（`WA_OpaquePaintEvent=True`、主题签名全同步 `backdrop_sig`、无残影 `_SnapPreviewOverlay`/`_TopSnapBar`、`_geom_anim_active`/`_bulk_anim_active` 快照过渡调度）与 `WorkspaceSubWindow`（壳体保持非不透明及分离时即时 `_restack_overlays()` 防止标题栏/边距残影）                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | [qt_wave.py](live_debug/qt_wave.py)                                                  |  2733  | `WaveView`、`WaveCanvasWidget`、OpenGL `_GLWaveRenderer`；1–4 联动子图、归一化、A/B 双标尺、时光机紫色 `⏱` 游标/`Alt+左键`拖放与中键菜单启动回放、动画过渡复用与同级 HUD/叠层局部重绘快速复用缓存帧 `_frame_pix`（`_explicit_dirty` + 局部脏区判断避免冗余 OpenGL 读回）、拟合/频谱叠加                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | [qt_plots.py](live_debug/qt_plots.py)                                                |  1418  | `XYPlotView`（含时光机回放游标高亮与时间戳读数）、`FFTView`、`compute_fft_spectrum`、`extract_significant_peaks`、`compute_fft_auto_range`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -171,11 +217,15 @@
 | [test_filedialog.py](tests/test_filedialog.py)                               |  22  | 历史文件对话框基础校验                                                                                                                                                                                                                                                                                                                     |
 | [test_mesh3mf.py](tests/test_mesh3mf.py)                                     | 129 | 3MF 解析与顶点聚类抽稀、缓存逻辑                                                                                                                                                                                                                                                                                                           |
 | [test_multiprobes.py](tests/test_multiprobes.py)                             | 1153 | `#26` 多探针识别归一化/脚本映射、OpenOCD Tcl 0.12 批量与 `_ld_p` 6 字节裸过程缓存复用/失效及 0.11 `mdw`/`mdb` 回退、`GdbRspClient`（`NoAck`/RLE/`target.xml`+`xi:include`/`M` 写入/CoreDebug）、`PyOCDBackend`、`ProbeRsBackend`、路由失效转移、子进程管道排水/超时恢复、有界日志/队列防卡死及主窗实时采集与工程恢复 |
+| [test_native_elf.py](tests/test_native_elf.py) | 117 | 原生与 Python 的 ELF、DWARF 2/4/5、递归类型及行表差分。 |
+| [test_native_probe.py](tests/test_native_probe.py) | 121 | 直连路由、会话释放、批读和内核控制模拟。 |
+| [test_native_sampling.py](tests/test_native_sampling.py) | 83 | 加载与禁用、整数精度、位域、短读和读计划切换。 |
+| [test_native_wave.py](tests/test_native_wave.py) | 93 | 包络极值、归档、非连续视图及小窗口回退。 |
 | [test_pose.py](tests/test_pose.py)                                           |  84  | 欧拉角/四元数矩阵转换与姿态绑定                                                                                                                                                                                                                                                                                                            |
 | [test_project_and_elf_reload.py](tests/test_project_and_elf_reload.py)       | 409 | `#17` 真实 GCC DWARF-4 ELF 防抖自动热重载（地址搬迁、结构体成员偏移变化、缺失符号停止读取、恢复重新挂接）与 `.livedebug` 相对路径移植/Profile 切换集成测试                                                                                                                                                                             |
 | [test_reset_and_hardfault.py](tests/test_reset_and_hardfault.py)             | 378 | `#15` 真实 GCC DWARF-4/DWARF-5 ELF 代码行号解析（含 Thumb 位掩码）、J-Link `Reset & Run`/`Reset & Halt`、`read_fault_context` 栈帧展开与健康自动恢复、全异常位解码、STM32 型号后缀归一化及失败释放 USB 句柄回归验证                                                                                                                |
 | [test_rtt.py](tests/test_rtt.py)                                             | 350 | `#24` SEGGER RTT 控制块扫描与描述符解析、环形队列跨界绕回读写与满缓冲背压、ANSI SGR 增量解析、JustFloat 自动通道检测/半包重同步与 Fixed 帧头对齐解码、`JLinkRttTransport` 启停与断连清理、`MockBackend` RTT 指令回路及 `RttTerminalView` ↔ 主窗 `rtt.ch*` 虚拟流波形入图与 SWD 轮询隔离集成测试                                 |
-| [test_sampling_engine.py](tests/test_sampling_engine.py)                     | 612 | 连续地址块合并读 `coalesce_read_regions`、HSS 描述符与 Mock 时钟暂停/恢复语义、`PollPacer` 休眠抖动/USB 1ms 帧惩罚与周期性 GUI 卡顿 (`6.5 ms`) 追赶恢复、Waveform 同级叠层局部曝光零 GL 重绘缓存校验、`JLinkBackend` 连线/复位重设 SWD 时钟、HSS 超限动态旁路切换 SWD 及 `adaptive_poll_pace` 全链路测试                         |
+| [test_sampling_engine.py](tests/test_sampling_engine.py)                     | 631 | 连续地址块合并读 `coalesce_read_regions`、HSS 描述符与 Mock 时钟暂停/恢复语义、`PollPacer` 休眠抖动/USB 1ms 帧惩罚与周期性 GUI 卡顿 (`6.5 ms`) 追赶恢复、Waveform 同级叠层局部曝光零 GL 重绘缓存校验、`JLinkBackend` 连线/复位重设 SWD 时钟、HSS 超限动态旁路切换 SWD 及 `adaptive_poll_pace` 全链路测试                         |
 | [test_svd_and_mem.py](tests/test_svd_and_mem.py)                             | 554 | `#16` SVD 解析（`derivedFrom`/`<dim>`/`cluster`/3 种位域/`readAction`）、`discover_svd_files` 发现与匹配优先级、下拉切换与取消回滚、`SvdPeripheralView` MMIO 安全读与 RMW 写回、`MemoryHexView` 多位宽/delta 高亮/单元写回/`.bin`&`.txt` 导出，及主窗集成测试                                                          |
 | [test_wave_history_perf.py](tests/test_wave_history_perf.py)                 | 318 | `WatchItem` 存储/归档/Min-Max 金字塔抽稀、CSV 无损导出与性能基准                                                                                                                                                                                                                                                                         |
 | [test_symbols_formats_and_anims.py](tests/test_symbols_formats_and_anims.py) | 362 | GCC DWARF-4/2 真实 ELF 指针环/位域/枚举解析、动态指针追踪与防野指针、RMW 位域写入、多进制/Q15 曲线缩放及 `DialogOpenAnimator`                                                                                                                                                                                                            |
@@ -333,6 +383,14 @@
    - `WatchItem` 存储时间采用 `sample_count`、`times_view()`、`disp_view()` 而非 `.times` 属性，且 NumPy 视图不可直接做布尔真值判断；
    - `DW_AT_decl_file` 常为编译目录相对路径（如 `../Thread/Src/Thread.c`），必须结合 CU `DW_AT_comp_dir` 按 Windows/POSIX 分隔符规范化；符号表代码定位请调用 `load_code_resolver(elf)` + `resolver.resolve(addr)`，结果 `CodeLocation` 函数字段名为 `.func`；`SvdPeripheral` 基址属性为 `.base_address`。
 
+### 5.8 可选 Rust 核心（#30）
+
+- [native/](native/) 是独立的 `livedebug-native` 扩展，使用 [PyO3](https://github.com/PyO3/pyo3) 的 CPython 3.9+ 稳定 ABI 和 [maturin](https://github.com/PyO3/maturin) 构建。主包安装、源码更新和 Python 启动均不要求 Rust。在完整仓库根目录运行 `make native` 或 `make native-probe`，对应的 pip 命令见 [README_zh.md](README_zh.md)。[加载器](live_debug/native.py) 检查 API 版本和入口，启动前设置 `LIVEDEBUG_NATIVE=0` 可禁用扩展。接口不兼容时须同步调整 Rust 和 Python 版本检查。更新应用源码不会自动重编扩展。
+- [elf.rs](native/src/elf.rs) 使用 [object](https://github.com/gimli-rs/object) 和 [gimli](https://github.com/gimli-rs/gimli) 在释放 GIL 后读取符号、索引 DWARF 类型和声明位置、解码函数及行表。[elfsyms.py](live_debug/elfsyms.py) 复用原有 TypeNode 递归构造。遇到可重定位对象、跨编译单元类型引用或外部调试文件等情况，相关解析退回 pyelftools。两条路径均修复 DWARF 2 成员位置中单条 `DW_OP_plus_uconst` 的解析，以 GCC 编译的 300 字节偏移为回归样例。
+- [sampling.rs](native/src/sampling.rs) 将静态读计划编译为块索引、偏移、类型、数组长度和位域描述，批量解码 SWD / J-Link HSS 的只读字节，保留原始数据和 64 位整数。观察布局或根/子通道归属变化会重建计划。动态指针仍逐轮安全解引用，重复名称或不支持的格式走 Python。解码回退复用已读数据。J-Link、ST-Link 等现有驱动、采集节拍与启停状态机继续由 Python 管理。
+- [wave.rs](native/src/wave.rs) 在已有时间切窗和 L1 金字塔之后执行像素分桶，先复制当前窗口，再释放 GIL，按时间顺序保留折线极值。小窗口直接显示原始样本。阶跃/散点在切窗压缩后超过 16,384 点时沿用 NumPy，避免快照开销。
+- [probe.rs](native/src/probe.rs) 和 [probes.py](live_debug/probes.py) 提供实验性 [probe-rs](https://github.com/probe-rs/probe-rs) USB 直连。需要 `probe-rs` 构建特性、环境变量 `LIVEDEBUG_PROBE_RS=native` 以及用户选择本地 probe-rs。支持 SWD、Cortex-M 内核 0，单批次最多 64 MiB。会话加锁，批量读取与 USB 操作释放 GIL。远程地址继续走 GDB，显式直连失败时不会改用其他驱动。直连可能短暂停核并清除硬件断点，不能与其他调试器共用。**本次仅离线验证直连**，实机测试采用原有 J-Link 驱动。
+
 ---
 
 ## 6. 当前验证状态
@@ -343,7 +401,49 @@
 QT_QPA_PLATFORM=offscreen /home/oxide/anaconda3/bin/python3 -m unittest discover -s tests -v
 ```
 
-- 最近一次实测已确认全部 **141 项** 自动化测试通过（0 失败，0 跳过；其中 `ea37c6a` 基线 140 项通过 + 本次新增 1 项 `SUT-DTS` 旧地址自动迁移与安装资产校验单测；另在高强度 GC 阈值 `gc.set_threshold(150, 3, 3)` 下加跑过 26 项关键并发/生命周期集成测试）；另在 `DISPLAY=:1` 实窗桌面完成真实启动、Reset Run/Halt 与 HardFault 一键诊断弹窗验证，以及**三款真实硬件探针在 `STM32F407IG` 上的标准化基准测试**（`1 / 4 / 16 / 64` 通道连续/分散、`1000 / 2000 Hz` 闭环及 `HSS`，全程 `err=0`）：
+<a id="rust-bench"></a>
+### #30 加速验证（2026-12-19）
+
+Linux x86_64、CPython 3.13.9、Rust 1.100.1、release 构建。含 probe-rs 的扩展通过全部 **162 项** Python 测试；`LIVEDEBUG_NATIVE=0` 时 152 项通过，10 项原生专用测试跳过。基础 wheel 的专项测试 20 项通过，跳过 1 项 probe-rs 专用测试。Rust 格式、Clippy 和 CoreDump 稀疏/非对齐批读单测均通过。真实 `UserCtl.elf` 和 `HeavyEngineer_6DOFARM.elf` 的符号、递归类型、函数和行表与 Python 路径逐项对照一致。
+
+在仓库根目录运行 [benchmarks/bench_native.py](benchmarks/bench_native.py)，两条路径交替执行 7 轮，取中位数。默认离线，`--elf` 和 `--render` 可单独省略。
+
+```bash
+python -m benchmarks.bench_native --elf /path/to/UserCtl.elf --render
+LIVEDEBUG_NATIVE=0 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests
+cargo test --manifest-path native/Cargo.toml --locked --all-features
+```
+
+| 项目 | Python | Rust 扩展 | 耗时比 |
+| --- | ---: | ---: | ---: |
+| UserCtl.elf 符号（1,693,616 字节） | 23.072 ms | 0.358 ms | 64.4× |
+| DWARF 类型 | 178.404 ms | 21.552 ms | 8.3× |
+| 函数及源码行索引 | 167.473 ms | 4.529 ms | 37.0× |
+| 100 万点折线抽稀，1200 px，L1 已预热 | 2.435 ms | 0.081 ms | 30.2× |
+| 同条件阶跃抽稀 | 0.095 ms | 0.074 ms | 1.3× |
+| Qt 画布重绘及取图，X11，1200 × 640，4 条百万点折线 | 13.069 ms | 4.416 ms | 3.0× |
+| 64 个连续 u32 解码，不含硬件 I/O | 32.705 µs | 4.007 µs | 8.2× |
+
+Qt 对照先检查两张画面像素一致。上述重绘耗时仅覆盖波形画布，整机帧率还受窗口合成和其他视图影响。
+
+**真机只读对照**。仅在允许读取的空闲 STM32F407IG 测试板上使用 `--jlink-f407`。本次以 J-Link V9.70、SWD 4 MHz、原有 `JLinkBackend` 的 attach 模式读取 `0x20000000` 起的连续 SRAM，每轮每种路径读取并解码 500 次，共 7 轮，未写入变量、复位或主动停核。脚本在 `finally` 中断开，实测结束已确认探针释放。
+
+| 通道数 | Python 读取及解码（次/秒） | Rust 解码配合相同驱动（次/秒） | 变化 |
+| ---: | ---: | ---: | ---: |
+| 1 | 4,249.5 | 4,264.7 | +0.4% |
+| 4 | 3,561.3 | 3,555.2 | −0.2% |
+| 16 | 1,746.2 | 1,784.8 | +2.2% |
+| 64 | 635.2 | 652.1 | +2.7% |
+
+小通道数差异很小。连续块的总耗时主要受传输限制。表中计入了解码，不能与下方仅测原始读取的历史峰值直接比较。
+
+**HSS 补测**。同一块板使用原有 J-Link 驱动，设定 1 kHz，每组连续采集 3 秒。直接读取 HSS 批次，对同一份数据分别执行 Rust 与 Python 解码。单通道 2,994 帧、四通道 2,998 帧均逐帧一致。单通道未记录时间戳异常，四通道记录 281 次异常。复测时读取出现停顿，驱动提示 `CPU could not be halted`，随后 USB 探针重新枚举。测试脚本使用 attach，未请求停核、复位或写入。四通道 HSS 的稳定性和异常根因仍待复查，不能由解码一致性推断链路稳定。
+
+应用保留累计 5 次时间戳异常后回退 SWD 的阈值，并将判断提前到批次解码和入队之前。触发阈值的整批样本会被丢弃，避免污染历史数据及后续时间基准。已在启用和禁用扩展两种模式下用模拟 DLL 验证这一行为。
+
+### 既有真机验证记录
+
+- 仓库迁移时已确认全部 **141 项** 自动化测试通过（0 失败，0 跳过；其中 `ea37c6a` 基线 140 项通过 + 迁移时新增 1 项 `SUT-DTS` 旧地址自动迁移与安装资产校验单测；另在高强度 GC 阈值 `gc.set_threshold(150, 3, 3)` 下加跑过 26 项关键并发/生命周期集成测试）；另在 `DISPLAY=:1` 实窗桌面完成真实启动、Reset Run/Halt 与 HardFault 一键诊断弹窗验证，以及**三款真实硬件探针在 `STM32F407IG` 上的标准化基准测试**（`1 / 4 / 16 / 64` 通道连续/分散、`1000 / 2000 Hz` 闭环及 `HSS`，全程 `err=0`）：
   - **`Horco CMSIS-DAP`**（`OpenOCDBackend`，`4 MHz / 8 MHz`）：`1ch` 最高 **`3,358.7 / 4,717.8 Hz`**（RTT p50 `0.28 / 0.20 ms`）；`4ch 合并` **`2,137.7 / 3,555.9 Hz`**；`16ch 合并` **`982.5 / 1,466.8 Hz`**；`64ch 合并` **`309.2 / 511.3 Hz`**（`127.8 KiB/s`）；`4ch/16ch 分散`（8 MHz）`1,259.5 / 332.8 Hz`；8 MHz 下 `1000/2000 Hz`（1ch & 4ch）均 `skips=0`；
   - **`ST-Link V2`**（`4 MHz`）：优化后路由首选 `STLinkGdbServerBackend`（连接 `0.11 s`），`1ch` **`3,554.3 Hz`**（RTT p50 `0.26 ms`，对比 OpenOCD `2,498.4 Hz` 提升 +42%）、`4ch 合并` **`2,818.6 Hz`**、`16ch 合并` **`1,506.4 Hz`**、`64ch 合并` **`553.7 Hz`**（`138.4 KiB/s`）、`4ch/16ch 分散` `897.8 / 223.1 Hz`、`1000/2000 Hz`（1ch & 4ch）均 `skips=0`；实测验证 GDB 流水线发送 `m` 包会导致 `ST-LINK_gdbserver` 跌至 `24.2 Hz`，已确认必须保持顺序 `NoAck` 收发；
   - **`SEGGER J-Link V9.70`**（`SN 29734569`，`4 MHz / 12 MHz`）：`1ch` **`4,281.3 / 5,369.4 Hz`**（RTT p50 `0.22 / 0.17 ms`）、`4ch 合并` **`3,568.3 / 4,485.6 Hz`**、`16ch 合并` **`1,822.8 / 2,549.4 Hz`**、`64ch 合并` **`677.2 / 1,016.9 Hz`**（`254.2 KiB/s`）、`4ch/16ch 分散`（12 MHz）`1,369.4 / 342.7 Hz`、`1000/2000 Hz`（1ch & 4ch）均 `skips=0`、`HSS @ 1000 Hz` 实测 `995.1–996.4 Hz`（`glitch=0`）；此前在 `DISPLAY=:1` 实窗 `UserCtl`（波形+3D双窗）亦稳跑 `2000 Hz`（`1996 Hz`, `skip=1`）。
@@ -351,27 +451,44 @@ QT_QPA_PLATFORM=offscreen /home/oxide/anaconda3/bin/python3 -m unittest discover
 **尚未在真实硬件 / 打包环境执行的验证项**：
 
 1. **其余真机链路与 RTT/在线写入联调**：挂载真实含 `SEGGER_RTT.c` 固件板卡的 `J-Link` / `ST-Link` / `CMSIS-DAP` 上下行 RTT 与高刷 `JustFloat` 实测、`probe-rs` / `pyOCD` 高刷采样、J-Link/OpenOCD 的 `#15` 真机 HardFault 现场读取、真机 `.svd` 外设寄存器读写以及多级指针/位域在线写回表现。
-2. **跨平台打包验证**：`make app`（PyInstaller）与 `packaging/windows_installer.iss`（Inno Setup）成品在实体 Windows / Linux 桌面环境的安装、自更新与运行时验证。
+2. **#30 补测**：在适合短暂停核的板卡上单独验证新 probe-rs USB 直连，补测 Windows 扩展构建、J-Link 多通道 HSS 稳定性和其他探针的持续采集。
+3. **跨平台打包验证**：`make app`（PyInstaller）与 `packaging/windows_installer.iss`（Inno Setup）成品在实体 Windows / Linux 桌面环境的安装、自更新与运行时验证。
 
 ---
 
 ## 7. 剩余待办事项（按推荐优先级排序）
 
-### 近期最高优先级（紧接当前进度）
+### 当前优先项与后续阶段
+
+按最新要求，先实施 **#30**。后续保留原建议的五个阶段及长期优化方向，表中只列各阶段重点，其他选项见第 3 节。重点关注 #19、#31、#43、#47、#64。
+
+| 阶段 | 重点编号 | 目标 |
+| --- | --- | --- |
+| 当前 | #30 | Rust 扩展已接入，继续补测直连驱动和跨平台打包。 |
+| 第一阶段 | #8、#9、#14、#52 | 完善日常观测、触发分析和安全调参。 |
+| 第二阶段 | #21、#31、#33、#40 | 评测控制性能并对比实验与参数版本。 |
+| 第三阶段 | #19、#20、#44、#46 | 建立机械臂数字孪生并量化跟踪误差。 |
+| 第四阶段 | #28、#43、#50、#53 | 联调整车多板、多协议和实时任务。 |
+| 第五阶段 | #47、#57、#58、#60、#64 | 联通仿真、AI 与机器人实机实验。 |
+| 长期优化 | #29、#30 | 结合固件录制和实测瓶颈持续优化采集与计算。 |
+
+### 待补验证
 
 1. **真机 RTT 固件与其余探针/写入回归验证**：在烧录 `SEGGER_RTT.c` 的实体板卡上验证 J-Link 原生与 ST-Link/CMSIS-DAP 通用 SWD RTT 上下行与高刷帧流吞吐，并补齐 `probe-rs` / `pyOCD` 高刷采集、J-Link/OpenOCD/ST-Link 的 `#11`–`#13`、`#15` 与 `#16` SVD 外设寄存器真机稳定性回归。
 
+2. **跨平台打包**：在 Windows 和 Linux 实体桌面验证安装、自更新和启动，分别覆盖纯 Python 与可选 Rust 版本。
+
 ### 中期高价值 P1 功能补齐（建议顺序）
 
-2. **`#8` 示波器 Trigger 触发与 Pre-Trigger 预触发冻结**：利用现有 `WatchItem` 环形缓冲能力，在采集引擎后置触发判断状态机（上升沿/下降沿/阈值/简单表达式），触发后采集完后窗长度即自动冻结并定位到触发零点。
-3. **`#9` 虚拟数学通道（Math Channels）**：基于安全 AST 表达式求值支持多变量运算、滤波与微积分，并直接参与波形绘制、XY 相图、FFT 与 A/B 统计拟合。
-4. **`#14` 安全调参面板**：提供步进微调、硬限幅上下限防飞车与一键回滚。
+1. **`#8` 示波器 Trigger 触发与 Pre-Trigger 预触发冻结**：利用现有 `WatchItem` 环形缓冲能力，在采集引擎后置触发判断状态机（上升沿/下降沿/阈值/简单表达式），触发后采集完后窗长度即自动冻结并定位到触发零点。
+2. **`#9` 虚拟数学通道（Math Channels）**：基于安全 AST 表达式求值支持多变量运算、滤波与微积分，并直接参与波形绘制、XY 相图、FFT 与 A/B 统计拟合。
+3. **`#14` 安全调参面板**：提供步进微调、硬限幅上下限防飞车与一键回滚。
 
 ### 长期壁垒 P2 & 架构扩展 P3
 
-5. **P2 波形+3D 独家协同功能**：
+1. **P2 波形+3D 独家协同功能**：
    - `#19` URDF 多连杆关节树、`#20` 3D 目标幽灵对照体 + 物理矢量动态箭头
    - `#21` 阶跃响应自动评测与幽灵对比曲线
    - `#22` 异常黑匣子 + Fault 写保护停机 + 一键诊断报告
-6. **P3 多协议后端与内核重构**：
-   - `#25` SWO/ITM Trace、`#27` XRDAP、`#28` 串口/CAN/TCP/UDP 流式协议、`#29` 固件录制器、`#30` Rust 核心下沉。（`#23` AI/MCP 调试与闭环控制、`#24` SEGGER RTT、`#26` 多探针扩展已完成）
+2. **P3 多协议后端与内核重构**：
+   - `#25` SWO/ITM Trace、`#27` XRDAP、`#28` 串口/CAN/TCP/UDP 流式协议、`#29` 固件录制器。`#30` Rust 核心下沉已提前实施。（`#23` AI/MCP 调试与闭环控制、`#24` SEGGER RTT、`#26` 多探针扩展已完成）
