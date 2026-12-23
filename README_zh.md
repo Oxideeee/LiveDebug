@@ -334,3 +334,7 @@ Linux 下使用 `./desktop/run.sh --monitor=jlink:序列号 capture.livedebug`�
 
 实时姿态窗口可选择跟随对象及其朝向。运动轨迹与波形游标时间同步，
 按工程配置最多回看 60 秒。另存副本可保留视角和跟随设置。
+
+### Rust 工作区录制与回放
+
+用 `desktop/run.sh --workspace --monitor=demo --record=capture.csv example.livedebug` 将工作区收到的采样写入新文件。模拟数据保留模拟标记。用 `desktop/run.sh --replay=capture.csv example.livedebug` 离线播放、暂停或拖动定位，波形与姿态共用时间轴。CSV 前两列为 Index 和以秒为单位的 Time，其后为数值通道。

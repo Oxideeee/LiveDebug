@@ -9,9 +9,23 @@ ApplicationWindow {
     required property list<string> channels
     readonly property var names: channels.map(n => n.replace(/^\[模拟\] /,""))
     readonly property bool live: channels.length > 0
-    property bool collecting: live
+    readonly property bool replay: live && !recording.isLive()
+    property bool collecting: live && !replay
+    property bool playing: false
+    property real previousTime: 0
+    function advance(now) {
+        fraction = Math.min(1, fraction + Math.max(0, now-previousTime)/1000/recording.duration())
+        previousTime = now
+        if (fraction >= 1) playing = false
+    }
+    Timer {
+        interval: 16
+        repeat: true
+        running: root.playing
+        onTriggered: root.advance(Date.now())
+    }
     property int tick: 0
-    property real fraction: 1
+    property real fraction: replay ? 0 : 1
     property string failure: ""
     Timer {
         interval: 33
@@ -56,7 +70,13 @@ ApplicationWindow {
     title: "LiveDebug · " + profile.name
     color: "#101620"
     function exercise() {
-        if (root.live && (root.failure || !root.tick || !isFinite(recording.at(0,1)))) return ""
+        if (root.live && (root.failure || (!root.replay && !root.tick) || !isFinite(recording.at(0,1)))) return ""
+        if (replay) {
+            previousTime = 0
+            advance(recording.duration()*500)
+            if (Math.abs(fraction-0.5) > 0.00001) return ""
+            fraction = 0
+        }
         tabs.currentIndex = 1
         members.checked = true
         if (data.symbols.length) {
@@ -96,6 +116,22 @@ ApplicationWindow {
     }
     ColumnLayout {
         id: outer
+        RowLayout {
+            visible: root.replay
+            Button {
+                text: root.playing ? "暂停" : "播放"
+                onClicked: {
+                    if (root.fraction >= 1) root.fraction = 0
+                    root.previousTime = Date.now()
+                    root.playing = !root.playing
+                }
+            }
+            Slider {
+                Layout.fillWidth: true
+                value: root.fraction
+                onMoved: { root.playing = false; root.fraction = value }
+            }
+        }
         anchors.fill: parent
         anchors.margins: 20
         spacing: 14
@@ -107,14 +143,14 @@ ApplicationWindow {
                 text: {
                     if (!root.live) return "离线编辑"
                     const frame = root.tick
-                    const prefix = root.channels[0].startsWith("[模拟]") ? "模拟 " : ""
+                    const prefix = root.replay ? "回放 " : root.channels[0].startsWith("[模拟]") ? "模拟 " : ""
                     return prefix + Math.round(root.recording.rate()) + " Hz  " +
                         (root.recording.start()+root.recording.duration()*root.fraction).toFixed(3)+" s"
                 }
                 color: "#acbdd5"
             }
             Button {
-                visible: root.live
+                visible: root.live && !root.replay
                 enabled: !root.failure
                 text: root.collecting ? "停止" : "运行"
                 onClicked: {
@@ -358,9 +394,10 @@ ApplicationWindow {
                             MouseArea {
                                 visible: body.wave
                                 anchors.fill: parent
-                                hoverEnabled: true
+                                hoverEnabled: !root.replay
+                                onPressed: { root.playing = false; root.fraction = Math.max(0,Math.min(1,mouseX/width)) }
                                 onPositionChanged: root.fraction = Math.max(0,Math.min(1,mouseX/width))
-                                onExited: root.fraction = 1
+                                onExited: if (!root.replay) root.fraction = 1
                             }
                             Canvas {
                                 id: scene

@@ -49,12 +49,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut workspace = false;
     let mut smoke = false;
     let mut path = None;
+    let mut record = None;
+    let mut replay = None;
     let mut monitor = None;
     for arg in std::env::args_os().skip(1) {
         if arg == "--workspace" {
             workspace = true;
         } else if arg == "--smoke" {
             smoke = true;
+        } else if let Some(file) = arg.to_string_lossy().strip_prefix("--record=") {
+            if record.replace(file.to_owned()).is_some() {
+                return Err("duplicate record".into());
+            }
+        } else if let Some(file) = arg.to_string_lossy().strip_prefix("--replay=") {
+            if replay.replace(file.to_owned()).is_some() {
+                return Err("duplicate replay".into());
+            }
+            workspace = true;
         } else if let Some(mode) = arg.to_string_lossy().strip_prefix("--monitor=") {
             if monitor.replace(mode.to_owned()).is_some() {
                 return Err("duplicate monitor".into());
@@ -63,24 +74,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("usage: livedebug-quick [--smoke] [capture.csv]".into());
         }
     }
+    if (record.is_some() && monitor.is_none()) || (replay.is_some() && monitor.is_some()) {
+        return Err("use --record with --monitor or --replay alone".into());
+    }
     if let Some(p) = path.as_deref().map(std::path::Path::new) {
         if project::is_elf(p)
             || p.extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("livedebug"))
         {
             let data = project::load(p).map_err(|e| e.to_string())?;
-            if let Some(mode) = monitor {
-                let plan = watch::Plan::project(&data)?;
-                let recording = match mode.as_str() {
-                    "demo" => plan.demo(),
-                    s if s.starts_with("jlink:") => jlink::monitor(plan, &s[6..])?,
-                    #[cfg(feature = "probe-rs")]
-                    id if id.contains(':') => {
-                        let (names, stream) = stream::connect(plan, id.parse()?)?;
-                        Recording::streaming(names, stream)
+            if monitor.is_some() || replay.is_some() {
+                let mut recording = if let Some(file) = replay {
+                    Recording::read(std::fs::File::open(file)?)?
+                } else {
+                    let plan = watch::Plan::project(&data)?;
+                    match monitor.as_deref().unwrap() {
+                        "demo" => plan.demo(),
+                        s if s.starts_with("jlink:") => jlink::monitor(plan, &s[6..])?,
+                        #[cfg(feature = "probe-rs")]
+                        id if id.contains(':') => {
+                            let (names, stream) = stream::connect(plan, id.parse()?)?;
+                            Recording::streaming(names, stream)
+                        }
+                        _ => {
+                            return Err("expected demo, jlink:SERIAL or probe VID:PID:SERIAL".into())
+                        }
                     }
-                    _ => return Err("expected demo, jlink:SERIAL or probe VID:PID:SERIAL".into()),
                 };
+                if let Some(file) = record {
+                    recording.record(&file)?;
+                }
                 let status = if workspace {
                     let mut input: serde_json::Value = serde_json::from_str(&data)?;
                     let windows = input["profile"]["windows"]
@@ -111,7 +134,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
-    if monitor.is_some() {
+    if monitor.is_some() || replay.is_some() {
         return Err("monitor requires a project".into());
     }
     let data = match path {

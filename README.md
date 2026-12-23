@@ -348,3 +348,7 @@ position channels. Drag to orbit and scroll to zoom. File models support binary 
 In a monitored pose panel, select an object to follow its position and
 optionally its orientation. Trails use the shared cursor time and up to
 60 seconds of history. Save Copy retains camera angles and follow settings.
+
+### Rust workspace recording and playback
+
+Run `desktop/run.sh --workspace --monitor=demo --record=capture.csv example.livedebug` to save displayed samples to a new file. Demo names retain their simulation tag. Use `desktop/run.sh --replay=capture.csv example.livedebug` to play, pause or seek across waveform and pose panels without connecting a probe. CSV input expects Index, Time in seconds and numeric channel columns.

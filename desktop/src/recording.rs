@@ -9,6 +9,7 @@ struct Channel {
 
 #[derive(Default)]
 pub struct Recording {
+    capture: Option<Capture>,
     trail_history: f64,
     stream: Option<crate::stream::Stream>,
     channels: Vec<Channel>,
@@ -16,7 +17,50 @@ pub struct Recording {
     end: f64,
 }
 
+struct Capture {
+    writer: csv::Writer<std::fs::File>,
+    rows: u64,
+    offset: f64,
+    last: f64,
+}
+
+impl Capture {
+    fn append(&mut self, t: f64, values: &[f64]) -> csv::Result<()> {
+        self.last = self.offset + t;
+        self.writer.write_record(
+            [self.rows.to_string(), self.last.to_string()]
+                .into_iter()
+                .chain(values.iter().map(|v| {
+                    if v.is_finite() {
+                        v.to_string()
+                    } else {
+                        String::new()
+                    }
+                })),
+        )?;
+        self.rows += 1;
+        Ok(())
+    }
+}
+
 impl Recording {
+    pub fn record(&mut self, path: &str) -> csv::Result<()> {
+        let mut writer = csv::Writer::from_writer(std::fs::File::create_new(path)?);
+        writer.write_record(
+            ["Index", "Time"]
+                .into_iter()
+                .chain(self.channels.iter().map(|c| c.name.as_str())),
+        )?;
+        writer.flush()?;
+        self.capture = Some(Capture {
+            writer,
+            rows: 0,
+            offset: 0.,
+            last: 0.,
+        });
+        Ok(())
+    }
+
     pub fn streaming(names: Vec<String>, stream: crate::stream::Stream) -> Self {
         Self {
             channels: names
@@ -26,6 +70,7 @@ impl Recording {
                     ..Default::default()
                 })
                 .collect(),
+            capture: None,
             trail_history: 0.,
             stream: Some(stream),
             start: 0.,
@@ -45,7 +90,10 @@ impl Recording {
         let t =
             (self.start + self.duration() * fraction.min(1.)).max(self.start - self.trail_history);
         let i = c.t.partition_point(|&time| time <= t);
-        c.y.get(i.saturating_sub(1)).copied().unwrap_or(f64::NAN)
+        if i == 0 {
+            return f64::NAN;
+        }
+        c.y.get(i - 1).copied().unwrap_or(f64::NAN)
     }
     pub fn rate(&self) -> f64 {
         let Some(c) = self.channels.first() else {
@@ -76,6 +124,9 @@ impl Recording {
                 c.t.clear();
                 c.y.clear();
             }
+            if let Some(file) = &mut self.capture {
+                file.offset = file.last;
+            }
             self.start = 0.;
             self.end = 0.001;
         }
@@ -88,6 +139,11 @@ impl Recording {
         for frame in stream.frames.try_iter().take(2048) {
             match frame {
                 Ok((id, t, y)) if stream.running && id == stream.generation => {
+                    if let Some(Err(e)) = self.capture.as_mut().map(|file| file.append(t, &y)) {
+                        stream.set_running(false);
+                        stream.error = format!("CSV: {e}");
+                        break;
+                    }
                     self.end = t.max(0.001);
                     self.start = (self.end - 10.).max(0.);
                     for (channel, value) in self.channels.iter_mut().zip(y) {
@@ -109,6 +165,11 @@ impl Recording {
                 c.t.drain(..n);
                 c.y.drain(..n);
             }
+        }
+        if let Some(Err(e)) = self.capture.as_mut().map(|file| file.writer.flush()) {
+            stream.set_running(false);
+            stream.error = format!("CSV: {e}");
+            self.capture = None;
         }
         stream.error.clone()
     }
@@ -136,6 +197,7 @@ impl Recording {
             })
             .collect();
         Self {
+            capture: None,
             trail_history: 0.,
             stream: None,
             channels,
@@ -185,6 +247,7 @@ impl Recording {
             return Err("no usable time range".into());
         }
         Ok(Self {
+            capture: None,
             trail_history: 0.,
             stream: None,
             channels,
@@ -375,4 +438,12 @@ fn trail_precedes_viewport_without_extending_plot() {
     assert_eq!(r.at(0, -2.), 4.);
     assert_eq!(r.at(0, -4.), 4.);
     assert_eq!(r.points(0, 100, 1., 0.).len(), 2);
+}
+
+#[test]
+fn sparse_replay_does_not_show_future_samples() {
+    let data = Recording::read(&b"Index,Time,x,q[0]\n0,1,2,\n1,2,,4\n2,3,3,5\n"[..]).unwrap();
+    assert!(data.at(1, 0.).is_nan());
+    assert_eq!(data.at(0, 0.5), 2.);
+    assert_eq!(data.at(1, 0.5), 4.);
 }
