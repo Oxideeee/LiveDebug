@@ -51,7 +51,9 @@ ApplicationWindow {
     })
     property string notice: ""
     readonly property var roots: data.symbols.filter(row => !row.member)
-    readonly property var groups: [watches, members.checked ? data.symbols : roots, profile.windows]
+    property var extraWindows: []
+    readonly property var allWindows: profile.windows.concat(extraWindows)
+    readonly property var groups: [watches, members.checked ? data.symbols : roots, allWindows]
     readonly property var formats: ["auto","dec","hex","bin","ascii","q15","q24","q31"]
     function channelIds(w) {
         const n = Number(w.count || 1)
@@ -130,6 +132,73 @@ ApplicationWindow {
     visible: true
     title: "LiveDebug · " + profile.name
     color: "#101620"
+    readonly property var lineColors: ["#62dfce","#ffa761","#c5a5ff","#ff86ad","#82bcff"]
+    component SpectrumPlot: Canvas {
+        required property var series
+        required property int mode
+        required property real minimum
+        required property real maximum
+        required property bool decibels
+        required property bool labelPeaks
+        property string hint: "需要至少 8 个有效采样点"
+        onSeriesChanged: requestPaint()
+        onModeChanged: requestPaint()
+        onMinimumChanged: requestPaint()
+        onMaximumChanged: requestPaint()
+        onLabelPeaksChanged: requestPaint()
+        onDecibelsChanged: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onPaint: {
+            const c=getContext("2d")
+            c.reset()
+            c.fillStyle="#101620"; c.fillRect(0,0,width,height)
+            c.font="12px sans-serif"; c.fillStyle="#acbdd5"
+            const traces=series
+            if (!traces.length) { c.fillText(hint,25,40); return }
+            const ny=Math.max(...traces.map(s=>(s.mags.length-1)*s.step))
+            let l=0,h=ny
+            if (mode===2) {
+                l=minimum; h=Math.min(ny,maximum)
+            } else if (mode===0) {
+                const peaks=traces.reduce((a,s)=>a.concat(s.peaks),[])
+                if (peaks.length) {
+                    const top=Math.max(...peaks.map(p=>p[1]))
+                    const fs=peaks.filter(p=>p[1]>=(decibels?top-16:top*0.15)).map(p=>p[0])
+                    const lo=Math.min(...fs),hi=Math.max(...fs),mid=(lo+hi)/2
+                    const margin=hi-lo>0.001 ? Math.max((hi-lo)*0.85,mid*0.25,4) : Math.max(mid*0.45,5)
+                    l=Math.max(0,mid-margin); h=Math.min(ny,mid+margin)
+                }
+            }
+            if (!(h>l && l>=0)) {c.fillText("请检查频率范围",20,30); return}
+            let low=decibels ? Infinity : 0, high=-Infinity
+            function bins(s,fn) {
+                for (let i=Math.ceil(l/s.step);i<s.mags.length && i*s.step<=h;++i) fn(i*s.step,s.mags[i])
+            }
+            for (const s of traces) bins(s,(f,v)=>{low=Math.min(low,v); high=Math.max(high,v)})
+            if (!isFinite(high)) {c.fillText("范围内无频点",20,30); return}
+            high=Math.max(high,low+1e-9)
+            const x=f=>70+(width-124)*(f-l)/(h-l)
+            const y=v=>30+(height-62)*(high-v)/(high-low)
+            c.strokeStyle="#33475e"
+            for (let k=0;k<=4;k++) {
+                const f=l+(h-l)*k/4,v=low+(high-low)*k/4
+                c.beginPath(); c.moveTo(x(f),30); c.lineTo(x(f),height-32)
+                c.moveTo(70,y(v)); c.lineTo(width-54,y(v)); c.stroke()
+                c.fillText(Number(f.toPrecision(5))+" Hz",x(f)-16,height-9)
+                c.fillText(String(Number(v.toPrecision(4))),4,y(v)+4)
+            }
+            traces.forEach((s,j)=>{
+                c.strokeStyle=c.fillStyle=root.lineColors[j%5]
+                c.beginPath()
+                let first=true
+                bins(s,(f,v)=>{if(first)c.moveTo(x(f),y(v));else c.lineTo(x(f),y(v));first=false})
+                c.stroke()
+                if (labelPeaks) for (const p of s.peaks) if (p[0]>=l && p[0]<=h)
+                    c.fillText(Number(p[0].toPrecision(5))+" Hz",x(p[0])-16,y(p[1])-6)
+            })
+            root.spectrumDrawn=true
+        }
+    }
     property bool spectrumDrawn: false
     function exerciseSpectrum() {
         spectrumDrawn=false
@@ -189,6 +258,11 @@ ApplicationWindow {
             stage.activate(0)
             const panel = panels.itemAt(0)
             panel.zone = "br"
+            if (live) {
+                const size=panels.count
+                stage.addSpectrum()
+                if (panels.count!==size+1 || !stage.snapshot()[size].newFft || panel!==panels.itemAt(0)) return ""
+            }
             if (stage.snapshot()[0].snap_zone !== "br") return ""
             for (const z of stage.zones) {
                 panel.zone = z
@@ -264,7 +338,7 @@ ApplicationWindow {
                 currentIndex: root.live ? 2 : root.profile.watch.length ? 0 : 1
                 TabButton { text: "监视  " + root.watches.length }
                 TabButton { text: "ELF 符号  " + root.groups[1].length }
-                TabButton { text: "窗口  " + root.profile.windows.length }
+                TabButton { text: "窗口  " + root.allWindows.length }
             }
             CheckBox {
                 id: members
@@ -287,13 +361,14 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.fillWidth: true
             RowLayout {
+                Button { text: "＋ FFT"; visible: root.live; onClicked: stage.addSpectrum() }
                 Button { text: "还原布局"; onClicked: stage.restore() }
                 Repeater {
                     model: panels.count
                     Button {
                         required property int index
                         readonly property var panel: panels.itemAt(index)
-                        text: (panel?.hidden ? "＋ " : "") + (root.profile.windows[index].short_tag || String(index+1))
+                        text: (panel?.hidden ? "＋ " : "") + (root.allWindows[index]?.short_tag || String(index+1))
                         highlighted: stage.focused === index
                         onClicked: stage.activate(index)
                     }
@@ -334,27 +409,45 @@ ApplicationWindow {
                     panels.itemAt(i).hidden = false
                     dirty = true
                 }
+                function addSpectrum() {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some(w=>w.win_id==="fft-"+n)) ++n
+                    const first=root.profile.watch.find(w=>!w.is_struct && w.visible!==false)
+                    root.extraWindows=root.extraWindows.concat([{kind:"fft",win_id:"fft-"+n,short_tag:"频"+n,
+                        title:"FFT 频谱 "+n,state:{vars:first?[first.name]:[]},float_rect:[34,24,660,410]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                }
                 function restore() {
+                    if (root.extraWindows.length) panelRows.remove(root.profile.windows.length,root.extraWindows.length)
+                    root.extraWindows=[]
                     for (let i=0;i<panels.count;i++) panels.itemAt(i).restore()
                     focused = root.profile.windows.findIndex(w => w.active && !w.minimized)
                     dirty = false
                 }
                 function snapshot() {
                     if (!dirty) return null
-                    return root.profile.windows.map((w,i) => {
+                    return root.allWindows.map((w,i) => {
                         const p = panels.itemAt(i)
                         return {snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
-                                axis:p.axis, renderStyle:p.renderStyle, plots:p.plots, waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
+                                newFft:i>=root.profile.windows.length ? w.win_id : null,
+                                fft:i>=root.profile.windows.length ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots, waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
                 Label { anchors.centerIn: parent; visible: !panels.count; text: "工程中没有保存窗口"; color: "#acbdd5" }
+                ListModel { id: panelRows }
+                Component.onCompleted: {
+                    for (let i=0;i<root.profile.windows.length;++i) panelRows.append({slot:i})
+                }
                 Repeater {
                     id: panels
-                    model: root.profile.windows
+                    model: panelRows
                     Rectangle {
                         id: panel
-                        required property var modelData
+                        readonly property var modelData: root.allWindows[index] || ({})
                         required property int index
+                        property var fftEdits: null
                         property var axis: null
                         property var renderStyle: null
                         property var plots: null
@@ -364,6 +457,13 @@ ApplicationWindow {
                             stage.dirty = true
                         }
                         function showSpectrum() {
+                            if (body.spectrum) {
+                                stage.activate(index)
+                                root.fraction=1
+                                spectrumPane.refresh()
+                                liveChart.requestPaint()
+                                return true
+                            }
                             if (!body.wave || !body.bound.length) return false
                             stage.activate(index)
                             timeline.marks=[timeline.timeAt(0.05),timeline.timeAt(0.95)]
@@ -381,6 +481,7 @@ ApplicationWindow {
                         property var saved: modelData.float_rect || [40,30,760,500]
                         readonly property rect box: stage.rect(zone,saved)
                         function restore() {
+                            fftEdits = null
                             axis = null
                             renderStyle = null
                             plots = null
@@ -410,7 +511,7 @@ ApplicationWindow {
                             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
                             spacing: 4
                             Label {
-                                text: panel.modelData.title || panel.modelData.kind
+                                text: panel.modelData.title || panel.modelData.kind || ""
                                 textFormat: Text.PlainText
                                 color: "#e6edf6"
                                 elide: Text.ElideRight
@@ -437,6 +538,7 @@ ApplicationWindow {
                                     onDoubleClicked: panel.zone = panel.zone === "full" ? "" : "full"
                                 }
                             }
+                            Button { visible: body.spectrum; text: "频谱配置"; onClicked: fftSettings.open() }
                             Button {
                                 visible: body.wave
                                 text: timeline.marks.length>=2 ? "清除 A/B" : "A/B 标尺"
@@ -508,60 +610,16 @@ ApplicationWindow {
                                               timeline.marks.length>=2 ? "区间 "+timeline.marks.slice(0,2).map(t=>t.toFixed(4)).join(" → ")+" s" : ""
                                     }
                                 }
-                                Canvas {
+                                SpectrumPlot {
                                     id: chart
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    onPaint: {
-                                        const c=getContext("2d")
-                                        c.reset()
-                                        c.fillStyle="#101620"; c.fillRect(0,0,width,height)
-                                        c.font="12px sans-serif"; c.fillStyle="#acbdd5"
-                                        const traces=fft.series
-                                        if (!traces.length) { c.fillText("需要至少 8 个有效采样点",25,40); return }
-                                        const ny=Math.max(...traces.map(s=>(s.mags.length-1)*s.step))
-                                        let l=0,h=ny
-                                        if (band.currentIndex===2) {
-                                            l=Number(minHz.text); h=Math.min(ny,Number(maxHz.text))
-                                        } else if (band.currentIndex===0) {
-                                            const peaks=traces.reduce((a,s)=>a.concat(s.peaks),[])
-                                            if (peaks.length) {
-                                                const top=Math.max(...peaks.map(p=>p[1]))
-                                                const fs=peaks.filter(p=>p[1]>=(useDb.checked?top-16:top*0.15)).map(p=>p[0])
-                                                const lo=Math.min(...fs),hi=Math.max(...fs),mid=(lo+hi)/2
-                                                const margin=hi-lo>0.001 ? Math.max((hi-lo)*0.85,mid*0.25,4) : Math.max(mid*0.45,5)
-                                                l=Math.max(0,mid-margin); h=Math.min(ny,mid+margin)
-                                            }
-                                        }
-                                        if (!(h>l && l>=0)) {c.fillText("请检查频率范围",20,30); return}
-                                        let low=useDb.checked ? Infinity : 0, high=-Infinity
-                                        function bins(s,fn) {
-                                            for (let i=Math.ceil(l/s.step);i<s.mags.length && i*s.step<=h;++i) fn(i*s.step,s.mags[i])
-                                        }
-                                        for (const s of traces) bins(s,(f,v)=>{low=Math.min(low,v); high=Math.max(high,v)})
-                                        if (!isFinite(high)) {c.fillText("范围内无频点",20,30); return}
-                                        high=Math.max(high,low+1e-9)
-                                        const x=f=>70+(width-124)*(f-l)/(h-l)
-                                        const y=v=>30+(height-62)*(high-v)/(high-low)
-                                        c.strokeStyle="#33475e"
-                                        for (let k=0;k<=4;k++) {
-                                            const f=l+(h-l)*k/4,v=low+(high-low)*k/4
-                                            c.beginPath(); c.moveTo(x(f),30); c.lineTo(x(f),height-32)
-                                            c.moveTo(70,y(v)); c.lineTo(width-54,y(v)); c.stroke()
-                                            c.fillText(Number(f.toPrecision(5))+" Hz",x(f)-16,height-9)
-                                            c.fillText(String(Number(v.toPrecision(4))),4,y(v)+4)
-                                        }
-                                        traces.forEach((s,j)=>{
-                                            c.strokeStyle=c.fillStyle=fft.paletteLines[j%5]
-                                            c.beginPath()
-                                            let first=true
-                                            bins(s,(f,v)=>{if(first)c.moveTo(x(f),y(v));else c.lineTo(x(f),y(v));first=false})
-                                            c.stroke()
-                                            if (annotate.checked) for (const p of s.peaks) if (p[0]>=l && p[0]<=h)
-                                                c.fillText(Number(p[0].toPrecision(5))+" Hz",x(p[0])-16,y(p[1])-6)
-                                        })
-                                        root.spectrumDrawn=true
-                                    }
+                                    series: fft.series
+                                    mode: band.currentIndex
+                                    minimum: Number(minHz.text)
+                                    maximum: Number(maxHz.text)
+                                    decibels: useDb.checked
+                                    labelPeaks: annotate.checked
                                 }
                                 ListView {
                                     Layout.fillWidth: true
@@ -657,6 +715,144 @@ ApplicationWindow {
                             readonly property var stateData: panel.modelData.state || {}
                             readonly property string style: panel.renderStyle ?? stateData.render_style ?? "阶跃"
                             readonly property bool wave: root.live && panel.modelData.kind === "wave"
+                            readonly property bool spectrum: root.live && panel.modelData.kind==="fft"
+                            readonly property var fftConfig: Object.assign({vars:[],win_secs:2,window_fn:"Hann",
+                                show_peaks:true,remove_dc:true,db_scale:false,freq_mode:"自动居中",fmin:0,fmax:125},
+                                stateData,panel.fftEdits || {})
+                            function updateFft(change) {
+                                panel.fftEdits=Object.assign({},panel.fftEdits || {},change)
+                                stage.dirty=true
+                                Qt.callLater(spectrumPane.refresh)
+                            }
+                            ColumnLayout {
+                                id: spectrumPane
+                                anchors.fill: parent
+                                visible: body.spectrum
+                                property var results: []
+                                property string previous: ""
+                                function refresh() {
+                                    if (!visible || !body.spectrum) return
+                                    const cfg=body.fftConfig
+                                    const end=root.recording.start()+root.recording.duration()*(root.replay?root.fraction:1)
+                                    const request=JSON.stringify({rolling:true,window:cfg.window_fn,dc:cfg.remove_dc,db:cfg.db_scale,
+                                        channels:body.bound.map(i=>({id:i,scale:body.multiplier(i)}))})
+                                    const key=JSON.stringify([request,end,cfg.win_secs])
+                                    if (previous===key) return
+                                    previous=key
+                                    results=JSON.parse(root.recording.spectra(end-cfg.win_secs,end,request))
+                                }
+                                Timer { interval: 200; repeat: true; running: spectrumPane.visible; triggeredOnStart: true; onTriggered: spectrumPane.refresh() }
+                                SpectrumPlot {
+                                    id: liveChart
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    series: spectrumPane.results
+                                    decibels: body.fftConfig.db_scale
+                                    labelPeaks: body.fftConfig.show_peaks
+                                    mode: ["自动居中","全频段","手动范围"].indexOf(body.fftConfig.freq_mode)
+                                    minimum: body.fftConfig.fmin
+                                    maximum: body.fftConfig.fmax
+                                    hint: body.selected.length ? "需要至少 16 个有效采样点" : "点击频谱配置添加变量"
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    color: "#acbdd5"
+                                    elide: Text.ElideRight
+                                    text: body.fftConfig.win_secs+" s · "+body.fftConfig.window_fn+
+                                          (body.fftConfig.db_scale?" · dB":"")+(spectrumPane.results.some(s=>s.archived)?" · 归档估算":"")
+                                }
+                                ListView {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.min(54,spectrumPane.results.length*22)
+                                    model: spectrumPane.results
+                                    clip: true
+                                    ScrollBar.vertical: ScrollBar {}
+                                    delegate: Label {
+                                        required property var modelData
+                                        required property int index
+                                        height:22
+                                        textFormat: Text.PlainText
+                                        color: root.lineColors[index%5]
+                                        text: root.waveNames[modelData.id]+"    "+modelData.dominant[0].toPrecision(5)+" Hz    "+
+                                            modelData.dominant[1].toPrecision(5)+(body.fftConfig.db_scale?" dB":"")
+                                    }
+                                }
+                            }
+                            Dialog {
+                                id: fftSettings
+                                parent: Overlay.overlay
+                                anchors.centerIn: parent
+                                modal: true
+                                width: Math.min(510,root.width-24)
+                                height: Math.min(470,root.height-24)
+                                title: "FFT 频谱配置"
+                                standardButtons: Dialog.Close
+                                contentItem: ColumnLayout {
+                                    RowLayout {
+                                        Label { text: "时间窗 (s)" }
+                                        TextField {
+                                            Layout.preferredWidth: 90
+                                            text: String(body.fftConfig.win_secs)
+                                            onEditingFinished: {
+                                                const v=Number(text)
+                                                if (v>=0.2 && v<=60) body.updateFft({win_secs:v})
+                                                text=String(body.fftConfig.win_secs)
+                                            }
+                                        }
+                                        ComboBox {
+                                            model: ["Hann","Hamming","Blackman","矩形"]
+                                            currentIndex: model.indexOf(body.fftConfig.window_fn)
+                                            onActivated: body.updateFft({window_fn:currentText})
+                                        }
+                                    }
+                                    RowLayout {
+                                        CheckBox { text: "去直流"; checked: body.fftConfig.remove_dc; onToggled: body.updateFft({remove_dc:checked}) }
+                                        CheckBox { text: "dB"; checked: body.fftConfig.db_scale; onToggled: body.updateFft({db_scale:checked}) }
+                                        CheckBox { text: "标注峰值"; checked: body.fftConfig.show_peaks; onToggled: body.updateFft({show_peaks:checked}) }
+                                    }
+                                    RowLayout {
+                                        ComboBox {
+                                            model: ["自动居中","全频段","手动范围"]
+                                            currentIndex: model.indexOf(body.fftConfig.freq_mode)
+                                            onActivated: body.updateFft({freq_mode:currentText})
+                                        }
+                                        Repeater {
+                                            model: ["fmin","fmax"]
+                                            TextField {
+                                                required property string modelData
+                                                Layout.preferredWidth: 90
+                                                visible: body.fftConfig.freq_mode==="手动范围"
+                                                text: String(body.fftConfig[modelData])
+                                                onEditingFinished: {
+                                                    const v=Number(text)
+                                                    if (isFinite(v) && v>=0 && (modelData==="fmin"?v<body.fftConfig.fmax:v>body.fftConfig.fmin)) {
+                                                        const change={}
+                                                        change[modelData]=v
+                                                        body.updateFft(change)
+                                                    }
+                                                    text=String(body.fftConfig[modelData])
+                                                }
+                                            }
+                                        }
+                                        Label { text: "Hz"; visible: body.fftConfig.freq_mode==="手动范围" }
+                                    }
+                                    Label { text: "分析信号" }
+                                    ListView {
+                                        clip: true
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        model: body.spectrum ? body.available : []
+                                        ScrollBar.vertical: ScrollBar {}
+                                        delegate: CheckBox {
+                                            required property string modelData
+                                            text: modelData
+                                            checked: body.selected.includes(modelData)
+                                            onToggled: body.updateFft({vars:checked ? body.selected.concat([modelData]) : body.selected.filter(n=>n!==modelData)})
+                                        }
+                                    }
+                                }
+                            }
                             readonly property bool pose: root.live && panel.modelData.kind === "pose"
                             // Keep array components together, but preserve scalar names such as a[0].
                             readonly property var owners: root.waveNames.map(name => {
@@ -666,7 +862,7 @@ ApplicationWindow {
                                 return root.profile.watch.find(w => w.name===base && w.count>1) || {name:name}
                             })
                             readonly property var available: [...new Set(owners.filter(w=>!w.is_struct).map(w=>w.name))]
-                            readonly property var selected: panel.plots?.vars ?? stateData.vars ?? available
+                            readonly property var selected: spectrum ? fftConfig.vars : (panel.plots?.vars ?? stateData.vars ?? available)
                             readonly property var groups: [...new Set(selected.filter(n=>available.includes(n)))]
                             readonly property int panes: panel.plots?.subplot_count ?? Math.max(1,Math.min(4,Number(stateData.subplot_count)||1))
                             readonly property real paneHeight: Math.max(1,(height-22)/panes)
@@ -827,7 +1023,7 @@ ApplicationWindow {
                                 return true
                             }
                             Label {
-                                visible: !body.wave && !body.pose
+                                visible: !body.wave && !body.pose && !body.spectrum
                                 width: parent.width
                                 textFormat: Text.PlainText
                                 text: "布局预览  ·  " + panel.modelData.kind + "\n" + (body.stateData.vars || []).join("\n")

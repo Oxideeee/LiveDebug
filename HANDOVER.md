@@ -662,3 +662,7 @@ recording/archive.rs 按通道保留最多 16000 个归档段，初始每段 4 �
 ### Rust A/B 区间频谱
 
 desktop/src/recording/spectrum.rs 使用 rustfft，按原版将非均匀采样线性重采样到 32–16384 点，加窗补零后最多 65536 点。原始数据和归档段末值共同参与，含归档时提示估算。Project.qml 弹窗可选择单通道或全部通道。四种窗函数对照 Python 非均匀样本，主峰频率及幅值误差小于 1e-10。LIVEDEBUG_SMOKE_FFT=1 配合 --smoke 检查画布绘制，已通过模拟录制回放及 Gimbal 只读 uwTick 验证。计算与 JSON 传递仍同步执行，大量通道下可能阻塞界面。独立 FFT 工作区组件尚待迁移。
+
+### 独立 FFT 工作区窗口
+
+Project.qml 通过 ListModel 追加窗口，避免重建原窗口导致布局丢失。独立 FFT 和 A/B 对话框共享 SpectrumPlot，前者每 200 ms 检查一次输入变化，使用至少 16 点、不补零的频谱算法。新增窗口默认选择首个可见监视项，支持已采集通道。project.rs 校验新增 fft-N 标识与设置并保留旧窗口未知字段。离屏验证覆盖追加与还原、独立 FFT 回放及 Gimbal 只读绘制。配置采用弹窗，尚未对齐原版侧栏；多通道 FFT 仍在界面线程计算。

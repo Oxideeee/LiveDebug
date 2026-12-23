@@ -91,6 +91,18 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
     if !patch["layout"].is_null() {
         let layout = patch["layout"].as_array().ok_or("invalid layout")?;
         let windows = profile["windows"].as_array_mut().ok_or("missing windows")?;
+        for entry in layout.iter().skip(windows.len()) {
+            let id = entry["newFft"].as_str().ok_or("missing FFT id")?;
+            let n = id
+                .strip_prefix("fft-")
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .ok_or("invalid FFT id")?;
+            if id != format!("fft-{n}") || windows.iter().any(|w| w["win_id"] == id) {
+                return Err("duplicate FFT id".into());
+            }
+            windows.push(json!({"kind":"fft","win_id":id,"short_tag":format!("频{n}"),"title":format!("FFT 频谱 {n}"),"state":{}}));
+        }
         if windows.len() != layout.len() {
             return Err("window count changed".into());
         }
@@ -119,6 +131,35 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
                     ))
             {
                 return Err("invalid window geometry".into());
+            }
+            if !entry["fft"].is_null() {
+                if window["kind"] != "fft" || !window["state"].is_object() {
+                    return Err("invalid FFT window".into());
+                }
+                let edits = entry["fft"].as_object().ok_or("invalid FFT edits")?;
+                for (key, v) in edits {
+                    let valid = match key.as_str() {
+                        "vars" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+                        "win_secs" => v.as_f64().is_some_and(|x| (0.2..=60.).contains(&x)),
+                        "window_fn" => {
+                            matches!(v.as_str(), Some("Hann" | "Hamming" | "Blackman" | "矩形"))
+                        }
+                        "freq_mode" => {
+                            matches!(v.as_str(), Some("自动居中" | "全频段" | "手动范围"))
+                        }
+                        "show_peaks" | "db_scale" | "remove_dc" => v.is_boolean(),
+                        "fmin" | "fmax" => v.as_f64().is_some_and(|x| x >= 0.),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err("invalid FFT setting".into());
+                    }
+                    window["state"][key] = v.clone();
+                }
+                let state = &window["state"];
+                if state["fmin"].as_f64().unwrap_or(0.) >= state["fmax"].as_f64().unwrap_or(125.) {
+                    return Err("invalid frequency range".into());
+                }
             }
             let axis = &entry["axis"];
             if !axis.is_null() {
@@ -390,6 +431,25 @@ fn copy_preserves_unknown_fields_and_existing_files() {
         );
         assert_eq!(state["svd_path"], "../x");
     }
+    let fft_copy = |id: &str, secs: f64| {
+        let old =
+            json!({"snap_zone":"br","float_rect":[1,2,400,300],"active":false,"minimized":false});
+        let extra = json!({"newFft":id,"float_rect":[20,20,600,400],"active":true,"minimized":false,
+            "fft":{"vars":["old"],"window_fn":"Hamming","win_secs":secs,"freq_mode":"手动范围","fmin":4,"fmax":90,"db_scale":true}});
+        save_copy(
+            &snapshot,
+            &json!({"watch":[[0,""]],"layout":[old,extra]}).to_string(),
+        )
+    };
+    assert!(fft_copy("fft-1", 0.).is_err());
+    assert!(fft_copy("wave-1", 2.).is_err());
+    let fft: Value =
+        serde_json::from_reader(std::fs::File::open(fft_copy("fft-2", 2.).unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(fft["windows"][0]["state"], profile["windows"][0]["state"]);
+    assert_eq!(fft["windows"][1]["kind"], "fft");
+    assert_eq!(fft["windows"][1]["state"]["window_fn"], "Hamming");
+    assert_eq!(fft["windows"][1]["state"]["vars"], json!(["old"]));
     assert_ne!(first, second);
     let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
     assert_eq!(saved["windows"], profile["windows"]);

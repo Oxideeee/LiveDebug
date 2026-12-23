@@ -9,7 +9,8 @@ fn spectrum(
     planner: &mut FftPlanner<f64>,
 ) -> Option<Value> {
     let count = samples.len();
-    if count < 8 {
+    let rolling = options["rolling"] == true;
+    if count < (if rolling { 16 } else { 8 }) {
         return None;
     }
     let span = samples.last()?.0 - samples[0].0;
@@ -17,7 +18,7 @@ fn spectrum(
         return None;
     }
     let n = count.clamp(32, 16384);
-    let pad = (2048 / n).clamp(4, 16);
+    let pad = if rolling { 1 } else { (2048 / n).clamp(4, 16) };
     let size = (n * pad).min(65536);
     let remove_dc = options["dc"] != false;
     let db = options["db"] == true;
@@ -194,4 +195,20 @@ fn jittered_samples_match_python_fft() {
         assert!((r["dominant"][0].as_f64().unwrap() - hz).abs() < 1e-10);
         assert!((r["dominant"][1].as_f64().unwrap() - amp).abs() < 1e-10);
     }
+}
+
+#[test]
+fn rolling_fft_uses_unpadded_samples() {
+    let mut planner = FftPlanner::new();
+    let samples: Vec<_> = (0..128)
+        .map(|i| {
+            let t = i as f64 / 128.;
+            (t, (TAU * 12. * t).sin())
+        })
+        .collect();
+    let options = json!({"rolling":true,"window":"矩形"});
+    assert!(spectrum(&samples[..15], &options, &mut planner).is_none());
+    let result = spectrum(&samples, &options, &mut planner).unwrap();
+    assert_eq!(result["mags"].as_array().unwrap().len(), 65);
+    assert_eq!(result["dominant"][0], 12.);
 }
