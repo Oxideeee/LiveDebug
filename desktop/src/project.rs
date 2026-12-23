@@ -25,7 +25,7 @@ fn variables(path: &Path) -> Result<Vec<Value>> {
     Ok(output)
 }
 
-fn resolve(base: &Path, raw: &str) -> PathBuf {
+pub fn resolve(base: &Path, raw: &str) -> PathBuf {
     if let (Some(home), Some(rest)) = (std::env::var_os("HOME"), raw.strip_prefix("~/")) {
         return PathBuf::from(home).join(rest);
     }

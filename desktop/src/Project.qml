@@ -356,6 +356,9 @@ ApplicationWindow {
                                 visible: body.pose
                                 anchors.fill: parent
                                 property int drawn: 0
+                                readonly property var meshes: root.data.meshes || ({})
+                                readonly property string meshError: bindings.map((_,i) =>
+                                    meshes[panel.index+"/"+i]?.error || "").filter(Boolean).join("\n")
                                 property real az: body.stateData.az ?? 0
                                 property real el: body.stateData.el ?? 0
                                 property real zoom: 1
@@ -428,27 +431,49 @@ ApplicationWindow {
                                     const ce=Math.cos(el*Math.PI/180), se=Math.sin(el*Math.PI/180)
                                     const scale=Math.min(width,height)*zoom
                                     const polygons=[]
-                                    for (const binding of bindings) {
+                                    let count=0
+                                    for (let j=0;j<bindings.length;j++) {
+                                        const binding=bindings[j]
                                         const m=solve(binding)
                                         if (!m) continue
                                         const obj=binding.obj
-                                        const half=(Number(obj.size)||0.5)/2
-                                        const vertices=[]
-                                        for (let i=0;i<8;i++) {
-                                            const a=i&1?half:-half, b=i&2?half:-half, c=i&4?half:-half
+                                        const size=Number(obj.size)||0.5
+                                        const project=(a,b,c)=>{
                                             const x=m[0]*a+m[1]*b+m[2]*c+m[9]
                                             const y=m[3]*a+m[4]*b+m[5]*c+m[10]
                                             const z=m[6]*a+m[7]*b+m[8]*c+m[11]
                                             const d=ca*x+sa*y
-                                            vertices.push([width/2+scale*(ca*y-sa*x),height/2-scale*(ce*z-se*d),ce*d+se*z])
+                                            return [width/2+scale*(ca*y-sa*x),height/2-scale*(ce*z-se*d),ce*d+se*z]
                                         }
-                                        faces.forEach((face,k)=>{
-                                            const points=face.map(i=>vertices[i])
-                                            polygons.push({points,depth:points.reduce((sum,p)=>sum+p[2],0),
-                                                           color:obj.color||palette[k],solid:obj.fill!=="边框"})
-                                        })
+                                        const emitFace=(points,color)=>{
+                                            polygons.push({points,depth:points.reduce((sum,p)=>sum+p[2],0)/points.length,
+                                                           color,solid:obj.fill!=="边框"})
+                                        }
+                                        if (obj.model==="文件") {
+                                            const mesh=meshes[panel.index+"/"+j]
+                                            if (!mesh?.faces) continue
+                                            for (const face of mesh.faces) {
+                                                const pts=face.map(p=>project(size*p[0],size*p[1],size*p[2]))
+                                                const u=pts[1].map((v,i)=>v-pts[0][i])
+                                                const v=pts[2].map((v,i)=>v-pts[0][i])
+                                                const nx=(u[1]*v[2]-u[2]*v[1])*scale
+                                                const ny=(u[2]*v[0]-u[0]*v[2])*scale
+                                                const nz=u[0]*v[1]-u[1]*v[0]
+                                                const norm=Math.sqrt(nx*nx+ny*ny+nz*nz)
+                                                if (!norm) continue
+                                                const light=0.42+0.58*Math.abs(nz)/norm
+                                                emitFace(pts,Qt.darker(obj.color||"#81c6f5",1/light))
+                                            }
+                                        } else {
+                                            const vertices=[]
+                                            const h=size/2
+                                            for (let i=0;i<8;i++)
+                                                vertices.push(project(i&1?h:-h,i&2?h:-h,i&4?h:-h))
+                                            faces.forEach((face,k)=>emitFace(face.map(i=>vertices[i]),obj.color||palette[k]))
+                                        }
+                                        ++count
                                     }
-                                    drawn=polygons.length/6
+                                    drawn=count
                                     polygons.sort((a,b)=>a.depth-b.depth)
                                     for (const poly of polygons) {
                                         ctx.beginPath()
@@ -465,8 +490,12 @@ ApplicationWindow {
                             }
                             Label {
                                 anchors.centerIn: parent
-                                visible: (body.pose && !scene.drawn) || (body.wave && !body.bound.length)
-                                text: body.wave ? "无匹配通道" : "等待有效姿态或位移数据"
+                                width: parent.width
+                                wrapMode: Text.WrapAnywhere
+                                horizontalAlignment: Text.AlignHCenter
+                                textFormat: Text.PlainText
+                                visible: (body.pose && (!scene.drawn || scene.meshError.length > 0)) || (body.wave && !body.bound.length)
+                                text: body.wave ? "无匹配通道" : scene.meshError || "等待有效姿态或位移数据"
                                 color: "#acbdd5"
                             }
                         }

@@ -7,6 +7,8 @@ license = "MIT"
 
 [dependencies]
 csv = "1.4"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+roxmltree = "0.20"
 libloading = "0.8"
 gimli = { version = "0.32", default-features = false, features = ["read", "std"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

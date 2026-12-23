@@ -4,6 +4,7 @@ mod dwarf;
 mod envelope;
 mod jlink;
 mod layout;
+mod mesh;
 mod pose;
 use pose::transform;
 mod project;
@@ -87,6 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if windows.is_empty() {
                         windows.push(serde_json::json!({"kind":"wave","win_id":"wave-1","short_tag":"波1","title":"波形 1","snap_zone":"full","active":true,"state":{"vars":[]}}));
                     }
+                    mesh::attach(&mut input, p.parent().unwrap_or(std::path::Path::new(".")));
                     let data = input.to_string();
                     ffi::run_project(
                         Box::new(recording),

@@ -343,5 +343,4 @@ inspect the synchronized wxyz cube. The watch list is fixed at launch.
 
 Pose windows support up to ten cube objects, solid or wireframe, with wxyz
 quaternions, roll/yaw/pitch in degrees, row-major 3×3 or 4×4 matrices and
-position channels. Drag to orbit and scroll to zoom. External meshes are
-currently represented by cubes.
+position channels. Drag to orbit and scroll to zoom. File models support binary and ASCII STL and single-document 3MF meshes with component transforms. Cross-file components and embedded material colors are not supported.
