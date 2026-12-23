@@ -27,6 +27,7 @@ public:
             result.append(x);
         return result;
     }
+    Q_INVOKABLE void retainTrail(double seconds) { data.retain_trail(seconds); }
     Q_INVOKABLE double at(int i, double f) const { return data.at(i,f); }
     Q_INVOKABLE double rate() const { return data.rate(); }
     Q_INVOKABLE double start() const { return data.start_time(); }

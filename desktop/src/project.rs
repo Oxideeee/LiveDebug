@@ -120,6 +120,23 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
             {
                 return Err("invalid window geometry".into());
             }
+            let camera = &entry["camera"];
+            if !camera.is_null() {
+                if window["kind"] != "pose"
+                    || !window["state"].is_object()
+                    || !camera["az"].is_number()
+                    || !camera["el"].is_number()
+                    || !camera["follow_rot"].is_boolean()
+                    || !camera["follow_idx"]
+                        .as_i64()
+                        .is_some_and(|i| (-1..10).contains(&i))
+                {
+                    return Err("invalid pose camera".into());
+                }
+                for key in ["az", "el", "follow_idx", "follow_rot"] {
+                    window["state"][key] = camera[key].clone();
+                }
+            }
             for key in ["snap_zone", "float_rect", "active", "minimized"] {
                 window[key] = entry[key].clone();
             }

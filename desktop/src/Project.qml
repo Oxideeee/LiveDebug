@@ -219,7 +219,7 @@ ApplicationWindow {
                     return root.profile.windows.map((w,i) => {
                         const p = panels.itemAt(i)
                         return {snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
-                                minimized:p.hidden, active:focused===i && !p.hidden}
+                                camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
                 Label { anchors.centerIn: parent; visible: !panels.count; text: "工程中没有保存窗口"; color: "#acbdd5" }
@@ -230,11 +230,22 @@ ApplicationWindow {
                         id: panel
                         required property var modelData
                         required property int index
+                        property var camera: null
+                        function storeCamera() {
+                            camera = {az:scene.az, el:scene.el, follow_idx:scene.follow, follow_rot:scene.rotateWith}
+                            stage.dirty = true
+                        }
                         property bool hidden: !!modelData.minimized
                         property string zone: modelData.snap_zone || ""
                         property var saved: modelData.float_rect || [40,30,760,500]
                         readonly property rect box: stage.rect(zone,saved)
                         function restore() {
+                            camera = null
+                            scene.follow = body.stateData.follow_idx ?? -1
+                            scene.rotateWith = !!body.stateData.follow_rot
+                            scene.az = body.stateData.az ?? 0
+                            scene.el = body.stateData.el ?? 0
+                            scene.zoom = 1
                             hidden = !!modelData.minimized
                             zone = modelData.snap_zone || ""
                             saved = modelData.float_rect || [40,30,760,500]
@@ -356,6 +367,10 @@ ApplicationWindow {
                                 visible: body.pose
                                 anchors.fill: parent
                                 property int drawn: 0
+                                property int follow: body.stateData.follow_idx ?? -1
+                                property bool rotateWith: !!body.stateData.follow_rot
+                                onFollowChanged: requestPaint()
+                                onRotateWithChanged: requestPaint()
                                 readonly property var meshes: root.data.meshes || ({})
                                 readonly property string meshError: bindings.map((_,i) =>
                                     meshes[panel.index+"/"+i]?.error || "").filter(Boolean).join("\n")
@@ -390,6 +405,12 @@ ApplicationWindow {
                                     return {obj, mode, indices, pos:["px","py","pz"].map(k => scalar(obj[k]))}
                                 }
                                 readonly property var bindings: (body.stateData.pose_objects || []).slice(0,10).map(o => bindObject(o))
+                                Component.onCompleted: {
+                                    for (const b of bindings) {
+                                        if (b.mode==="m4" || b.pos.some(i=>i>=0))
+                                            root.recording.retainTrail(Number(b.obj.trail || 1))
+                                    }
+                                }
                                 function solve(binding) {
                                     const v = binding.indices.map(i => i === -2 ? 0 : i < 0 ? NaN : root.recording.at(i,root.fraction))
                                     let m = root.recording.rotation(binding.mode,v)
@@ -415,6 +436,7 @@ ApplicationWindow {
                                         scene.az += (mouseX-last.x)*0.5
                                         scene.el = Math.max(-90,Math.min(90,scene.el+(mouseY-last.y)*0.5))
                                         last = Qt.point(mouseX,mouseY)
+                                        panel.storeCamera()
                                         scene.requestPaint()
                                     }
                                     onWheel: event => {
@@ -430,20 +452,54 @@ ApplicationWindow {
                                     const ca=Math.cos(az*Math.PI/180), sa=Math.sin(az*Math.PI/180)
                                     const ce=Math.cos(el*Math.PI/180), se=Math.sin(el*Math.PI/180)
                                     const scale=Math.min(width,height)*zoom
+                                    const matrices=bindings.map(b=>solve(b))
+                                    const camera=matrices[follow]
+                                    const projectWorld=(x,y,z)=>{
+                                        if (camera) {
+                                            x-=camera[9]; y-=camera[10]; z-=camera[11]
+                                            if (rotateWith) {
+                                                const axis=k=>camera[k]*x+camera[k+3]*y+camera[k+6]*z
+                                                const a=axis(0), b=axis(1), c=axis(2)
+                                                x=a; y=b; z=c
+                                            }
+                                        }
+                                        const d=sa*x+ca*y
+                                        return [width/2+scale*(ca*x-sa*y),height/2-scale*(se*d+ce*z),ce*d-se*z]
+                                    }
                                     const polygons=[]
                                     let count=0
                                     for (let j=0;j<bindings.length;j++) {
                                         const binding=bindings[j]
-                                        const m=solve(binding)
+                                        const m=matrices[j]
                                         if (!m) continue
                                         const obj=binding.obj
+                                        const axes=binding.pos.map((id,k)=>id>=0 ? id :
+                                            binding.mode==="m4" ? binding.indices[3+4*k] : -1)
+                                        if (axes.some(id=>id>=0)) {
+                                            const seconds=Math.max(0.1,Math.min(60,Number(obj.trail || 1)))
+                                            const span=root.recording.duration()
+                                            const start=Math.max(-root.recording.start()/span,root.fraction-seconds/span)
+                                            const steps=Math.min(240,Math.ceil((root.fraction-start)*span*60))
+                                            ctx.beginPath()
+                                            ctx.strokeStyle=obj.trail_color || palette[j%palette.length]
+                                            ctx.lineWidth=1.5
+                                            for (let n=0;n<=steps;n++) {
+                                                const f=start+(root.fraction-start)*n/Math.max(steps,1)
+                                                const v=axes.map(id=>id>=0 ? root.recording.at(id,f) : 0)
+                                                if (!v.every(isFinite)) continue
+                                                const pt=projectWorld(v[0],v[1],v[2])
+                                                if (n===0) ctx.moveTo(pt[0],pt[1])
+                                                else ctx.lineTo(pt[0],pt[1])
+                                            }
+                                            ctx.stroke()
+                                            ctx.lineWidth=1
+                                        }
                                         const size=Number(obj.size)||0.5
                                         const project=(a,b,c)=>{
                                             const x=m[0]*a+m[1]*b+m[2]*c+m[9]
                                             const y=m[3]*a+m[4]*b+m[5]*c+m[10]
                                             const z=m[6]*a+m[7]*b+m[8]*c+m[11]
-                                            const d=ca*x+sa*y
-                                            return [width/2+scale*(ca*y-sa*x),height/2-scale*(ce*z-se*d),ce*d+se*z]
+                                            return projectWorld(x,y,z)
                                         }
                                         const emitFace=(points,color)=>{
                                             polygons.push({points,depth:points.reduce((sum,p)=>sum+p[2],0)/points.length,
@@ -486,6 +542,23 @@ ApplicationWindow {
                                         if (poly.solid) {ctx.fillStyle=poly.color;ctx.fill()}
                                         ctx.stroke()
                                     }
+                                }
+                            }
+                            Row {
+                                visible: body.pose
+                                anchors.bottom: parent.bottom
+                                ComboBox {
+                                    width: 126
+                                    model: ["固定视角"].concat(scene.bindings.map((b,i)=>"跟随对象 "+(i+1)))
+                                    currentIndex: scene.follow+1
+                                    onActivated: i => { scene.follow=i-1; panel.storeCamera() }
+                                }
+                                CheckBox {
+                                    enabled: scene.follow>=0
+                                    checked: scene.rotateWith
+                                    text: "跟随朝向"
+                                    palette.windowText: "#acbdd5"
+                                    onToggled: { scene.rotateWith=checked; panel.storeCamera() }
                                 }
                             }
                             Label {

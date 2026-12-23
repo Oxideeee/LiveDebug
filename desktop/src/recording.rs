@@ -9,6 +9,7 @@ struct Channel {
 
 #[derive(Default)]
 pub struct Recording {
+    trail_history: f64,
     stream: Option<crate::stream::Stream>,
     channels: Vec<Channel>,
     start: f64,
@@ -25,16 +26,24 @@ impl Recording {
                     ..Default::default()
                 })
                 .collect(),
+            trail_history: 0.,
             stream: Some(stream),
             start: 0.,
             end: 0.001,
+        }
+    }
+    pub fn retain_trail(&mut self, seconds: f64) {
+        if seconds.is_finite() {
+            self.trail_history = self.trail_history.max(seconds.clamp(0., 60.));
         }
     }
     pub fn at(&self, index: usize, fraction: f64) -> f64 {
         let Some(c) = self.channels.get(index) else {
             return f64::NAN;
         };
-        let t = self.start + self.duration() * fraction.clamp(0., 1.);
+        // Negative fractions access the trail before the visible window.
+        let t =
+            (self.start + self.duration() * fraction.min(1.)).max(self.start - self.trail_history);
         let i = c.t.partition_point(|&time| time <= t);
         c.y.get(i.saturating_sub(1)).copied().unwrap_or(f64::NAN)
     }
@@ -94,7 +103,8 @@ impl Recording {
             }
         }
         for c in &mut self.channels {
-            let n = c.t.partition_point(|&t| t < self.start);
+            let n =
+                c.t.partition_point(|&t| t < self.start - self.trail_history);
             if n >= 1024 {
                 c.t.drain(..n);
                 c.y.drain(..n);
@@ -126,6 +136,7 @@ impl Recording {
             })
             .collect();
         Self {
+            trail_history: 0.,
             stream: None,
             channels,
             start: 0.,
@@ -174,6 +185,7 @@ impl Recording {
             return Err("no usable time range".into());
         }
         Ok(Self {
+            trail_history: 0.,
             stream: None,
             channels,
             start,
@@ -350,4 +362,17 @@ fn synchronized_workspace_uses_latest_sample_at_or_before_cursor() {
     assert_eq!(r.at(0, 0.3), 3.);
     assert_eq!(r.at(0, 1.), 10.);
     assert!(r.at(9, 1.).is_nan());
+}
+
+#[test]
+fn trail_precedes_viewport_without_extending_plot() {
+    let mut r = Recording::demo();
+    r.start = 8.;
+    r.channels[0].t = vec![0., 4., 8., 10.];
+    r.channels[0].y = vec![0., 4., 8., 10.];
+    assert_eq!(r.at(0, -2.), 8.);
+    r.retain_trail(4.);
+    assert_eq!(r.at(0, -2.), 4.);
+    assert_eq!(r.at(0, -4.), 4.);
+    assert_eq!(r.points(0, 100, 1., 0.).len(), 2);
 }

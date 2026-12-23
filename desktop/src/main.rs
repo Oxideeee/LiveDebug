@@ -26,6 +26,7 @@ mod ffi {
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;
+        fn retain_trail(&mut self, seconds: f64);
         fn at(&self, index: usize, fraction: f64) -> f64;
         fn rate(&self) -> f64;
         fn live(&self) -> bool;
