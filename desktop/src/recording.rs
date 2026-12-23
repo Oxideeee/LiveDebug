@@ -1,3 +1,4 @@
+mod interval;
 use crate::{envelope, ffi::Point};
 
 #[derive(Default)]

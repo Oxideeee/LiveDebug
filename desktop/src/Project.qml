@@ -423,6 +423,11 @@ ApplicationWindow {
                                     onDoubleClicked: panel.zone = panel.zone === "full" ? "" : "full"
                                 }
                             }
+                            Button {
+                                visible: body.wave
+                                text: timeline.marks.length>=2 ? "清除 A/B" : "A/B 标尺"
+                                onClicked: timeline.marks=timeline.marks.length>=2 ? [] : [timeline.timeAt(0.25),timeline.timeAt(0.75)]
+                            }
                             ComboBox {
                                 Layout.preferredWidth: 90
                                 model: ["浮动","全屏","左半","右半","上半","下半","左上","右上","左下","右下"]
@@ -439,9 +444,73 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        Rectangle {
+                            id: stats
+                            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
+                            visible: body.wave && timeline.marks.length>=2
+                            height: visible ? Math.min(panel.height*0.36,54+22*Math.max(1,body.bound.length)) : 0
+                            color: "#101620"
+                            clip: true
+                            readonly property var headings: ["变量","A","B","B − A","均值","RMS","峰峰值","最小值","最大值","点数"]
+                            readonly property bool expired: visible && !root.replay &&
+                                Math.min(timeline.marks[0],timeline.marks[1])<timeline.start
+                            readonly property var rows: {
+                                if (!visible || expired) return []
+                                return body.bound.map(i=>{
+                                    const factor=body.multiplier(i)
+                                    const name=i>=root.names.length ? "|"+root.waveNames[i]+"|" : root.names[i]
+                                    const values=root.recording.interval(i,timeline.marks[0],timeline.marks[1],body.style)
+                                    return [name].concat(Array.from({length:9},(_,j)=>
+                                        !isFinite(values[j]) ? "—" : j===8 ? String(values[j]) : root.numberText(values[j]*factor)))
+                                })
+                            }
+                            function tableText() {
+                                return [headings].concat(rows).map(row=>row.join("\t")).join("\n")
+                            }
+                            Flickable {
+                                anchors.fill: parent
+                                clip: true
+                                contentWidth: 186+9*112
+                                contentHeight: 22*(stats.rows.length+1)+14
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.horizontal: ScrollBar {}
+                                ScrollBar.vertical: ScrollBar {}
+                                Column {
+                                    Repeater {
+                                        model: [stats.headings].concat(stats.rows)
+                                        Row {
+                                            id: statRow
+                                            required property var modelData
+                                            required property int index
+                                            Repeater {
+                                                model: statRow.modelData
+                                                Label {
+                                                    required property string modelData
+                                                    required property int index
+                                                    width: index===0 ? 186 : 112
+                                                    height: 22
+                                                    leftPadding: 6
+                                                    text: modelData
+                                                    textFormat: Text.PlainText
+                                                    elide: Text.ElideMiddle
+                                                    color: statRow.index===0 ? "#acbdd5" : index===0 ? "#62dfce" : "#e6edf6"
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Label {
+                                visible: stats.expired
+                                anchors.centerIn: parent
+                                text: "标尺已超出实时历史范围"
+                                color: "#ffb46a"
+                            }
+                        }
                         Item {
                             id: body
-                            anchors { left: parent.left; right: parent.right; top: bar.bottom; bottom: parent.bottom; margins: 12 }
+                            anchors { left: parent.left; right: parent.right; top: bar.bottom; bottom: stats.top; margins: 12 }
                             clip: true
                             readonly property var stateData: panel.modelData.state || {}
                             readonly property string style: panel.renderStyle ?? stateData.render_style ?? "阶跃"
@@ -686,7 +755,7 @@ ApplicationWindow {
                                             const frame = root.tick
                                             const i=parent.modelData
                                             const name=i>=root.names.length ? "|"+root.waveNames[i]+"|" : root.names[i]
-                                            return name+"  "+(root.recording.at(i,root.fraction)*body.multiplier(i)).toPrecision(6)
+                                            return name+"  "+(root.recording.intersection(i,timeline.start+timeline.duration*root.fraction,body.style)*body.multiplier(i)).toPrecision(6)
                                         }
                                     }
                                 }
@@ -756,6 +825,10 @@ ApplicationWindow {
                                     swap(0,1)
                                     if (marks[1]!==t) return false
                                     moveMarker(0,timeAt(0.8))
+                                    if (visible && body.bound.length) {
+                                        if (stats.rows.length!==body.bound.length || stats.rows[0].length!==10) return false
+                                        if (!stats.tableText().includes("RMS")) return false
+                                    }
                                     seek(marks[0])
                                     if (Math.abs(pointer-0.8)>1e-6) return false
                                     marks=[]
@@ -863,6 +936,11 @@ ApplicationWindow {
                                     MenuItem { text: "放置 A/B 双标尺"; onTriggered: timeline.marks=[timeline.timeAt(0.25),timeline.timeAt(0.75)].concat(timeline.marks.slice(2)) }
                                     MenuItem { text: "设为标尺 A"; enabled: waveMouse.marker>=0; onTriggered: timeline.swap(0,waveMouse.marker) }
                                     MenuItem { text: "设为标尺 B"; enabled: waveMouse.marker>=0 && timeline.marks.length>=2; onTriggered: timeline.swap(1,waveMouse.marker) }
+                                    MenuItem {
+                                        text: "复制区间统计表"
+                                        enabled: stats.rows.length>0
+                                        onTriggered: { root.recording.copyTable(stats.tableText()); root.notice="已复制区间统计表" }
+                                    }
                                     MenuItem { text: "交换标尺 A / B"; enabled: timeline.marks.length>=2; onTriggered: timeline.swap(0,1) }
                                     MenuItem { text: "清除全部标记"; enabled: timeline.marks.length>0; onTriggered: timeline.marks=[] }
                                     MenuItem {

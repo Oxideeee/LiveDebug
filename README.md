@@ -362,3 +362,5 @@ Right-click a Rust workspace waveform to select step, line or scatter rendering 
 The waveform Y-axis menu shares a scale across each subplot. Choose the visible time range, the entire acquisition or fixed limits. Normalize individual variables or all channels to 0–1 for comparison. Save a project copy to retain these settings. Watch values and CSV samples remain unscaled.
 
 Workspace waveforms display complete project arrays as Euclidean magnitudes by default. Right-click to expand components for the current window. Integer Q formats rescale the plot and its history. CSV, watch components and 3D bindings retain raw samples.
+
+Select A/B in a Rust workspace waveform to show interval statistics for visible curves. Drag the markers to compare endpoint readings, signed difference, mean, RMS, peak-to-peak, minimum, maximum and count. Right-click the waveform to copy the table as tab-separated text. For intervals without samples the two cursor readings are used when available.

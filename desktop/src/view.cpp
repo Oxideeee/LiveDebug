@@ -1,5 +1,6 @@
 #include "livedebug-quick/src/main.rs.h"
 #include <QGuiApplication>
+#include <QClipboard>
 #include <QQmlApplicationEngine>
 #include <QQuickPaintedItem>
 #include <QQuickWindow>
@@ -28,6 +29,15 @@ public:
         return result;
     }
     Q_INVOKABLE void retainTrail(double seconds) { data.retain_trail(seconds); }
+    Q_INVOKABLE double intersection(int channel, double t, const QString &style) const {
+        return data.intersection(channel,t,style.toStdString());
+    }
+    Q_INVOKABLE QVariantList interval(int channel, double a, double b, const QString &style) const {
+        QVariantList result;
+        for (double x : data.interval(channel,a,b,style.toStdString())) result.append(x);
+        return result;
+    }
+    Q_INVOKABLE void copyTable(const QString &table) { QGuiApplication::clipboard()->setText(table); }
     Q_INVOKABLE double at(int i, double f) const { return data.at(i,f); }
     Q_INVOKABLE bool isLive() const { return data.live(); }
     Q_INVOKABLE QStringList magnitudeNames() const {
