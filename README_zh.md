@@ -276,3 +276,10 @@ CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作�
 # 📄 开源许可
 
 本项目采用 [MIT License](LICENSE) 开源。`live_debug/vendor/` 中内置的纯 Python 回退库保留各自原始许可证：[LICENSE.pyelftools](live_debug/vendor/LICENSE.pyelftools)（Public Domain / Unlicense）与 [LICENSE.pylink.md](live_debug/vendor/LICENSE.pylink.md)（Apache License 2.0）。
+
+### 实验性 Qt Quick 波形预览
+
+运行 `python -m live_debug.qml_preview` 查看演示数据，或用
+`python -m live_debug.qml_preview capture.csv --channel 1` 查看 Index、Time
+之后的第一个数据列。顶部滑块缩放，底部滑块平移。空值会被跳过，相邻有效点连线。
+预览使用可选 Rust 扩展或 NumPy，全程离线，不连接探针。原桌面启动方式保持不变。

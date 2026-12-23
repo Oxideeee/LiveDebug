@@ -2,6 +2,7 @@
 use pyo3::prelude::*;
 
 mod elf;
+mod envelope;
 #[cfg(feature = "probe-rs")]
 mod probe;
 mod sampling;

@@ -501,3 +501,15 @@ Qt 对照先检查两张画面像素一致。上述重绘耗时仅覆盖波形�
 - **采集与保护**。支持板端环形缓冲和帧序号检查，区分板端采样率与界面刷新率。按可配置的稳定条件自然降温、分级升温。遇到移动、掉电、过温、漏帧或断连时暂停并标记无效区段。结束或取消时恢复原目标并读回核验，断连时明确提示恢复未确认。
 - **拟合与交付**。逐轴对比分段线性和一至三次多项式，分开训练与独立验证循环。显示实测温区、升降温差异、残差及补偿前后航向曲线。导出含板卡标识、单位和适用范围的 JSON、C 头文件及报告，默认不自动烧录。
 - **参考验收**。用 GIMBAL 的两轮实测数据回放，确认能排除断电段、复现三轴模型并防止启动零偏重复扣除。参考工程中的 `HeavyEngineer_Gimbal/HANDOVER.md` 和 `HeavyEngineer_Param/Gimbal/data/bmi088_temp_20261220.json`。
+
+### Rust + Qt Quick 迁移第一阶段（feature/rust-qml）
+
+- 保留 Widgets 主入口。独立入口 `python -m live_debug.qml_preview` 通过
+  PySide6 加载 WavePreview.qml，支持单通道 CSV 和演示信号，Canvas 仅用于验证。
+- native/src/envelope.rs 不依赖 Python 或 Qt，wave.rs 负责 PyO3 输入检查与转换。
+  直接用 rustc --test 可单测内核。测试新扩展时检查 live_debug.native.core.__file__，
+  避免误用旧 wheel。tests/test_qml_preview.py 覆盖导出格式、峰值顺序和离屏绘制。
+- 下一步验证 CXX-Qt 直接绑定与场景图渲染，比较大数据帧耗时、缩放和游标。
+  仍需迁移工作区和旧布局恢复、实时采集、变量表、3D 联动、录制回放、MCP 等。
+  逐项比对原版交互、配置、截图和性能，完成真机回归后才能合并 main。
+  不修改单片机固件。

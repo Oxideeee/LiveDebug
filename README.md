@@ -276,3 +276,12 @@ CHY maintains LiveDebug. Codex assisted with the Rust extension and [AI collabor
 # 📄 License
 
 Released under the [MIT License](LICENSE). Bundled pure-Python fallback libraries in `live_debug/vendor/` retain their original licenses: [LICENSE.pyelftools](live_debug/vendor/LICENSE.pyelftools) (Public Domain / Unlicense) and [LICENSE.pylink.md](live_debug/vendor/LICENSE.pylink.md) (Apache License 2.0).
+
+### Experimental Qt Quick waveform preview
+
+Run `python -m live_debug.qml_preview` for demo data or
+`python -m live_debug.qml_preview capture.csv --channel 1` for the first data
+column after Index and Time. Use the top slider to zoom and the bottom slider
+to pan. The preview skips empty values and connects adjacent available samples.
+It uses the optional Rust extension or NumPy and never opens a probe.
+The standard desktop launcher is unchanged.

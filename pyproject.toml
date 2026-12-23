@@ -32,3 +32,6 @@ live-debug-gui = "live_debug.app:main"
 
 [tool.setuptools.packages.find]
 include = ["live_debug*"]
+
+[tool.setuptools.package-data]
+live_debug = ["*.qml"]

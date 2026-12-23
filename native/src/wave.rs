@@ -29,7 +29,7 @@ fn wave_envelope<'py>(
     window: (f64, f64, usize),
     line: bool,
 ) -> PyResult<Envelope<'py>> {
-    let (lo, span, width) = window;
+    let width = window.2;
     let n = times.len();
     if width == 0
         || width > i64::MAX as usize
@@ -48,67 +48,7 @@ fn wave_envelope<'py>(
     let (t, y, max, end) = py.detach(|| {
         let mx = upper.as_deref().unwrap_or(&mn);
         let ls = last.as_deref().unwrap_or(&mn);
-        let cap = width.min(n);
-        let mut t = Vec::with_capacity(if line { 2 * cap } else { cap });
-        let mut y = Vec::with_capacity(t.capacity());
-        let mut max = Vec::with_capacity(if line { 0 } else { cap });
-        let mut end = Vec::with_capacity(max.capacity());
-        let pixel = |time: f64| {
-            // Keep NumPy's operation order at pixel boundaries. Non-finite
-            // and overflowing int64 conversions are clipped to pixel zero.
-            let x = (time - lo) / span * width as f64;
-            if x >= i64::MAX as f64 {
-                0
-            } else {
-                (x as i64).clamp(0, width as i64 - 1)
-            }
-        };
-        let mut i = 0;
-        while i < n {
-            let bucket = pixel(ts[i]);
-            if !line {
-                let (mut min_val, mut max_val) = (mn[i], mx[i]);
-                i += 1;
-                while i < n && pixel(ts[i]) == bucket {
-                    if mn[i] <= min_val || mn[i].is_nan() {
-                        min_val = mn[i];
-                    }
-                    if mx[i] >= max_val || mx[i].is_nan() {
-                        max_val = mx[i];
-                    }
-                    i += 1;
-                }
-                t.push(ts[i - 1]);
-                y.push(min_val);
-                max.push(max_val);
-                end.push(ls[i - 1]);
-                continue;
-            }
-            let (mut a, mut b) = (i, i);
-            i += 1;
-            while i < n && pixel(ts[i]) == bucket {
-                // argmin/argmax keep the first tie and the first NaN.
-                if mn[i] < mn[a] || (mn[i].is_nan() && !mn[a].is_nan()) {
-                    a = i;
-                }
-                if mx[i] > mx[b] || (mx[i].is_nan() && !mx[b].is_nan()) {
-                    b = i;
-                }
-                i += 1;
-            }
-            if a == b {
-                t.push(ts[i - 1]);
-                y.push(ls[i - 1]);
-            } else {
-                t.extend([ts[a.min(b)], ts[a.max(b)]]);
-                y.extend(if a < b {
-                    [mn[a], mx[b]]
-                } else {
-                    [mx[b], mn[a]]
-                });
-            }
-        }
-        (t, y, max, end)
+        crate::envelope::reduce(&ts, &mn, mx, ls, window, line)
     });
     let t = t.into_pyarray(py);
     let y = y.into_pyarray(py);
