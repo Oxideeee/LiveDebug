@@ -14,6 +14,21 @@ ApplicationWindow {
     title: "LiveDebug · Rust / Qt Quick"
     color: "#101620"
 
+    required property bool live
+    property bool collecting: live
+    property string failure: ""
+    Timer {
+        interval: 33
+        running: root.collecting
+        repeat: true
+        onTriggered: {
+            root.failure = root.recording.pump()
+            if (root.failure.length) root.collecting = false
+            root.startTime = root.recording.start()
+            root.duration = root.recording.duration()
+            root.refresh()
+        }
+    }
     required property QtObject recording
     required property real startTime
     required property real duration
@@ -38,12 +53,23 @@ ApplicationWindow {
         anchors.margins: 18
         spacing: 10
         RowLayout {
+            Button {
+                visible: root.live
+                enabled: !root.failure.length
+                text: root.collecting ? "停止" : "运行"
+                onClicked: {
+                    root.collecting = !root.collecting
+                    root.recording.run(root.collecting)
+                    if (root.collecting) root.resetView()
+                }
+            }
             Label { text: "LiveDebug"; color: "#e6edf6"; font.bold: true; font.pixelSize: 19 }
             Label {
                 Layout.fillWidth: true
                 color: "#acbdd5"
-                text: isNaN(root.marker) ? "右键设置时间标记" :
-                      "Δt " + (root.leftTime + pointer.mouseX / pointer.width * root.span - root.marker).toPrecision(6) + " s"
+                elide: Text.ElideRight
+                text: root.failure || (isNaN(root.marker) ? "右键设置时间标记" :
+                      "Δt " + (root.leftTime + pointer.mouseX / pointer.width * root.span - root.marker).toPrecision(6) + " s")
             }
             Label { text: zoom.value + "×"; color: "#c9d9ed" }
             Slider {

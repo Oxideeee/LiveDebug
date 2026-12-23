@@ -15,8 +15,12 @@ static QString text(const rust::String &s) {
 class Source : public QObject {
     Q_OBJECT
 public:
-    explicit Source(const Recording &recording) : data(recording) {}
-    const Recording &data;
+    explicit Source(Recording &recording) : data(recording) {}
+    Recording &data;
+    Q_INVOKABLE QString pump() { return text(data.pump()); }
+    Q_INVOKABLE void run(bool enabled) { data.run(enabled); }
+    Q_INVOKABLE double start() const { return data.start_time(); }
+    Q_INVOKABLE double duration() const { return data.duration(); }
 };
 
 class Wave : public QQuickPaintedItem {
@@ -58,6 +62,7 @@ protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *d) override {
         if (window()->rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
             return QQuickPaintedItem::updatePaintNode(old, d);
+        if (line.isEmpty()) { delete old; return nullptr; }
         auto node = static_cast<QSGGeometryNode *>(old);
         if (!node) {
             node = new QSGGeometryNode;
@@ -94,7 +99,7 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
     QQmlApplicationEngine engine;
     QStringList channels;
     for (const auto &s : data->names()) channels << text(s);
-    engine.setInitialProperties({{"channels", channels},
+    engine.setInitialProperties({{"channels", channels}, {"live", data->live()},
                                  {"recording", QVariant::fromValue<QObject *>(&recording)},
                                  {"startTime", data->start_time()}, {"duration", data->duration()}});
     engine.loadData(QByteArray(source.data(), source.size()));
@@ -113,7 +118,7 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
         QObject::connect(check, &QTimer::timeout, window, [window, check] {
             auto plot = window->findChild<QQuickItem *>("plot");
             if (!plot) return QCoreApplication::exit(1);
-            const auto image = window->grabWindow();
+            const auto image = window->grabWindow().convertToFormat(QImage::Format_RGB32);
             const auto bounds = plot->mapRectToScene(plot->boundingRect());
             const auto area = QRectF(bounds.topLeft() * image.devicePixelRatio(),
                                      bounds.size() * image.devicePixelRatio()).toAlignedRect()

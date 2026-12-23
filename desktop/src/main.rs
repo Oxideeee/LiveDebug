@@ -1,6 +1,7 @@
 #[path = "../../native/src/envelope.rs"]
 mod envelope;
 mod recording;
+mod stream;
 use recording::Recording;
 
 #[cxx::bridge]
@@ -11,6 +12,9 @@ mod ffi {
     }
     extern "Rust" {
         type Recording;
+        fn live(&self) -> bool;
+        fn pump(&mut self) -> String;
+        fn run(&mut self, enabled: bool);
         fn start_time(&self) -> f64;
         fn duration(&self) -> f64;
         fn names(&self) -> Vec<String>;
@@ -34,6 +38,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let data = match path {
+        Some(p) if p == "--live-demo" => Recording::streaming(
+            vec!["sin".into(), "cos".into()],
+            stream::Stream::spawn(|t| Ok(vec![(6. * t).sin(), (6. * t).cos()])),
+        ),
+        #[cfg(feature = "probe-rs")]
+        Some(p) if p.to_string_lossy().starts_with("--swd=") => {
+            let (names, stream) = stream::probe(&p.to_string_lossy()[6..])?;
+            Recording::streaming(names, stream)
+        }
         Some(p) => Recording::read(std::fs::File::open(p)?)?,
         None => Recording::demo(),
     };

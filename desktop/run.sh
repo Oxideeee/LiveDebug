@@ -10,4 +10,8 @@ if [[ -z ${QMAKE:-} && -x "$HOME/.cache/ldqtdev/lib/qt6/bin/qmake" ]]; then
     export QT_PLUGIN_PATH="$runtime/qt6/plugins"
     export QML_IMPORT_PATH="$runtime/qt6/qml"
 fi
-exec cargo run --locked --release --manifest-path "$root/Cargo.toml" -- "$@"
+features=()
+for arg in "$@"; do
+    if [[ "$arg" == --swd=* ]]; then features=(--features probe-rs); fi
+done
+exec cargo run "${features[@]}" --locked --release --manifest-path "$root/Cargo.toml" -- "$@"

@@ -302,3 +302,9 @@ for a headless render check.
 The standalone viewer overlays up to four channels, each scaled independently.
 Right-click to pin a time reference and move the pointer to measure the time
 difference. The 1× button resets the viewport and clears the reference.
+
+Run `./desktop/run.sh --live-demo` for streaming synthetic signals. Stop keeps
+the last ten seconds visible and Run starts a fresh capture. Only explicit
+`--swd=STM32F407IG,VID:PID:SERIAL,0x20000000` enables the experimental
+probe-rs backend. It reads 1–64 comma-separated aligned SRAM words as u32
+at 4 MHz SWD. Use an idle test board only. Hardware validation is pending.

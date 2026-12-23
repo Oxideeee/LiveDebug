@@ -8,12 +8,74 @@ struct Channel {
 }
 
 pub struct Recording {
+    stream: Option<crate::stream::Stream>,
     channels: Vec<Channel>,
     start: f64,
     end: f64,
 }
 
 impl Recording {
+    pub fn streaming(names: Vec<String>, stream: crate::stream::Stream) -> Self {
+        Self {
+            channels: names
+                .into_iter()
+                .map(|name| Channel {
+                    name,
+                    ..Default::default()
+                })
+                .collect(),
+            stream: Some(stream),
+            start: 0.,
+            end: 0.001,
+        }
+    }
+    pub fn live(&self) -> bool {
+        self.stream.is_some()
+    }
+    pub fn run(&mut self, enabled: bool) {
+        let Some(stream) = self.stream.as_mut() else {
+            return;
+        };
+        if enabled && !stream.running && stream.error.is_empty() {
+            for c in &mut self.channels {
+                c.t.clear();
+                c.y.clear();
+            }
+            self.start = 0.;
+            self.end = 0.001;
+        }
+        stream.set_running(enabled);
+    }
+    pub fn pump(&mut self) -> String {
+        let Some(stream) = self.stream.as_mut() else {
+            return String::new();
+        };
+        for frame in stream.frames.try_iter().take(2048) {
+            match frame {
+                Ok((id, t, y)) if stream.running && id == stream.generation => {
+                    self.end = t.max(0.001);
+                    self.start = (self.end - 10.).max(0.);
+                    for (channel, value) in self.channels.iter_mut().zip(y) {
+                        channel.t.push(t);
+                        channel.y.push(value);
+                    }
+                }
+                Err(e) => {
+                    stream.error = e;
+                    stream.running = false;
+                }
+                _ => {}
+            }
+        }
+        for c in &mut self.channels {
+            let n = c.t.partition_point(|&t| t < self.start);
+            if n >= 1024 {
+                c.t.drain(..n);
+                c.y.drain(..n);
+            }
+        }
+        stream.error.clone()
+    }
     pub fn demo() -> Self {
         let channels = ["sin", "cos"]
             .into_iter()
@@ -38,6 +100,7 @@ impl Recording {
             })
             .collect();
         Self {
+            stream: None,
             channels,
             start: 0.,
             end: 10.,
@@ -85,6 +148,7 @@ impl Recording {
             return Err("no usable time range".into());
         }
         Ok(Self {
+            stream: None,
             channels,
             start,
             end,
@@ -194,5 +258,47 @@ mod tests {
         ] {
             assert!(Recording::read(csv.as_bytes()).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+    use crate::stream::Stream;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(r: &mut Recording, ready: impl Fn(&Recording) -> bool) {
+        let start = Instant::now();
+        while !ready(r) {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(2));
+            r.pump();
+        }
+    }
+
+    #[test]
+    fn restart_discards_queued_frames_and_stop_freezes() {
+        let mut r = Recording::streaming(vec!["clock".into()], Stream::spawn(|t| Ok(vec![t])));
+        wait_for(&mut r, |r| r.end > 0.02);
+        r.run(false);
+        let end = r.end;
+        std::thread::sleep(Duration::from_millis(10));
+        r.pump();
+        assert_eq!(r.end, end);
+        r.run(true);
+        assert!(r.channels[0].t.is_empty());
+        wait_for(&mut r, |r| r.channels[0].t.len() > 2);
+        assert!(r.channels[0].t[0] < end);
+        r.run(false);
+    }
+
+    #[test]
+    fn failure_is_terminal_and_visible() {
+        let mut r =
+            Recording::streaming(vec!["a".into()], Stream::spawn(|_| Err("offline".into())));
+        wait_for(&mut r, |r| !r.stream.as_ref().unwrap().running);
+        assert_eq!(r.pump(), "offline");
+        r.run(true);
+        assert!(!r.stream.unwrap().running);
     }
 }
