@@ -44,6 +44,11 @@ public:
         data = &source->data;
         color = tint;
     }
+    Q_INVOKABLE void setStyle(const QString &style) {
+        scatter = style == QStringLiteral("散点");
+        step = style == QStringLiteral("阶跃");
+        refresh();
+    }
     Q_INVOKABLE void select(int channel, double zoom, double pan) {
         index = channel;
         scale = zoom;
@@ -57,13 +62,17 @@ public:
         if (!data || width() < 1) return;
         auto samples = data->points(index, int(width()), scale, offset);
         line.clear();
-        for (auto p : samples) line << QPointF(p.x * width(), p.y * height());
+        for (auto p : samples) {
+            if (step && !line.isEmpty()) line << QPointF(p.x * width(), line.last().y());
+            line << QPointF(p.x * width(), p.y * height());
+        }
         update();
     }
     void paint(QPainter *p) override {
         p->setRenderHint(QPainter::Antialiasing);
         p->setPen(QPen(color, 1.6));
         if (line.size() == 1) p->drawEllipse(line.first(), 2, 2);
+        else if (scatter) p->drawPoints(line);
         else p->drawPolyline(line);
     }
 protected:
@@ -86,7 +95,7 @@ protected:
             node->setFlag(QSGNode::OwnsMaterial);
         }
         auto g = node->geometry();
-        g->setDrawingMode(line.size() == 1 ? QSGGeometry::DrawPoints : QSGGeometry::DrawLineStrip);
+        g->setDrawingMode(scatter || line.size() == 1 ? QSGGeometry::DrawPoints : QSGGeometry::DrawLineStrip);
         g->allocate(line.size());
         auto vertices = g->vertexDataAsPoint2D();
         for (auto p : line) (vertices++)->set(p.x(), p.y());
@@ -98,6 +107,7 @@ private:
     QColor color{"#62dfce"};
     QPolygonF line;
     int index = 0;
+    bool scatter = false, step = false;
     double scale = 1, offset = 0;
 };
 

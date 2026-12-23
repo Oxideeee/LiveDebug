@@ -335,7 +335,7 @@ ApplicationWindow {
                     return root.profile.windows.map((w,i) => {
                         const p = panels.itemAt(i)
                         return {snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
-                                waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
+                                renderStyle:p.renderStyle, plots:p.plots, waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
                 Label { anchors.centerIn: parent; visible: !panels.count; text: "工程中没有保存窗口"; color: "#acbdd5" }
@@ -346,12 +346,14 @@ ApplicationWindow {
                         id: panel
                         required property var modelData
                         required property int index
+                        property var renderStyle: null
+                        property var plots: null
                         property var waveSeconds: null
                         function storeWave() {
                             waveSeconds = timeline.seconds===0 ? 0 : Math.max(0.2,Math.min(600,timeline.seconds))
                             stage.dirty = true
                         }
-                        function checkWave() { return !body.wave || timeline.testView() }
+                        function checkWave() { return !body.wave || (timeline.testView() && body.checkPanes()) }
                         property var camera: null
                         function storeCamera() {
                             camera = {az:scene.az, el:scene.el, follow_idx:scene.follow, follow_rot:scene.rotateWith}
@@ -362,6 +364,8 @@ ApplicationWindow {
                         property var saved: modelData.float_rect || [40,30,760,500]
                         readonly property rect box: stage.rect(zone,saved)
                         function restore() {
+                            renderStyle = null
+                            plots = null
                             waveSeconds = null
                             timeline.seconds = timeline.initialSeconds
                             timeline.pan = 1
@@ -436,10 +440,66 @@ ApplicationWindow {
                             anchors { left: parent.left; right: parent.right; top: bar.bottom; bottom: parent.bottom; margins: 12 }
                             clip: true
                             readonly property var stateData: panel.modelData.state || {}
+                            readonly property string style: panel.renderStyle ?? stateData.render_style ?? "阶跃"
                             readonly property bool wave: root.live && panel.modelData.kind === "wave"
                             readonly property bool pose: root.live && panel.modelData.kind === "pose"
-                            readonly property var bound: root.names.map((name,i) => i).filter(i =>
-                                !stateData.vars?.length || stateData.vars.some(v => root.names[i] === v || root.names[i].startsWith(v+"[")))
+                            // Keep array components together, but preserve scalar names such as a[0].
+                            readonly property var owners: root.names.map(name => {
+                                const exact = root.profile.watch.find(w => w.name===name)
+                                if (exact) return exact
+                                const base = name.replace(/\[\d+\]$/, "")
+                                return root.profile.watch.find(w => w.name===base && w.count>1) || {name:name}
+                            })
+                            readonly property var available: [...new Set(owners.filter(w=>!w.is_struct).map(w=>w.name))]
+                            readonly property var selected: panel.plots?.vars ?? stateData.vars ?? available
+                            readonly property var groups: [...new Set(selected.filter(n=>available.includes(n)))]
+                            readonly property int panes: panel.plots?.subplot_count ?? Math.max(1,Math.min(4,Number(stateData.subplot_count)||1))
+                            readonly property real paneHeight: Math.max(1,(height-22)/panes)
+                            readonly property var bound: groups.reduce((ids,n) => ids.concat(owners.map((w,i) =>
+                                w.name===n && w.visible!==false ? i : -1).filter(i=>i>=0)), [])
+                            function paneFor(n) {
+                                const fallback = Array.isArray(stateData.vars) ? 0 : owners.find(w=>w.name===n)?.subplot_idx
+                                const value = panel.plots?.channel_subplot[n] ?? stateData.channel_subplot?.[n] ?? fallback
+                                return Math.max(0,Math.min(panes-1,Math.trunc(Number(value)||0)))
+                            }
+                            function configure(count,vars,assign) {
+                                const mapping = Object.create(null)
+                                vars.forEach((n,i) => mapping[n]=Math.max(0,Math.min(count-1,assign(n,i,paneFor(n)))))
+                                panel.plots={subplot_count:count,vars:vars,channel_subplot:mapping}
+                                stage.dirty=true
+                            }
+                            function changeCount(delta,at) {
+                                const count=panes+delta
+                                if (count<1 || count>4) return
+                                configure(count,selected,(n,i,p)=>delta<0 && p>=at ? p-1 : p)
+                            }
+                            function assignTo(name,pane) {
+                                configure(panes,selected.includes(name) ? selected : selected.concat([name]),
+                                          (n,i,p)=>n===name ? pane : p)
+                            }
+                            function distribute(even) {
+                                configure(panes,selected,(n,i,p)=>even ? Math.max(0,groups.indexOf(n))%panes : 0)
+                            }
+                            function checkPanes() {
+                                const before=panel.plots
+                                const n=available[0]
+                                if (!n) return true
+                                configure(4,available,(name,i,p)=>i%4)
+                                assignTo(n,3)
+                                if (paneFor(n)!==3 || panes!==4) return false
+                                changeCount(-1,2)
+                                if (paneFor(n)!==2 || panes!==3) return false
+                                distribute(true)
+                                if (groups.some((name,i)=>paneFor(name)!==i%3)) return false
+                                for (let j=0;j<curves.count;++j) {
+                                    const curve=curves.itemAt(j)
+                                    if (!curve || curve.y!==paneFor(owners[curve.modelData].name)*paneHeight) return false
+                                }
+                                distribute(false)
+                                if (groups.some(name=>paneFor(name)!==0)) return false
+                                panel.plots=before
+                                return true
+                            }
                             Label {
                                 visible: !body.wave && !body.pose
                                 width: parent.width
@@ -449,20 +509,46 @@ ApplicationWindow {
                                 wrapMode: Text.WrapAnywhere
                             }
                             Repeater {
+                                model: body.wave ? body.panes : 0
+                                Rectangle {
+                                    required property int index
+                                    width: body.width
+                                    height: 1
+                                    y: (index+1)*body.paneHeight-1
+                                    color: "#364860"
+                                    Label {
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.top
+                                        color: "#acbdd5"
+                                        text: body.panes>1 ? "图 "+(parent.index+1) : ""
+                                    }
+                                }
+                            }
+                            Repeater {
+                                id: curves
                                 model: body.wave ? body.bound : []
                                 Wave {
                                     id: curve
                                     required property int modelData
                                     required property int index
-                                    anchors.fill: parent
+                                    readonly property int pane: body.paneFor(body.owners[modelData].name)
+                                    y: pane*body.paneHeight
+                                    height: Math.max(1,body.paneHeight-2)
+                                    width: body.width
+                                    clip: true
                                     readonly property color tint: ["#62dfce","#ffa761","#c5a5ff","#ff86ad"][index%4]
                                     Component.onCompleted: {
+                                        setStyle(body.style)
                                         attach(root.recording, tint)
                                         select(modelData,timeline.zoom,timeline.pan)
                                     }
                                     Connections {
                                         target: root
                                         function onTickChanged() { Qt.callLater(curve.refreshView) }
+                                    }
+                                    Connections {
+                                        target: body
+                                        function onStyleChanged() { curve.setStyle(body.style) }
                                     }
                                     function refreshView() {
                                         if (visible) select(modelData,timeline.zoom,timeline.pan)
@@ -474,7 +560,7 @@ ApplicationWindow {
                                         function onPanChanged() { Qt.callLater(curve.refreshView) }
                                     }
                                     Label {
-                                        y: parent.index*19
+                                        y: body.bound.slice(0,curve.index).filter(i=>body.paneFor(body.owners[i].name)===curve.pane).length*19
                                         textFormat: Text.PlainText
                                         color: parent.tint
                                         text: {
@@ -608,6 +694,7 @@ ApplicationWindow {
                                     property int marker: -1
                                     property bool seeking: false
                                     property bool moved: false
+                                    property int pane: 0
                                     property real menuTime: 0
                                     onWheel: event => {
                                         if (!event.angleDelta.y) return
@@ -621,7 +708,7 @@ ApplicationWindow {
                                         marker = timeline.nearest(mouse.x)
                                         const t = timeline.timeAt(mouse.x/width)
                                         if (mouse.button===Qt.MiddleButton) { timeline.toggle(marker,t); return }
-                                        if (mouse.button===Qt.RightButton) { menuTime=t; waveMenu.popup(); return }
+                                        if (mouse.button===Qt.RightButton) { pane=Math.min(body.panes-1,Math.floor(mouse.y/body.paneHeight)); menuTime=t; waveMenu.popup(); return }
                                         seeking = !!(mouse.modifiers & Qt.AltModifier) ||
                                             (root.replay && Math.abs(mouse.x-timeline.pointer*width)<8)
                                         if (seeking) timeline.seek(t)
@@ -659,6 +746,48 @@ ApplicationWindow {
                                             root.playing=true
                                         }
                                     }
+                                    MenuSeparator {}
+                                    Menu {
+                                        title: "绘制方式 · "+body.style
+                                        MenuItem { text: "阶跃"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
+                                        MenuItem { text: "折线"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
+                                        MenuItem { text: "散点"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
+                                    }
+                                    MenuItem { text: "添加子图 ("+body.panes+"/4)"; enabled: body.panes<4; onTriggered: body.changeCount(1,0) }
+                                    MenuItem { text: "移除图 "+(waveMouse.pane+1); enabled: body.panes>1; onTriggered: body.changeCount(-1,waveMouse.pane) }
+                                    Menu {
+                                        id: assignments
+                                        title: "分配变量到图 "+(waveMouse.pane+1)
+                                        Instantiator {
+                                            model: body.wave ? body.available : []
+                                            delegate: MenuItem {
+                                                required property string modelData
+                                                text: modelData
+                                                checkable: true
+                                                checked: body.groups.includes(modelData) && body.paneFor(modelData)===waveMouse.pane
+                                                onTriggered: body.assignTo(modelData,waveMouse.pane)
+                                            }
+                                            onObjectAdded: (index,object)=>assignments.insertItem(index,object)
+                                            onObjectRemoved: (index,object)=>assignments.removeItem(object)
+                                        }
+                                    }
+                                    Menu {
+                                        id: exclusions
+                                        title: "从窗口移除变量"
+                                        enabled: body.groups.length>0
+                                        Instantiator {
+                                            model: body.wave ? body.groups : []
+                                            delegate: MenuItem {
+                                                required property string modelData
+                                                text: modelData
+                                                onTriggered: body.configure(body.panes,body.selected.filter(n=>n!==modelData),(n,i,p)=>p)
+                                            }
+                                            onObjectAdded: (index,object)=>exclusions.insertItem(index,object)
+                                            onObjectRemoved: (index,object)=>exclusions.removeItem(object)
+                                        }
+                                    }
+                                    MenuItem { text: "均分到 "+body.panes+" 个子图"; enabled: body.panes>1; onTriggered: body.distribute(true) }
+                                    MenuItem { text: "全部归并到图 1"; enabled: body.panes>1; onTriggered: body.distribute(false) }
                                     MenuItem { text: "重置视角"; onTriggered: { timeline.reset(); panel.storeWave() } }
                                 }
                             }

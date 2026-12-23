@@ -120,6 +120,43 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
             {
                 return Err("invalid window geometry".into());
             }
+            if !entry["renderStyle"].is_null() {
+                if window["kind"] != "wave"
+                    || !window["state"].is_object()
+                    || !matches!(
+                        entry["renderStyle"].as_str(),
+                        Some("散点" | "折线" | "阶跃")
+                    )
+                {
+                    return Err("invalid render style".into());
+                }
+                window["state"]["render_style"] = entry["renderStyle"].clone();
+            }
+            if !entry["plots"].is_null() {
+                let plots = &entry["plots"];
+                let count = plots["subplot_count"]
+                    .as_u64()
+                    .filter(|k| (1..=4).contains(k))
+                    .ok_or("invalid subplot count")?;
+                let vars = plots["vars"].as_array().ok_or("invalid wave channels")?;
+                let mapping = plots["channel_subplot"]
+                    .as_object()
+                    .ok_or("invalid subplot map")?;
+                if window["kind"] != "wave"
+                    || !window["state"].is_object()
+                    || vars
+                        .iter()
+                        .any(|name| !name.as_str().is_some_and(|n| mapping.contains_key(n)))
+                    || mapping
+                        .values()
+                        .any(|p| !p.as_u64().is_some_and(|i| i < count))
+                {
+                    return Err("invalid subplot assignment".into());
+                }
+                for key in ["vars", "subplot_count", "channel_subplot"] {
+                    window["state"][key] = plots[key].clone();
+                }
+            }
             if !entry["waveSeconds"].is_null() {
                 let seconds = entry["waveSeconds"]
                     .as_f64()
@@ -285,6 +322,24 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     );
     assert_eq!(changed["windows"][0]["snap_zone"], "br");
     assert!(save_copy(&snapshot, r#"{"watch":[],"layout":[]}"#).is_err());
+    let plots = |count: u64, index: u64| {
+        let plots = json!({"vars":["xyz[0]","q"],"subplot_count":count,"channel_subplot":{"xyz[0]":0,"q":index}});
+        let entry = json!({"snap_zone":"br","float_rect":[1,2,400,300],"active":true,"minimized":false,"plots":plots,"renderStyle":"阶跃"});
+        save_copy(&snapshot, &json!({"watch":[],"layout":[entry]}).to_string())
+    };
+    assert!(plots(5, 0).is_err());
+    assert!(plots(2, 2).is_err());
+    let saved_plots: Value =
+        serde_json::from_reader(std::fs::File::open(plots(4, 3).unwrap()).unwrap()).unwrap();
+    let state = &saved_plots["windows"][0]["state"];
+    assert_eq!(state["vars"], json!(["xyz[0]", "q"]));
+    assert_eq!(state["subplot_count"], 4);
+    assert_eq!(state["render_style"], "阶跃");
+    assert_eq!(state["channel_subplot"]["q"], 3);
+    assert_eq!(
+        state["win_secs"],
+        profile["windows"][0]["state"]["win_secs"]
+    );
     let wave = |seconds: f64| {
         save_copy(&snapshot,&json!({"watch":[],"layout":[{"snap_zone":"br","float_rect":[1,2,400,300],"active":true,"minimized":false,"waveSeconds":seconds}]}).to_string())
     };

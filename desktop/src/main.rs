@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .as_array_mut()
                         .ok_or("invalid windows")?;
                     if windows.is_empty() {
-                        windows.push(serde_json::json!({"kind":"wave","win_id":"wave-1","short_tag":"波1","title":"波形 1","snap_zone":"full","active":true,"state":{"vars":[]}}));
+                        windows.push(serde_json::json!({"kind":"wave","win_id":"wave-1","short_tag":"波1","title":"波形 1","snap_zone":"full","active":true,"state":{}}));
                     }
                     mesh::attach(&mut input, p.parent().unwrap_or(std::path::Path::new(".")));
                     let data = input.to_string();

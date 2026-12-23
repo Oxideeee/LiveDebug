@@ -356,3 +356,5 @@ Run `desktop/run.sh --workspace --monitor=demo --record=capture.csv example.live
 In the Rust workspace, open the Watch tab during monitoring or playback to inspect values at the current time. Hover over an array preview for all components. Choose auto, decimal, hex, binary, ASCII or Q15/Q24/Q31 per row and save a project copy to retain the display settings. Changes to the watch list take effect on the next monitoring session.
 
 In a Rust workspace waveform, scroll to zoom at the pointer, drag to pan and Alt-drag to seek. Middle-click to add or remove a time marker. Shift-drag a marker to move it. Right-click to place or swap A/B rulers, start playback at a marker or reset the view. Save a project copy to retain the time window. Markers are session-only.
+
+Right-click a Rust workspace waveform to select step, line or scatter rendering and manage up to four stacked plots. Assign a variable to the plot under the pointer, distribute variables evenly or remove them from that window. Array components move together. Save a copy to keep these settings.
