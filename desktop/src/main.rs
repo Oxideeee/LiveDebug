@@ -34,6 +34,7 @@ mod ffi {
         fn live(&self) -> bool;
         fn pump(&mut self) -> String;
         fn run(&mut self, enabled: bool);
+        fn archive_end(&self) -> f64;
         fn start_time(&self) -> f64;
         fn duration(&self) -> f64;
         fn magnitude_names(&self) -> Vec<String>;
@@ -122,6 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let status = if workspace {
                     if recording.live() {
+                        recording.keep_history = true;
                         recording.bind_arrays(watches);
                     }
                     let windows = input["profile"]["windows"]

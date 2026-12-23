@@ -10,6 +10,7 @@ ApplicationWindow {
     readonly property var names: channels.map(n => n.replace(/^\[模拟\] /,""))
     readonly property var magnitudes: Array.from(recording.magnitudeNames())
     readonly property var waveNames: names.concat(magnitudes)
+    readonly property real archiveEnd: { const frame=tick; return recording.archiveEnd() }
     readonly property bool live: channels.length > 0
     readonly property bool replay: live && !recording.isLive()
     property bool collecting: live && !replay
@@ -451,11 +452,14 @@ ApplicationWindow {
                             height: visible ? Math.min(panel.height*0.36,54+22*Math.max(1,body.bound.length)) : 0
                             color: "#101620"
                             clip: true
-                            readonly property var headings: ["变量","A","B","B − A","均值","RMS","峰峰值","最小值","最大值","点数"]
+                            readonly property var headings: [archived ? "变量 · 归档估算" : "变量","A","B","B − A","均值","RMS","峰峰值","最小值","最大值","点数"]
+                            readonly property bool archived: visible && root.archiveEnd>0 &&
+                                Math.min(timeline.marks[0],timeline.marks[1])<=root.archiveEnd
                             readonly property bool expired: visible && !root.replay &&
                                 Math.min(timeline.marks[0],timeline.marks[1])<timeline.start
                             readonly property var rows: {
                                 if (!visible || expired) return []
+                                const boundary=root.archiveEnd
                                 return body.bound.map(i=>{
                                     const factor=body.multiplier(i)
                                     const name=i>=root.names.length ? "|"+root.waveNames[i]+"|" : root.names[i]
@@ -771,7 +775,7 @@ ApplicationWindow {
                                 visible: body.wave
                                 anchors.fill: parent
                                 property real seconds: initialSeconds
-                                readonly property real initialSeconds: body.stateData.fit_width ? 0 : Number(body.stateData.win_secs || 0)
+                                readonly property real initialSeconds: body.stateData.fit_width ? 0 : Number(body.stateData.win_secs || (root.replay ? 0 : 10))
                                 property real pan: 1
                                 property var marks: []
                                 readonly property real duration: { const tick = root.tick; return Math.max(1e-12,root.recording.duration()) }
@@ -817,6 +821,11 @@ ApplicationWindow {
                                 function testView() {
                                     const old = seconds
                                     reset()
+                                    if (visible && root.archiveEnd>0 && body.bound.length) {
+                                        marks=[0,root.archiveEnd]
+                                        if (!stats.archived || !stats.rows.length || !(Number(stats.rows[0][9])>0)) return false
+                                        marks=[]
+                                    }
                                     const t = timeAt(0.3)
                                     resizeAt(0.3,0.5)
                                     if (Math.abs(timeAt(0.3)-t)>1e-7 || zoom!==2) return false
@@ -1023,6 +1032,11 @@ ApplicationWindow {
                                     }
                                     MenuItem { text: "均分到 "+body.panes+" 个子图"; enabled: body.panes>1; onTriggered: body.distribute(true) }
                                     MenuItem { text: "全部归并到图 1"; enabled: body.panes>1; onTriggered: body.distribute(false) }
+                                    MenuItem {
+                                        visible: root.live && !root.replay
+                                        text: "跟随最新 10 秒"
+                                        onTriggered: { timeline.seconds=10; timeline.pan=1; panel.storeWave() }
+                                    }
                                     MenuItem { text: "重置视角"; onTriggered: { timeline.reset(); panel.storeWave() } }
                                 }
                             }

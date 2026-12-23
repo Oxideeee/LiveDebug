@@ -51,6 +51,7 @@ public:
         return result;
     }
     Q_INVOKABLE double rate() const { return data.rate(); }
+    Q_INVOKABLE double archiveEnd() const { return data.archive_end(); }
     Q_INVOKABLE double start() const { return data.start_time(); }
     Q_INVOKABLE double duration() const { return data.duration(); }
 };
@@ -234,7 +235,12 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
     if (smoke) {
-        QTimer::singleShot(700, window, [window, &recording] {
+        const bool history = qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_HISTORY") == 1;
+        QTimer::singleShot(history ? 13000 : 700, window, [window, &recording, history] {
+            if (history) {
+                qInfo() << "Archived through" << recording.archiveEnd() << "of" << recording.duration();
+                if (recording.archiveEnd() <= 0 || recording.start() != 0) return QCoreApplication::exit(1);
+            }
             if (recording.data.live() && recording.rate() <= 0) return QCoreApplication::exit(1);
             QVariant result;
             QMetaObject::invokeMethod(window, "exercise", Q_RETURN_ARG(QVariant, result));

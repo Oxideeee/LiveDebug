@@ -4,6 +4,9 @@ impl Channel {
     fn intersection(&self, t: f64, style: &str) -> f64 {
         let i = self.t.partition_point(|&time| time < t);
         if i == 0 {
+            if let Some(v) = self.archive.before(t) {
+                return v;
+            }
             return self.y.first().copied().unwrap_or(f64::NAN);
         }
         let left = self.y[i - 1];
@@ -43,6 +46,24 @@ impl Recording {
         let mut count = 0usize;
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
         let (mut sum, mut squares, mut scale) = (0., 0., 0_f64);
+        for bin in c
+            .archive
+            .range(a.min(b), a.max(b))
+            .iter()
+            .filter(|bin| bin.last.0 <= a.max(b))
+        {
+            count += bin.count;
+            low = low.min(bin.low.1);
+            high = high.max(bin.high.1);
+            let next = scale.max(bin.rms);
+            if next > 0. {
+                let ratio = scale / next;
+                let weight = bin.count as f64;
+                squares = squares * ratio * ratio + weight * (bin.rms / next).powi(2);
+                sum = sum * ratio + weight * (bin.mean / next);
+                scale = next;
+            }
+        }
         // Keep the sum of squares in units of the largest magnitude seen.
         for samples in [&c.y[begin..end], &[va, vb][..]] {
             for &v in samples.iter().filter(|v| v.is_finite()) {

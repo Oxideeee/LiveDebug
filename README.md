@@ -364,3 +364,5 @@ The waveform Y-axis menu shares a scale across each subplot. Choose the visible 
 Workspace waveforms display complete project arrays as Euclidean magnitudes by default. Right-click to expand components for the current window. Integer Q formats rescale the plot and its history. CSV, watch components and 3D bindings retain raw samples.
 
 Select A/B in a Rust workspace waveform to show interval statistics for visible curves. Drag the markers to compare endpoint readings, signed difference, mean, RMS, peak-to-peak, minimum, maximum and count. Right-click the waveform to copy the table as tab-separated text. For intervals without samples the two cursor readings are used when available.
+
+Live Rust workspaces keep at least ten seconds of raw history and compress older samples in memory. Reset the waveform view to see the session or select the latest ten seconds to resume following it. Measurements that include archived data are approximate at bucket boundaries. Restarting acquisition clears history. Use CSV recording for individual samples.

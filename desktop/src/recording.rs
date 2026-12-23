@@ -1,8 +1,10 @@
+mod archive;
 mod interval;
 use crate::{envelope, ffi::Point};
 
 #[derive(Default)]
 struct Channel {
+    archive: archive::Archive,
     extrema: Option<(f64, f64)>,
     name: String,
     t: Vec<f64>,
@@ -78,6 +80,7 @@ impl Magnitude {
 }
 #[derive(Default)]
 pub struct Recording {
+    pub keep_history: bool,
     magnitudes: Vec<Magnitude>,
     capture: Option<Capture>,
     trail_history: f64,
@@ -158,6 +161,7 @@ impl Recording {
                 })
                 .collect(),
             magnitudes: vec![],
+            keep_history: false,
             capture: None,
             trail_history: 0.,
             stream: Some(stream),
@@ -179,7 +183,7 @@ impl Recording {
             (self.start + self.duration() * fraction.min(1.)).max(self.start - self.trail_history);
         let i = c.t.partition_point(|&time| time <= t);
         if i == 0 {
-            return f64::NAN;
+            return c.archive.before(t).unwrap_or(f64::NAN);
         }
         c.y.get(i - 1).copied().unwrap_or(f64::NAN)
     }
@@ -213,6 +217,7 @@ impl Recording {
                 .iter_mut()
                 .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
             {
+                c.archive = Default::default();
                 c.extrema = None;
                 c.t.clear();
                 c.y.clear();
@@ -238,7 +243,9 @@ impl Recording {
                         break;
                     }
                     self.end = t.max(0.001);
-                    self.start = (self.end - 10.).max(0.);
+                    if !self.keep_history {
+                        self.start = (self.end - 10.).max(0.);
+                    }
                     for m in &mut self.magnitudes {
                         m.append(t, &y);
                     }
@@ -258,12 +265,7 @@ impl Recording {
             .iter_mut()
             .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
         {
-            let n =
-                c.t.partition_point(|&t| t < self.start - self.trail_history);
-            if n >= 1024 {
-                c.t.drain(..n);
-                c.y.drain(..n);
-            }
+            c.trim(self.end - 10. - self.trail_history, self.keep_history);
         }
         if let Some(Err(e)) = self.capture.as_mut().map(|file| file.writer.flush()) {
             stream.set_running(false);
@@ -289,6 +291,7 @@ impl Recording {
                     })
                     .collect();
                 Channel {
+                    archive: Default::default(),
                     extrema: None,
                     name: name.into(),
                     t,
@@ -298,6 +301,7 @@ impl Recording {
             .collect();
         Self {
             magnitudes: vec![],
+            keep_history: false,
             capture: None,
             trail_history: 0.,
             stream: None,
@@ -363,6 +367,7 @@ impl Recording {
         }
         Ok(Self {
             magnitudes,
+            keep_history: false,
             capture: None,
             trail_history: 0.,
             stream: None,
@@ -372,6 +377,9 @@ impl Recording {
         })
     }
 
+    pub fn archive_end(&self) -> f64 {
+        self.channels.first().map_or(0., |c| c.archive.end())
+    }
     pub fn start_time(&self) -> f64 {
         self.start
     }
@@ -401,10 +409,19 @@ impl Recording {
         let (left, span) = self.window(if global { 1. } else { zoom }, pan);
         let a = c.t.partition_point(|&t| t < left);
         let b = c.t.partition_point(|&t| t <= left + span);
+        let values = c
+            .archive
+            .range(left, left + span)
+            .iter()
+            .flat_map(|bin| [bin.first, bin.low, bin.high, bin.last])
+            .filter(|p| p.0 >= left && p.0 <= left + span)
+            .map(|p| p.1);
         let (lo, hi) = c.y[a..b]
             .iter()
+            .copied()
+            .chain(values)
             .filter(|v| v.is_finite())
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
                 (lo.min(v), hi.max(v))
             });
         if lo <= hi {
@@ -434,10 +451,17 @@ impl Recording {
         let (left, span) = self.window(zoom, pan);
         let a = c.t.partition_point(|&t| t < left);
         let b = c.t.partition_point(|&t| t <= left + span);
-        if b <= a {
+        let (mut times, mut values) = c.archive.vertices(left, left + span);
+        let (t, y) = if times.is_empty() {
+            (&c.t[a..b], &c.y[a..b])
+        } else {
+            times.extend_from_slice(&c.t[a..b]);
+            values.extend_from_slice(&c.y[a..b]);
+            (&times[..], &values[..])
+        };
+        if t.is_empty() {
             return vec![];
         }
-        let (t, y) = (&c.t[a..b], &c.y[a..b]);
         let reduced;
         let (t, y) = if t.len() > width {
             reduced = envelope::reduce(t, y, y, y, (left, span, width), true);
@@ -567,7 +591,13 @@ mod streaming_tests {
         std::thread::sleep(Duration::from_millis(10));
         r.pump();
         assert_eq!(r.end, end);
+        for i in 1..=2048 {
+            r.channels[0].push(end + i as f64, i as f64);
+        }
+        r.channels[0].trim(end + 1500., true);
+        assert!(r.archive_end() > 0.);
         r.run(true);
+        assert_eq!(r.archive_end(), 0.);
         assert!(r.channels[0].t.is_empty());
         wait_for(&mut r, |r| r.channels[0].t.len() > 2);
         assert!(r.channels[0].t[0] < end);
