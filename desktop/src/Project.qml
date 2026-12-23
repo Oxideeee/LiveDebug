@@ -174,6 +174,9 @@ ApplicationWindow {
             tabs.currentIndex = 2
             outer.ensurePolished()
             workspace.ensurePolished()
+            const oldFraction = root.fraction
+            for (let i=0;i<panels.count;++i) if (!panels.itemAt(i).checkWave()) return ""
+            root.fraction = oldFraction
             stage.activate(0)
             const panel = panels.itemAt(0)
             panel.zone = "br"
@@ -332,7 +335,7 @@ ApplicationWindow {
                     return root.profile.windows.map((w,i) => {
                         const p = panels.itemAt(i)
                         return {snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
-                                camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
+                                waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
                 Label { anchors.centerIn: parent; visible: !panels.count; text: "工程中没有保存窗口"; color: "#acbdd5" }
@@ -343,6 +346,12 @@ ApplicationWindow {
                         id: panel
                         required property var modelData
                         required property int index
+                        property var waveSeconds: null
+                        function storeWave() {
+                            waveSeconds = timeline.seconds===0 ? 0 : Math.max(0.2,Math.min(600,timeline.seconds))
+                            stage.dirty = true
+                        }
+                        function checkWave() { return !body.wave || timeline.testView() }
                         property var camera: null
                         function storeCamera() {
                             camera = {az:scene.az, el:scene.el, follow_idx:scene.follow, follow_rot:scene.rotateWith}
@@ -353,6 +362,9 @@ ApplicationWindow {
                         property var saved: modelData.float_rect || [40,30,760,500]
                         readonly property rect box: stage.rect(zone,saved)
                         function restore() {
+                            waveSeconds = null
+                            timeline.seconds = timeline.initialSeconds
+                            timeline.pan = 1
                             camera = null
                             scene.follow = body.stateData.follow_idx ?? -1
                             scene.rotateWith = !!body.stateData.follow_rot
@@ -446,11 +458,20 @@ ApplicationWindow {
                                     readonly property color tint: ["#62dfce","#ffa761","#c5a5ff","#ff86ad"][index%4]
                                     Component.onCompleted: {
                                         attach(root.recording, tint)
-                                        select(modelData,1,0)
+                                        select(modelData,timeline.zoom,timeline.pan)
                                     }
                                     Connections {
                                         target: root
-                                        function onTickChanged() { if (panel.visible) curve.select(curve.modelData,1,0) }
+                                        function onTickChanged() { Qt.callLater(curve.refreshView) }
+                                    }
+                                    function refreshView() {
+                                        if (visible) select(modelData,timeline.zoom,timeline.pan)
+                                    }
+                                    onVisibleChanged: if (visible) refreshView()
+                                    Connections {
+                                        target: timeline
+                                        function onZoomChanged() { Qt.callLater(curve.refreshView) }
+                                        function onPanChanged() { Qt.callLater(curve.refreshView) }
                                     }
                                     Label {
                                         y: parent.index*19
@@ -463,18 +484,183 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            Rectangle {
-                                visible: body.wave && root.fraction < 1
-                                width: 1; height: parent.height
-                                color: "#acbdd5"; x: parent.width*root.fraction
-                            }
-                            MouseArea {
+                            Item {
+                                id: timeline
+                                Connections {
+                                    target: root
+                                    function onCollectingChanged() {
+                                        if (root.collecting) { timeline.marks=[]; timeline.pan=1 }
+                                    }
+                                }
                                 visible: body.wave
                                 anchors.fill: parent
-                                hoverEnabled: !root.replay
-                                onPressed: { root.playing = false; root.fraction = Math.max(0,Math.min(1,mouseX/width)) }
-                                onPositionChanged: root.fraction = Math.max(0,Math.min(1,mouseX/width))
-                                onExited: if (!root.replay) root.fraction = 1
+                                property real seconds: initialSeconds
+                                readonly property real initialSeconds: body.stateData.fit_width ? 0 : Number(body.stateData.win_secs || 0)
+                                property real pan: 1
+                                property var marks: []
+                                readonly property real duration: { const tick = root.tick; return Math.max(1e-12,root.recording.duration()) }
+                                readonly property real start: { const tick = root.tick; return root.recording.start() }
+                                readonly property real zoom: seconds > 0 ? Math.min(1024,Math.max(1,duration/seconds)) : 1
+                                readonly property real span: duration/zoom
+                                readonly property real viewStart: start+(duration-span)*pan
+                                readonly property real pointer: (start+duration*root.fraction-viewStart)/span
+                                function clamp(v) { return Math.max(0,Math.min(1,v)) }
+                                function timeAt(x) { return viewStart+span*clamp(x) }
+                                function seek(t) {
+                                    root.playing = false
+                                    root.fraction = clamp((t-start)/duration)
+                                }
+                                function reset() { seconds = 0; pan = 1 }
+                                function resizeAt(x, factor) {
+                                    const t = timeAt(x)
+                                    seconds = Math.max(duration/1024,Math.min(duration,span*factor))
+                                    pan = zoom===1 ? 1 : clamp((t-start-x*span)/(duration-span))
+                                }
+                                function moveMarker(i,t) {
+                                    const next = marks.slice()
+                                    next[i] = t
+                                    marks = next
+                                }
+                                function toggle(i,t) {
+                                    marks = i<0 ? marks.concat([t]) : marks.filter((_,j)=>j!==i)
+                                }
+                                function nearest(x) {
+                                    let best = -1, distance = 9.01
+                                    marks.forEach((t,i)=>{
+                                        const d = Math.abs((t-viewStart)/span*width-x)
+                                        if (d<distance) { distance=d; best=i }
+                                    })
+                                    return best
+                                }
+                                function swap(a,b) {
+                                    const next = marks.slice()
+                                    next[a] = marks[b]
+                                    next[b] = marks[a]
+                                    marks = next
+                                }
+                                function testView() {
+                                    const old = seconds
+                                    reset()
+                                    const t = timeAt(0.3)
+                                    resizeAt(0.3,0.5)
+                                    if (Math.abs(timeAt(0.3)-t)>1e-7 || zoom!==2) return false
+                                    toggle(-1,t)
+                                    toggle(-1,timeAt(0.7))
+                                    swap(0,1)
+                                    if (marks[1]!==t) return false
+                                    moveMarker(0,timeAt(0.8))
+                                    seek(marks[0])
+                                    if (Math.abs(pointer-0.8)>1e-6) return false
+                                    marks=[]
+                                    reset()
+                                    seconds=old
+                                    return true
+                                }
+                                Repeater {
+                                    model: 3
+                                    Label {
+                                        required property int index
+                                        anchors.bottom: parent.bottom
+                                        x: (parent.width-width)*index/2
+                                        color: "#acbdd5"
+                                        text: timeline.timeAt(index/2).toFixed(4)+" s"
+                                    }
+                                }
+                                Rectangle {
+                                    visible: timeline.pointer>=0 && timeline.pointer<1
+                                    width: 1; height: parent.height
+                                    color: "#acbdd5"; x: parent.width*timeline.pointer
+                                }
+                                Repeater {
+                                    model: timeline.marks
+                                    Rectangle {
+                                        required property real modelData
+                                        required property int index
+                                        width: 1; height: parent.height-20
+                                        x: (modelData-timeline.viewStart)/timeline.span*parent.width
+                                        color: index===0 ? "#ffcf67" : index===1 ? "#ff86ad" : "#b6abff"
+                                        Label {
+                                            x: 3
+                                            color: parent.color
+                                            text: (parent.index===0?"A":parent.index===1?"B":"#"+(parent.index+1))+" "+parent.modelData.toFixed(4)
+                                        }
+                                    }
+                                }
+                                Label {
+                                    visible: timeline.marks.length>=2
+                                    anchors.bottom: parent.bottom
+                                    anchors.bottomMargin: 22
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    color: "#ffcf67"
+                                    text: {
+                                        if (!visible) return ""
+                                        const dt = timeline.marks[1]-timeline.marks[0]
+                                        return "Δt "+dt.toPrecision(6)+" s"+(dt ? "   "+Math.abs(1/dt).toPrecision(5)+" Hz" : "")
+                                    }
+                                }
+                                MouseArea {
+                                    id: waveMouse
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                                    hoverEnabled: !root.replay
+                                    property real origin: 0
+                                    property real initialPan: 1
+                                    property int marker: -1
+                                    property bool seeking: false
+                                    property bool moved: false
+                                    property real menuTime: 0
+                                    onWheel: event => {
+                                        if (!event.angleDelta.y) return
+                                        timeline.resizeAt(event.x/width,event.angleDelta.y>0 ? 0.85 : 1.18)
+                                        panel.storeWave()
+                                    }
+                                    onPressed: mouse => {
+                                        origin = mouse.x
+                                        initialPan = timeline.pan
+                                        moved = false
+                                        marker = timeline.nearest(mouse.x)
+                                        const t = timeline.timeAt(mouse.x/width)
+                                        if (mouse.button===Qt.MiddleButton) { timeline.toggle(marker,t); return }
+                                        if (mouse.button===Qt.RightButton) { menuTime=t; waveMenu.popup(); return }
+                                        seeking = !!(mouse.modifiers & Qt.AltModifier) ||
+                                            (root.replay && Math.abs(mouse.x-timeline.pointer*width)<8)
+                                        if (seeking) timeline.seek(t)
+                                        if (seeking || (mouse.y>22 && !(mouse.modifiers & Qt.ShiftModifier))) marker=-1
+                                    }
+                                    onPositionChanged: mouse => {
+                                        const t = timeline.timeAt(mouse.x/width)
+                                        if (pressedButtons & Qt.LeftButton) {
+                                            moved = moved || Math.abs(mouse.x-origin)>2
+                                            if (marker>=0) timeline.moveMarker(marker,t)
+                                            else if (seeking || timeline.zoom===1) timeline.seek(t)
+                                            else timeline.pan = timeline.clamp(initialPan+(origin-mouse.x)/width/(timeline.zoom-1))
+                                        } else if (!root.replay && !pressedButtons) root.fraction=timeline.clamp((t-timeline.start)/timeline.duration)
+                                    }
+                                    onReleased: mouse => {
+                                        if (mouse.button===Qt.LeftButton && !moved && marker<0)
+                                            timeline.seek(timeline.timeAt(mouse.x/width))
+                                    }
+                                    onExited: if (!root.replay) root.fraction = 1
+                                }
+                                Menu {
+                                    id: waveMenu
+                                    MenuItem { text: waveMouse.marker<0 ? "标记此处时间点" : "删除此时间标记"; onTriggered: timeline.toggle(waveMouse.marker,waveMouse.menuTime) }
+                                    MenuItem { text: "放置 A/B 双标尺"; onTriggered: timeline.marks=[timeline.timeAt(0.25),timeline.timeAt(0.75)].concat(timeline.marks.slice(2)) }
+                                    MenuItem { text: "设为标尺 A"; enabled: waveMouse.marker>=0; onTriggered: timeline.swap(0,waveMouse.marker) }
+                                    MenuItem { text: "设为标尺 B"; enabled: waveMouse.marker>=0 && timeline.marks.length>=2; onTriggered: timeline.swap(1,waveMouse.marker) }
+                                    MenuItem { text: "交换标尺 A / B"; enabled: timeline.marks.length>=2; onTriggered: timeline.swap(0,1) }
+                                    MenuItem { text: "清除全部标记"; enabled: timeline.marks.length>0; onTriggered: timeline.marks=[] }
+                                    MenuItem {
+                                        text: "从此时刻回放"
+                                        enabled: root.replay
+                                        onTriggered: {
+                                            timeline.seek(waveMouse.marker>=0 ? timeline.marks[waveMouse.marker] : waveMouse.menuTime)
+                                            root.previousTime=Date.now()
+                                            root.playing=true
+                                        }
+                                    }
+                                    MenuItem { text: "重置视角"; onTriggered: { timeline.reset(); panel.storeWave() } }
+                                }
                             }
                             Canvas {
                                 id: scene

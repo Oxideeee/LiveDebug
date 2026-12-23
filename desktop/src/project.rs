@@ -120,6 +120,21 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
             {
                 return Err("invalid window geometry".into());
             }
+            if !entry["waveSeconds"].is_null() {
+                let seconds = entry["waveSeconds"]
+                    .as_f64()
+                    .ok_or("invalid wave duration")?;
+                if window["kind"] != "wave"
+                    || !window["state"].is_object()
+                    || (seconds != 0. && !(0.2..=600.).contains(&seconds))
+                {
+                    return Err("invalid wave duration".into());
+                }
+                window["state"]["fit_width"] = json!(seconds == 0.);
+                if seconds > 0. {
+                    window["state"]["win_secs"] = json!(seconds);
+                }
+            }
             let camera = &entry["camera"];
             if !camera.is_null() {
                 if window["kind"] != "pose"
@@ -253,7 +268,7 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     let dir = std::env::temp_dir().join(format!("ld-copy-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let source = dir.join("test.livedebug");
-    let profile = json!({"watch":[{"name":"old","opaque":u64::MAX}],"windows":[{"state":{"svd_path":"../x","win_secs":12.533725479612583}}]});
+    let profile = json!({"watch":[{"name":"old","opaque":u64::MAX}],"windows":[{"kind":"wave","state":{"svd_path":"../x","win_secs":12.533725479612583}}]});
     std::fs::write(&source, profile.to_string()).unwrap();
     let snapshot=json!({"profile":profile,"source":source,"symbols":[{"name":"speed","size":8,"addr":"0x20000000"}]}).to_string();
     assert!(save_copy(&snapshot, r#"[[0,"bad"]]"#).is_err());
@@ -270,6 +285,25 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     );
     assert_eq!(changed["windows"][0]["snap_zone"], "br");
     assert!(save_copy(&snapshot, r#"{"watch":[],"layout":[]}"#).is_err());
+    let wave = |seconds: f64| {
+        save_copy(&snapshot,&json!({"watch":[],"layout":[{"snap_zone":"br","float_rect":[1,2,400,300],"active":true,"minimized":false,"waveSeconds":seconds}]}).to_string())
+    };
+    assert!(wave(601.).is_err());
+    for seconds in [0., 2.5] {
+        let copy: Value =
+            serde_json::from_reader(std::fs::File::open(wave(seconds).unwrap()).unwrap()).unwrap();
+        let state = &copy["windows"][0]["state"];
+        assert_eq!(state["fit_width"], seconds == 0.);
+        assert_eq!(
+            state["win_secs"],
+            if seconds == 0. {
+                profile["windows"][0]["state"]["win_secs"].clone()
+            } else {
+                json!(seconds)
+            }
+        );
+        assert_eq!(state["svd_path"], "../x");
+    }
     assert_ne!(first, second);
     let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
     assert_eq!(saved["windows"], profile["windows"]);
