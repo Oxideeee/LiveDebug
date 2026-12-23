@@ -120,6 +120,34 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
             {
                 return Err("invalid window geometry".into());
             }
+            let axis = &entry["axis"];
+            if !axis.is_null() {
+                let lo = axis["ymin_custom"].as_f64().ok_or("invalid lower bound")?;
+                let hi = axis["ymax_custom"].as_f64().ok_or("invalid upper bound")?;
+                if window["kind"] != "wave"
+                    || !window["state"].is_object()
+                    || !matches!(
+                        axis["yscale_mode"].as_str(),
+                        Some("当前Y" | "全局Y" | "锁定Y")
+                    )
+                    || (axis["yscale_mode"] == "锁定Y" && (hi <= lo || !(hi - lo).is_finite()))
+                    || !axis["force_normalize"].is_boolean()
+                    || !axis["channel_norm"]
+                        .as_object()
+                        .is_some_and(|m| m.values().all(Value::is_boolean))
+                {
+                    return Err("invalid wave axis".into());
+                }
+                for key in [
+                    "yscale_mode",
+                    "ymin_custom",
+                    "ymax_custom",
+                    "force_normalize",
+                    "channel_norm",
+                ] {
+                    window["state"][key] = axis[key].clone();
+                }
+            }
             if !entry["renderStyle"].is_null() {
                 if window["kind"] != "wave"
                     || !window["state"].is_object()
@@ -324,7 +352,7 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert!(save_copy(&snapshot, r#"{"watch":[],"layout":[]}"#).is_err());
     let plots = |count: u64, index: u64| {
         let plots = json!({"vars":["xyz[0]","q"],"subplot_count":count,"channel_subplot":{"xyz[0]":0,"q":index}});
-        let entry = json!({"snap_zone":"br","float_rect":[1,2,400,300],"active":true,"minimized":false,"plots":plots,"renderStyle":"阶跃"});
+        let entry = json!({"snap_zone":"br","float_rect":[1,2,400,300],"active":true,"minimized":false,"plots":plots,"renderStyle":"阶跃","axis":{"yscale_mode":"锁定Y","ymin_custom":-3,"ymax_custom":5,"force_normalize":false,"channel_norm":{"q":true}}});
         save_copy(&snapshot, &json!({"watch":[],"layout":[entry]}).to_string())
     };
     assert!(plots(5, 0).is_err());
@@ -335,6 +363,9 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(state["vars"], json!(["xyz[0]", "q"]));
     assert_eq!(state["subplot_count"], 4);
     assert_eq!(state["render_style"], "阶跃");
+    assert_eq!(state["yscale_mode"], "锁定Y");
+    assert_eq!(state["ymin_custom"], -3);
+    assert_eq!(state["channel_norm"]["q"], true);
     assert_eq!(state["channel_subplot"]["q"], 3);
     assert_eq!(
         state["win_secs"],

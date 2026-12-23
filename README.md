@@ -358,3 +358,5 @@ In the Rust workspace, open the Watch tab during monitoring or playback to inspe
 In a Rust workspace waveform, scroll to zoom at the pointer, drag to pan and Alt-drag to seek. Middle-click to add or remove a time marker. Shift-drag a marker to move it. Right-click to place or swap A/B rulers, start playback at a marker or reset the view. Save a project copy to retain the time window. Markers are session-only.
 
 Right-click a Rust workspace waveform to select step, line or scatter rendering and manage up to four stacked plots. Assign a variable to the plot under the pointer, distribute variables evenly or remove them from that window. Array components move together. Save a copy to keep these settings.
+
+The waveform Y-axis menu shares a scale across each subplot. Choose the visible time range, the entire acquisition or fixed limits. Normalize individual variables or all channels to 0–1 for comparison. Save a project copy to retain these settings. Watch values and CSV samples remain unscaled.

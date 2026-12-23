@@ -30,6 +30,11 @@ public:
     Q_INVOKABLE void retainTrail(double seconds) { data.retain_trail(seconds); }
     Q_INVOKABLE double at(int i, double f) const { return data.at(i,f); }
     Q_INVOKABLE bool isLive() const { return data.live(); }
+    Q_INVOKABLE QVariantList bounds(int channel, double zoom, double pan, bool global) const {
+        QVariantList result;
+        for (double v : data.bounds(channel, zoom, pan, global)) result.append(v);
+        return result;
+    }
     Q_INVOKABLE double rate() const { return data.rate(); }
     Q_INVOKABLE double start() const { return data.start_time(); }
     Q_INVOKABLE double duration() const { return data.duration(); }
@@ -49,6 +54,11 @@ public:
         step = style == QStringLiteral("阶跃");
         refresh();
     }
+    Q_INVOKABLE void selectAxis(int channel, double zoom, double pan, const QVariantList &range) {
+        axis.clear();
+        for (const auto &v : range) axis.push_back(v.toDouble());
+        select(channel, zoom, pan);
+    }
     Q_INVOKABLE void select(int channel, double zoom, double pan) {
         index = channel;
         scale = zoom;
@@ -60,7 +70,8 @@ public:
     }
     void refresh() {
         if (!data || width() < 1) return;
-        auto samples = data->points(index, int(width()), scale, offset);
+        auto samples = axis.empty() ? data->points(index, int(width()), scale, offset)
+            : data->scaled_points(index, int(width()), scale, offset, rust::Slice<const double>(axis.data(), axis.size()));
         line.clear();
         for (auto p : samples) {
             if (step && !line.isEmpty()) line << QPointF(p.x * width(), line.last().y());
@@ -107,6 +118,7 @@ private:
     QColor color{"#62dfce"};
     QPolygonF line;
     int index = 0;
+    std::vector<double> axis;
     bool scatter = false, step = false;
     double scale = 1, offset = 0;
 };

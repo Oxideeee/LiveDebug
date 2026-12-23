@@ -335,7 +335,7 @@ ApplicationWindow {
                     return root.profile.windows.map((w,i) => {
                         const p = panels.itemAt(i)
                         return {snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
-                                renderStyle:p.renderStyle, plots:p.plots, waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
+                                axis:p.axis, renderStyle:p.renderStyle, plots:p.plots, waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
                 Label { anchors.centerIn: parent; visible: !panels.count; text: "工程中没有保存窗口"; color: "#acbdd5" }
@@ -346,6 +346,7 @@ ApplicationWindow {
                         id: panel
                         required property var modelData
                         required property int index
+                        property var axis: null
                         property var renderStyle: null
                         property var plots: null
                         property var waveSeconds: null
@@ -364,6 +365,7 @@ ApplicationWindow {
                         property var saved: modelData.float_rect || [40,30,760,500]
                         readonly property rect box: stage.rect(zone,saved)
                         function restore() {
+                            axis = null
                             renderStyle = null
                             plots = null
                             waveSeconds = null
@@ -457,6 +459,83 @@ ApplicationWindow {
                             readonly property real paneHeight: Math.max(1,(height-22)/panes)
                             readonly property var bound: groups.reduce((ids,n) => ids.concat(owners.map((w,i) =>
                                 w.name===n && w.visible!==false ? i : -1).filter(i=>i>=0)), [])
+                            readonly property string yMode: panel.axis?.yscale_mode ?? stateData.yscale_mode ?? "当前Y"
+                            readonly property real lower: panel.axis?.ymin_custom ?? stateData.ymin_custom ?? -1
+                            readonly property real upper: panel.axis?.ymax_custom ?? stateData.ymax_custom ?? 1
+                            readonly property bool normalizeAll: panel.axis?.force_normalize ?? stateData.force_normalize ?? false
+                            readonly property var norms: panel.axis?.channel_norm ?? stateData.channel_norm ?? ({})
+                            function normalized(w) {
+                                return normalizeAll || (norms[w.name] ?? (!Array.isArray(stateData.vars) && !!w.normalized))
+                            }
+                            function editAxis(change) {
+                                panel.axis=Object.assign({yscale_mode:yMode,ymin_custom:lower,ymax_custom:upper,
+                                                        force_normalize:normalizeAll,channel_norm:norms},change)
+                                stage.dirty=true
+                            }
+                            function toggleNorm(n) {
+                                const next=Object.assign(Object.create(null),norms)
+                                next[n]=!normalized(owners.find(w=>w.name===n))
+                                editAxis({channel_norm:next})
+                            }
+                            readonly property var scales: {
+                                const frame=root.tick
+                                const axes=Array.from({length:panes},()=>({lo:Infinity,hi:-Infinity,all:true}))
+                                const raw={}
+                                if (wave && visible) for (const i of bound) {
+                                    const w=owners[i], a=axes[paneFor(w.name)]
+                                    const norm=normalized(w)
+                                    const limits=root.recording.bounds(i,timeline.zoom,timeline.pan,yMode==="全局Y")
+                                    if (norm) raw[i]=Array.from(limits)
+                                    if (!limits.length) continue
+                                    a.lo=Math.min(a.lo,norm?0:limits[0])
+                                    a.hi=Math.max(a.hi,norm?1:limits[1])
+                                    a.all=a.all && norm
+                                }
+                                for (const a of axes) {
+                                    if (yMode==="锁定Y") {
+                                        a.lo=Math.min(lower,upper)
+                                        a.hi=Math.max(lower,upper)
+                                    }
+                                    if (!isFinite(a.lo) || !isFinite(a.hi)) { a.lo=-1; a.hi=1 }
+                                    if (a.hi-a.lo<1e-9) { a.lo-=0.5; a.hi+=0.5 }
+                                    if (yMode!=="锁定Y") {
+                                        const pad=(a.hi-a.lo)*(a.all?0.05:0.08)
+                                        a.lo-=pad
+                                        a.hi+=pad
+                                    }
+                                }
+                                return {axes:axes,raw:raw}
+                            }
+                            function rangeFor(i) {
+                                const a=scales.axes[paneFor(owners[i].name)]
+                                return [a.lo,a.hi].concat(scales.raw[i] || [])
+                            }
+                            Dialog {
+                                id: limitsDialog
+                                parent: Overlay.overlay
+                                anchors.centerIn: parent
+                                title: "锁定纵轴范围"
+                                modal: true
+                                onOpened: { lowEdit.text=String(body.lower); highEdit.text=String(body.upper) }
+                                onAccepted: body.editAxis({yscale_mode:"锁定Y",ymin_custom:Number(lowEdit.text),ymax_custom:Number(highEdit.text)})
+                                footer: DialogButtonBox {
+                                    Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+                                    Button {
+                                        id: applyLimits
+                                        text: "确定"
+                                        DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                                        enabled: !!lowEdit.text.trim() && !!highEdit.text.trim() && isFinite(Number(lowEdit.text)) &&
+                                           isFinite(Number(highEdit.text)-Number(lowEdit.text)) && Number(lowEdit.text)<Number(highEdit.text)
+                                    }
+                                }
+                                GridLayout {
+                                    columns: 2
+                                    Label { text: "下限" }
+                                    TextField { id: lowEdit; selectByMouse: true }
+                                    Label { text: "上限" }
+                                    TextField { id: highEdit; selectByMouse: true }
+                                }
+                            }
                             function paneFor(n) {
                                 const fallback = Array.isArray(stateData.vars) ? 0 : owners.find(w=>w.name===n)?.subplot_idx
                                 const value = panel.plots?.channel_subplot[n] ?? stateData.channel_subplot?.[n] ?? fallback
@@ -481,6 +560,19 @@ ApplicationWindow {
                                 configure(panes,selected,(n,i,p)=>even ? Math.max(0,groups.indexOf(n))%panes : 0)
                             }
                             function checkPanes() {
+                                const axisBefore=panel.axis
+                                limitsDialog.open()
+                                lowEdit.text="5"
+                                highEdit.text="4"
+                                if (applyLimits.enabled) return false
+                                lowEdit.text="-2"
+                                if (!applyLimits.enabled) return false
+                                limitsDialog.accept()
+                                if (scales.axes[0].lo!==-2 || scales.axes[0].hi!==4) return false
+                                editAxis({yscale_mode:"当前Y",force_normalize:true})
+                                if (bound.length && visible && root.recording.bounds(bound[0],timeline.zoom,timeline.pan,false).length &&
+                                    rangeFor(bound[0]).length!==4) return false
+                                panel.axis=axisBefore
                                 const before=panel.plots
                                 const n=available[0]
                                 if (!n) return true
@@ -520,7 +612,10 @@ ApplicationWindow {
                                         anchors.right: parent.right
                                         anchors.bottom: parent.top
                                         color: "#acbdd5"
-                                        text: body.panes>1 ? "图 "+(parent.index+1) : ""
+                                        text: {
+                                            const a=body.scales.axes[parent.index]
+                                            return a ? (body.panes>1 ? "图 "+(parent.index+1)+"  " : "")+a.lo.toPrecision(4)+" … "+a.hi.toPrecision(4) : ""
+                                        }
                                     }
                                 }
                             }
@@ -540,7 +635,7 @@ ApplicationWindow {
                                     Component.onCompleted: {
                                         setStyle(body.style)
                                         attach(root.recording, tint)
-                                        select(modelData,timeline.zoom,timeline.pan)
+                                        selectAxis(modelData,timeline.zoom,timeline.pan,body.rangeFor(modelData))
                                     }
                                     Connections {
                                         target: root
@@ -548,10 +643,11 @@ ApplicationWindow {
                                     }
                                     Connections {
                                         target: body
+                                        function onScalesChanged() { Qt.callLater(curve.refreshView) }
                                         function onStyleChanged() { curve.setStyle(body.style) }
                                     }
                                     function refreshView() {
-                                        if (visible) select(modelData,timeline.zoom,timeline.pan)
+                                        if (visible) selectAxis(modelData,timeline.zoom,timeline.pan,body.rangeFor(modelData))
                                     }
                                     onVisibleChanged: if (visible) refreshView()
                                     Connections {
@@ -752,6 +848,35 @@ ApplicationWindow {
                                         MenuItem { text: "阶跃"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
                                         MenuItem { text: "折线"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
                                         MenuItem { text: "散点"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
+                                    }
+                                    Menu {
+                                        title: "纵轴 · "+body.yMode
+                                        MenuItem { text: "当前Y"; onTriggered: body.editAxis({yscale_mode:text}) }
+                                        MenuItem { text: "全局Y"; onTriggered: body.editAxis({yscale_mode:text}) }
+                                        MenuItem { text: "锁定Y…"; onTriggered: limitsDialog.open() }
+                                        MenuItem {
+                                            text: "全通道归一化 (0–1)"
+                                            checkable: true
+                                            checked: body.normalizeAll
+                                            onTriggered: body.editAxis({force_normalize:!body.normalizeAll})
+                                        }
+                                        Menu {
+                                            id: individualNorms
+                                            title: "按变量归一化"
+                                            enabled: !body.normalizeAll
+                                            Instantiator {
+                                                model: body.wave ? body.groups : []
+                                                delegate: MenuItem {
+                                                    required property string modelData
+                                                    text: modelData
+                                                    checkable: true
+                                                    checked: body.normalized(body.owners.find(w=>w.name===modelData))
+                                                    onTriggered: body.toggleNorm(modelData)
+                                                }
+                                                onObjectAdded: (index,object)=>individualNorms.insertItem(index,object)
+                                                onObjectRemoved: (index,object)=>individualNorms.removeItem(object)
+                                            }
+                                        }
                                     }
                                     MenuItem { text: "添加子图 ("+body.panes+"/4)"; enabled: body.panes<4; onTriggered: body.changeCount(1,0) }
                                     MenuItem { text: "移除图 "+(waveMouse.pane+1); enabled: body.panes>1; onTriggered: body.changeCount(-1,waveMouse.pane) }

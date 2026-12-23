@@ -2,6 +2,7 @@ use crate::{envelope, ffi::Point};
 
 #[derive(Default)]
 struct Channel {
+    extrema: Option<(f64, f64)>,
     name: String,
     t: Vec<f64>,
     y: Vec<f64>,
@@ -121,6 +122,7 @@ impl Recording {
         };
         if enabled && !stream.running && stream.error.is_empty() {
             for c in &mut self.channels {
+                c.extrema = None;
                 c.t.clear();
                 c.y.clear();
             }
@@ -147,6 +149,10 @@ impl Recording {
                     self.end = t.max(0.001);
                     self.start = (self.end - 10.).max(0.);
                     for (channel, value) in self.channels.iter_mut().zip(y) {
+                        if value.is_finite() {
+                            let (lo, hi) = channel.extrema.unwrap_or((value, value));
+                            channel.extrema = Some((lo.min(value), hi.max(value)));
+                        }
                         channel.t.push(t);
                         channel.y.push(value);
                     }
@@ -190,6 +196,7 @@ impl Recording {
                     })
                     .collect();
                 Channel {
+                    extrema: None,
                     name: name.into(),
                     t,
                     y,
@@ -238,6 +245,8 @@ impl Recording {
                 if !value.is_finite() {
                     return Err("non-finite value".into());
                 }
+                let (lo, hi) = c.extrema.unwrap_or((value, value));
+                c.extrema = Some((lo.min(value), hi.max(value)));
                 c.t.push(t);
                 c.y.push(value);
             }
@@ -273,7 +282,42 @@ impl Recording {
         (self.start + (total - span) * pan.clamp(0., 1.), span)
     }
 
+    pub fn bounds(&self, channel: usize, zoom: f64, pan: f64, global: bool) -> Vec<f64> {
+        let Some(c) = self.channels.get(channel) else {
+            return vec![];
+        };
+        if global {
+            if let Some((lo, hi)) = c.extrema {
+                return vec![lo, hi];
+            }
+        }
+        let (left, span) = self.window(if global { 1. } else { zoom }, pan);
+        let a = c.t.partition_point(|&t| t < left);
+        let b = c.t.partition_point(|&t| t <= left + span);
+        let (lo, hi) = c.y[a..b]
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+                (lo.min(v), hi.max(v))
+            });
+        if lo <= hi {
+            vec![lo, hi]
+        } else {
+            vec![]
+        }
+    }
+
     pub fn points(&self, channel: usize, width: usize, zoom: f64, pan: f64) -> Vec<Point> {
+        self.scaled_points(channel, width, zoom, pan, &[])
+    }
+    pub fn scaled_points(
+        &self,
+        channel: usize,
+        width: usize,
+        zoom: f64,
+        pan: f64,
+        axis: &[f64],
+    ) -> Vec<Point> {
         let Some(c) = self.channels.get(channel) else {
             return vec![];
         };
@@ -300,7 +344,19 @@ impl Recording {
             .zip(y)
             .map(|(&time, &value)| Point {
                 x: ((time - left) / span) as f32,
-                y: if high > low {
+                y: if axis.len() >= 2 && axis[1] > axis[0] {
+                    let v = if let [_, _, min, max] = axis {
+                        let delta = max - min;
+                        if delta.is_finite() && delta > 1e-12 {
+                            (value - min) / delta
+                        } else {
+                            0.5
+                        }
+                    } else {
+                        value
+                    };
+                    ((axis[1] - v) / (axis[1] - axis[0])).clamp(-1e4, 1e4) as f32
+                } else if high > low {
                     (0.94 - 0.88 * (value - low) / (high - low)) as f32
                 } else {
                     0.5
@@ -446,4 +502,17 @@ fn sparse_replay_does_not_show_future_samples() {
     assert!(data.at(1, 0.).is_nan());
     assert_eq!(data.at(0, 0.5), 2.);
     assert_eq!(data.at(1, 0.5), 4.);
+}
+
+#[test]
+fn pane_axis_preserves_amplitude_and_global_extremes() {
+    let r = Recording::read(&b"Index,Time,a,b\n0,0,-100,0\n1,1,0,0\n2,2,2,20\n"[..]).unwrap();
+    assert_eq!(r.bounds(0, 2., 1., false), [0., 2.]);
+    assert_eq!(r.bounds(0, 2., 1., true), [-100., 2.]);
+    let last = |i, axis: &[f64]| r.scaled_points(i, 100, 2., 1., axis).last().unwrap().y;
+    assert_eq!(last(0, &[0., 20.]), 0.9);
+    assert_eq!(last(1, &[0., 20.]), 0.);
+    assert_eq!(last(0, &[0., 1., 0., 2.]), 0.);
+    assert_eq!(last(0, &[0., 1., 2., 2.]), 0.5);
+    assert!(last(1, &[0., 10.]) < 0.);
 }

@@ -35,6 +35,15 @@ mod ffi {
         fn start_time(&self) -> f64;
         fn duration(&self) -> f64;
         fn names(&self) -> Vec<String>;
+        fn bounds(&self, channel: usize, zoom: f64, pan: f64, global: bool) -> Vec<f64>;
+        fn scaled_points(
+            &self,
+            channel: usize,
+            width: usize,
+            zoom: f64,
+            pan: f64,
+            axis: &[f64],
+        ) -> Vec<Point>;
         fn points(&self, channel: usize, width: usize, zoom: f64, pan: f64) -> Vec<Point>;
         fn cursor(&self, channel: usize, zoom: f64, pan: f64, fraction: f64) -> String;
     }
