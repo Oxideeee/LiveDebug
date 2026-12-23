@@ -305,3 +305,7 @@ CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作�
 通过 `./desktop/run.sh project/UserCtl.livedebug` 离线浏览工程（路径可替换）。
 预览会解析工程中的 ELF 路径，列出监视项、全局及弱符号和已保存窗口。
 也可直接打开 ELF 或 AXF。此视图不会连接探针或修改工程。
+
+在 ELF 符号页选择元素类型并添加监视项，在监视页可移除条目。
+“另存副本”在原目录创建编号 .livedebug 文件，不覆盖已有文件。
+DWARF 类型尚未接入，元素类型需手动选择。

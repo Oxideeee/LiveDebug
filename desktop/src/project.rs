@@ -66,12 +66,81 @@ pub fn load(path: &Path) -> Result<String> {
             }
         }
     };
-    Ok(json!({"profile":data,"symbols":rows,"warning":warning}).to_string())
+    Ok(json!({"source":std::path::absolute(path)?,"profile":data,"symbols":rows,"warning":warning}).to_string())
 }
 
 pub fn is_elf(path: &Path) -> bool {
     path.extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("elf") || s.eq_ignore_ascii_case("axf"))
+}
+
+// Only indices and explicitly chosen types cross the JS boundary. Keep the
+// original Rust JSON values for unknown fields and large integer addresses.
+pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
+    use std::io::Write;
+    let mut input: Value = serde_json::from_str(snapshot)?;
+    let plan: Vec<(usize, String)> = serde_json::from_str(edits)?;
+    let source = PathBuf::from(input["source"].as_str().ok_or("missing source")?);
+    let mut profile = input["profile"].take();
+    let mut watches = Vec::new();
+    for (index, kind) in plan {
+        if kind.is_empty() {
+            watches.push(profile["watch"].get(index).ok_or("invalid watch")?.clone());
+            continue;
+        }
+        let width = match kind.as_str() {
+            "u8" | "i8" => 1,
+            "u16" | "i16" => 2,
+            "u32" | "i32" | "f32" => 4,
+            "f64" => 8,
+            _ => return Err("invalid type".into()),
+        };
+        let symbol = &input["symbols"][index];
+        let size = symbol["size"].as_u64().ok_or("invalid symbol")?;
+        let addr = u32::from_str_radix(
+            symbol["addr"]
+                .as_str()
+                .ok_or("missing address")?
+                .trim_start_matches("0x"),
+            16,
+        )?;
+        if size == 0
+            || size > 65536
+            || size % width != 0
+            || addr.checked_add((size - 1) as u32).is_none()
+        {
+            return Err("invalid symbol size or address".into());
+        }
+        watches.push(
+            json!({"name":symbol["name"],"addr":addr,"size":size,"dtype":kind,
+            "count":size/width,"is_struct":false,"visible":true,"manual":false,
+            "color":"#62dfce","fmt":"auto","normalized":false,"subplot_idx":0,"is_sub":false}),
+        );
+    }
+    profile["watch"] = json!(watches);
+    profile["format"] = json!("live-debug-project");
+    if profile["version"].is_null() {
+        profile["version"] = json!(1);
+    }
+    let stem = source
+        .file_stem()
+        .ok_or("invalid filename")?
+        .to_string_lossy();
+    let bytes = serde_json::to_vec_pretty(&profile)?;
+    for n in 1..=9999 {
+        let path = source.with_file_name(format!("{stem}-copy-{n}.livedebug"));
+        let mut file = match std::fs::File::create_new(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(e.into());
+        }
+        return Ok(path.display().to_string());
+    }
+    Err("no free copy name".into())
 }
 
 #[cfg(test)]
@@ -99,4 +168,28 @@ mod tests {
         assert_eq!(v["profile"]["watch"][0]["name"], "x");
         assert!(!v["warning"].as_str().unwrap().is_empty());
     }
+}
+
+#[test]
+fn copy_preserves_unknown_fields_and_existing_files() {
+    let dir = std::env::temp_dir().join(format!("ld-copy-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("test.livedebug");
+    let profile = json!({"watch":[{"name":"old","opaque":u64::MAX}],"windows":[{"state":{"svd_path":"../x","win_secs":12.533725479612583}}]});
+    std::fs::write(&source, profile.to_string()).unwrap();
+    let snapshot=json!({"profile":profile,"source":source,"symbols":[{"name":"speed","size":8,"addr":"0x20000000"}]}).to_string();
+    assert!(save_copy(&snapshot, r#"[[0,"bad"]]"#).is_err());
+    let first = save_copy(&snapshot, r#"[[0,""],[0,"f32"]]"#).unwrap();
+    let second = save_copy(&snapshot, "[]").unwrap();
+    assert_ne!(first, second);
+    let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
+    assert_eq!(saved["windows"], profile["windows"]);
+    assert_eq!(saved["watch"][0], profile["watch"][0]);
+    assert_eq!(saved["watch"][1]["count"], 2);
+    assert_eq!(saved["watch"][1]["addr"], 0x20000000);
+    assert_eq!(
+        std::fs::read_to_string(source).unwrap(),
+        profile.to_string()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

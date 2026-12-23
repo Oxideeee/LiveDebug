@@ -141,6 +141,20 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
     }
     return app.exec();
 }
+class ProjectWriter : public QObject {
+    Q_OBJECT
+public:
+    explicit ProjectWriter(rust::Str input) : snapshot(input) {}
+    Q_INVOKABLE QString save(const QString &edits) {
+        try {
+            return text(save_copy(snapshot, edits.toStdString()));
+        } catch (const std::exception &e) {
+            return QStringLiteral("保存失败 · ") + QString::fromUtf8(e.what());
+        }
+    }
+private:
+    rust::Str snapshot;
+};
 #include "view.moc"
 
 int run_project(rust::Str json, rust::Str source, bool smoke) {
@@ -148,8 +162,9 @@ int run_project(rust::Str json, rust::Str source, bool smoke) {
     char name[] = "livedebug-quick";
     char *argv[] = {name, nullptr};
     QGuiApplication app(argc, argv);
+    ProjectWriter writer(json);
     QQmlApplicationEngine engine;
-    engine.setInitialProperties({{"snapshot", QString::fromUtf8(json.data(), json.size())}});
+    engine.setInitialProperties({{"writer", QVariant::fromValue<QObject *>(&writer)}, {"snapshot", QString::fromUtf8(json.data(), json.size())}});
     engine.loadData(QByteArray(source.data(), source.size()));
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

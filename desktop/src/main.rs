@@ -5,6 +5,7 @@ mod recording;
 mod stream;
 #[path = "../../native/src/symbols.rs"]
 mod symbols;
+use project::save_copy;
 use recording::Recording;
 
 #[cxx::bridge]
@@ -14,6 +15,7 @@ mod ffi {
         y: f32,
     }
     extern "Rust" {
+        fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;
         fn live(&self) -> bool;
         fn pump(&mut self) -> String;

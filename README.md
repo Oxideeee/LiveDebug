@@ -313,3 +313,7 @@ Open a project offline with `./desktop/run.sh project/UserCtl.livedebug`
 (substitute your own path). The preview resolves the project's ELF path and
 lists watches, global/weak symbols and saved windows. You can also open an ELF
 or AXF directly. This view does not attach a probe or modify the project.
+
+In the ELF symbols tab choose an element type to add a watch. The watch tab
+allows removal. Save Copy creates a numbered sibling .livedebug file without
+overwriting existing files. Types are selected manually until DWARF integration.

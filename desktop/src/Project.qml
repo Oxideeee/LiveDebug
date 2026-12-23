@@ -7,7 +7,18 @@ ApplicationWindow {
     required property string snapshot
     readonly property var data: JSON.parse(snapshot)
     readonly property var profile: data.profile
-    readonly property var groups: [profile.watch, data.symbols, profile.windows]
+    required property QtObject writer
+    property var watches: profile.watch.map((w,i) => Object.assign({}, w, {ref: [i,""]}))
+    property string notice: ""
+    readonly property var groups: [watches, data.symbols, profile.windows]
+    function addWatch(row, type) {
+        const entry = Object.assign({}, row, {dtype: type, ref: [data.symbols.indexOf(row), type]})
+        watches = watches.concat([entry])
+        notice = "已添加 " + row.name
+    }
+    function saveCopy() {
+        notice = writer.save(JSON.stringify(watches.map(w => w.ref)))
+    }
     readonly property var filtered: {
         const key = search.text.trim().toLowerCase()
         const rows = groups[tabs.currentIndex] || []
@@ -28,6 +39,14 @@ ApplicationWindow {
             search.clear()
         }
         if (filtered.length !== data.symbols.length) return ""
+        const candidate = data.symbols.find(r => r.size > 0 && r.size <= 65536 &&
+                                      !watches.some(w => w.name === r.name))
+        if (candidate) {
+            const before = watches
+            addWatch(candidate, "u8")
+            if (watches.length !== before.length + 1 || watches[watches.length-1].ref[0] < 0) return ""
+            watches = before
+        }
         return groups.map(g => g.length).join("/")
     }
     ColumnLayout {
@@ -38,12 +57,13 @@ ApplicationWindow {
             Label { textFormat: Text.PlainText; text: root.profile.name; font.pixelSize: 21; font.bold: true; color: "#e6edf6" }
             Label { textFormat: Text.PlainText; text: root.profile.target?.device || ""; color: "#62dfce" }
             Item { Layout.fillWidth: true }
-            Label { text: "离线浏览"; color: "#acbdd5" }
+            Label { text: "离线编辑"; color: "#acbdd5" }
+            Button { text: "另存副本"; onClicked: root.saveCopy() }
         }
         Label {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: root.data.warning || root.profile.target?.elf || "未配置 ELF"
+            text: root.notice || root.data.warning || root.profile.target?.elf || "未配置 ELF"
             color: root.data.warning ? "#ffb46a" : "#acbdd5"
             elide: Text.ElideMiddle
         }
@@ -52,7 +72,7 @@ ApplicationWindow {
                 id: tabs
                 Layout.fillWidth: true
                 currentIndex: root.profile.watch.length ? 0 : 1
-                TabButton { text: "监视  " + root.profile.watch.length }
+                TabButton { text: "监视  " + root.watches.length }
                 TabButton { text: "ELF 符号  " + root.data.symbols.length }
                 TabButton { text: "窗口  " + root.profile.windows.length }
             }
@@ -75,7 +95,7 @@ ApplicationWindow {
                 required property var modelData
                 required property int index
                 width: list.width
-                height: 38
+                height: 42
                 color: index % 2 ? "#172231" : "#1b293b"
                 RowLayout {
                     anchors.fill: parent
@@ -105,6 +125,26 @@ ApplicationWindow {
                         color: "#acbdd5"
                         textFormat: Text.PlainText
                         text: modelData.size === undefined ? "" : modelData.size + " B"
+                    }
+                    ComboBox {
+                        id: kind
+                        visible: tabs.currentIndex === 1
+                        Layout.preferredWidth: 83
+                        model: ["u8","i8","u16","i16","u32","i32","f32","f64"].filter(t =>
+                               modelData.size > 0 && modelData.size <= 65536 &&
+                               modelData.size % (Number(t.slice(1))/8) === 0)
+                    }
+                    Button {
+                        visible: tabs.currentIndex !== 2
+                        readonly property bool watched: root.watches.some(w => w.name === modelData.name)
+                        text: tabs.currentIndex === 0 ? "移除" : watched ? "已监视" : "添加"
+                        enabled: tabs.currentIndex === 0 || (!watched && kind.count > 0)
+                        onClicked: {
+                            if (tabs.currentIndex === 0) {
+                                root.watches = root.watches.filter(w => w !== modelData)
+                                root.notice = "已移除监视项"
+                            } else root.addWatch(modelData, kind.currentText)
+                        }
                     }
                 }
             }

@@ -553,3 +553,10 @@ desktop/src/project.rs 读取工程 JSON、解析相对 ELF 路径并将监视�
 交给 Project.qml 搜索浏览。缺失 ELF 时保留工程信息并显示诊断。native/src/symbols.rs
 由 PyO3 和独立程序共用。两个本地工程的监视项、符号和窗口计数与原版一致。
 当前为只读浏览，尚未恢复窗口实例、DWARF 成员、在线监视及工程保存。
+
+### 工程监视项编辑
+
+Project.qml 通过索引和手选类型提交变更，Rust 从原始快照构造同目录编号副本，
+保留旧监视项及未知配置，使用 create_new 防覆盖。serde_json 必须保留
+float_roundtrip，否则 UserCtl 的 win_secs 回读会出现末位偏差。已在临时目录中
+用原版加载器核对新增一项后的 watch、windows、target。尚未联动窗口内的变量引用。
