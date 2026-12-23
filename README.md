@@ -285,3 +285,16 @@ column after Index and Time. Use the top slider to zoom and the bottom slider
 to pan. The preview skips empty values and connects adjacent available samples.
 It uses the optional Rust extension or NumPy and never opens a probe.
 The standard desktop launcher is unchanged.
+
+### Standalone Rust + Qt Quick preview (Linux)
+
+Run `./desktop/run.sh` for demo channels or `./desktop/run.sh capture.csv`
+for a numeric LiveDebug export. Select a channel, hover to inspect a sample,
+zoom with the wheel and drag to pan. Empty cells are skipped and neighboring
+samples are connected. The file is loaded into memory. This offline executable
+does not use Python or connect to hardware.
+
+Requires Rust/Cargo, a C++17 compiler, Qt 6.5+ development tools, Quick,
+Quick Controls and Layouts. Set `QMAKE` to the Qt 6 qmake path if needed.
+Run `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./desktop/run.sh --smoke`
+for a headless render check.

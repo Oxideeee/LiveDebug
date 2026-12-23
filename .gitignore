@@ -8,3 +8,4 @@ venv/
 project/
 *.livedebug
 native/target/
+desktop/target/

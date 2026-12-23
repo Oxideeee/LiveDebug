@@ -1,0 +1,42 @@
+use std::{env, path::PathBuf, process::Command};
+
+fn query(key: &str) -> PathBuf {
+    let result = Command::new(env::var("QMAKE").unwrap_or_else(|_| "qmake6".into()))
+        .args(["-query", key])
+        .output()
+        .expect("Set QMAKE to Qt 6 qmake");
+    assert!(result.status.success(), "qmake query failed: {key}");
+    String::from_utf8(result.stdout).unwrap().trim().into()
+}
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=QMAKE");
+    for file in ["src/main.rs", "src/view.cpp", "src/view.h"] {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let include = query("QT_INSTALL_HEADERS");
+    let moc = query("QT_HOST_LIBEXECS").join("moc");
+    assert!(Command::new(moc)
+        .arg("src/view.cpp")
+        .arg("-o")
+        .arg(out.join("view.moc"))
+        .status()
+        .unwrap()
+        .success());
+    let mut build = cxx_build::bridge("src/main.rs");
+    build
+        .std("c++17")
+        .include(out)
+        .include(&include)
+        .file("src/view.cpp");
+    println!(
+        "cargo:rustc-link-search=native={}",
+        query("QT_INSTALL_LIBS").display()
+    );
+    for module in ["Quick", "Qml", "Gui", "Core"] {
+        build.include(include.join(format!("Qt{module}")));
+        println!("cargo:rustc-link-lib=Qt6{module}");
+    }
+    build.compile("quick_view");
+}

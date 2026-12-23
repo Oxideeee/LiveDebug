@@ -513,3 +513,20 @@ Qt 对照先检查两张画面像素一致。上述重绘耗时仅覆盖波形�
   仍需迁移工作区和旧布局恢复、实时采集、变量表、3D 联动、录制回放、MCP 等。
   逐项比对原版交互、配置、截图和性能，完成真机回归后才能合并 main。
   不修改单片机固件。
+
+### Rust + Qt Quick 第二阶段（独立桌面程序）
+
+- desktop 是独立 Cargo 工程。Rust 入口嵌入 Main.qml，recording.rs 解析 CSV、
+  按共同时间轴选取单通道窗口、查找最近原始采样并复用 native/src/envelope.rs。
+  选用 cxx 与薄 C++ Qt 层直接对接，便于管理 QQuickItem 生命周期及场景图节点，
+  暂未引入 CXX-Qt。view.cpp 在 RHI 下使用 QSGGeometryNode，软件后端使用 QPainter。
+- Linux 运行 ./desktop/run.sh [capture.csv]。本机使用 ~/.cache/ldqtdev 中的
+  Qt 6.9.2 开发文件和 Anaconda 同版本运行库。其他机器推荐完整 Qt 6 SDK，
+  QMAKE 指向 Qt 6 qmake。没有改变系统 Qt。构建产物 desktop/target 已忽略。
+- 测试用 cargo test --manifest-path desktop/Cargo.toml 和 cargo clippy --manifest-path
+  desktop/Cargo.toml --all-targets -- -D warnings，需上述 Qt 环境。--smoke
+  会切换通道、调整视窗并恢复首通道，检查最终帧波形颜色与游标读数。
+  已在 offscreen 软件模式及 QT_QUICK_BACKEND=rhi 的 NVIDIA OpenGL 下验证。
+- 当前只支持离线数值 CSV，文件整体加载且单次显示一路，暂无实时采集。
+  下一步验证多路叠加、坐标轴、百万点性能与操作一致性，再迁移工作区及采集。
+  Widgets 仍是正式入口，完整验收前不合并 main。

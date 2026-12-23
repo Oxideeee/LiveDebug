@@ -283,3 +283,13 @@ CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作�
 `python -m live_debug.qml_preview capture.csv --channel 1` 查看 Index、Time
 之后的第一个数据列。顶部滑块缩放，底部滑块平移。空值会被跳过，相邻有效点连线。
 预览使用可选 Rust 扩展或 NumPy，全程离线，不连接探针。原桌面启动方式保持不变。
+
+### 独立 Rust + Qt Quick 预览（Linux）
+
+运行 `./desktop/run.sh` 查看演示通道，或运行 `./desktop/run.sh capture.csv`
+加载 LiveDebug 数值导出文件。下拉框切换通道，悬停查看采样值，滚轮缩放、拖动平移。
+文件整体载入内存，跳过空单元格并连接相邻有效点。独立程序不依赖 Python，不连接硬件。
+
+需要 Rust/Cargo、C++17 编译器、Qt 6.5+ 开发工具及 Quick、Quick Controls、Layouts。
+可用 `QMAKE` 指定 Qt 6 qmake 路径。无桌面时运行
+`QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./desktop/run.sh --smoke` 验证绘制。
