@@ -83,9 +83,48 @@ pub fn is_elf(path: &Path) -> bool {
 pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
     use std::io::Write;
     let mut input: Value = serde_json::from_str(snapshot)?;
-    let plan: Vec<(usize, String)> = serde_json::from_str(edits)?;
+    let patch: Value = serde_json::from_str(edits)?;
+    let plan: Vec<(usize, String)> =
+        serde_json::from_value(patch.get("watch").unwrap_or(&patch).clone())?;
     let source = PathBuf::from(input["source"].as_str().ok_or("missing source")?);
     let mut profile = input["profile"].take();
+    if !patch["layout"].is_null() {
+        let layout = patch["layout"].as_array().ok_or("invalid layout")?;
+        let windows = profile["windows"].as_array_mut().ok_or("missing windows")?;
+        if windows.len() != layout.len() {
+            return Err("window count changed".into());
+        }
+        for (window, entry) in windows.iter_mut().zip(layout) {
+            let zone = &entry["snap_zone"];
+            let rect: [i32; 4] = serde_json::from_value(entry["float_rect"].clone())?;
+            if !window.is_object()
+                || rect[2] <= 0
+                || rect[3] <= 0
+                || !entry["active"].is_boolean()
+                || !entry["minimized"].is_boolean()
+                || !(zone.is_null()
+                    || matches!(
+                        zone.as_str(),
+                        Some(
+                            "full"
+                                | "left"
+                                | "right"
+                                | "top"
+                                | "bottom"
+                                | "tl"
+                                | "tr"
+                                | "bl"
+                                | "br"
+                        )
+                    ))
+            {
+                return Err("invalid window geometry".into());
+            }
+            for key in ["snap_zone", "float_rect", "active", "minimized"] {
+                window[key] = entry[key].clone();
+            }
+        }
+    }
     let mut watches = Vec::new();
     for (index, kind) in plan {
         if kind.is_empty() {
@@ -184,7 +223,14 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     let snapshot=json!({"profile":profile,"source":source,"symbols":[{"name":"speed","size":8,"addr":"0x20000000"}]}).to_string();
     assert!(save_copy(&snapshot, r#"[[0,"bad"]]"#).is_err());
     let first = save_copy(&snapshot, r#"[[0,""],[0,"f32"]]"#).unwrap();
-    let second = save_copy(&snapshot, "[]").unwrap();
+    let second = save_copy(&snapshot,r#"{"watch":[],"layout":[{"snap_zone":"br","float_rect":[1,2,400,300],"active":true,"minimized":false}]}"#).unwrap();
+    let changed: Value = serde_json::from_reader(std::fs::File::open(&second).unwrap()).unwrap();
+    assert_eq!(
+        changed["windows"][0]["state"],
+        profile["windows"][0]["state"]
+    );
+    assert_eq!(changed["windows"][0]["snap_zone"], "br");
+    assert!(save_copy(&snapshot, r#"{"watch":[],"layout":[]}"#).is_err());
     assert_ne!(first, second);
     let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
     assert_eq!(saved["windows"], profile["windows"]);

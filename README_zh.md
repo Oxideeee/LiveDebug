@@ -319,3 +319,7 @@ Linux 下使用 `./desktop/run.sh --monitor=jlink:序列号 capture.livedebug`�
 将序列号替换为 USB 数字序列号。该入口使用本机
 `/opt/SEGGER/JLink/libjlinkarm.so`，按 4 MHz SWD 只读采集 STM32F407IG，
 不额外插入延时。Hz 统计最近一秒的采样次数，含重复值。连接前请确认 ELF 与板上固件一致。
+
+“窗口”页支持预览工程布局。拖动标题可浮动或贴边吸附，双击切换全屏，
+拖动右下角调整尺寸。顶部窗口按钮可恢复最小化面板。另存副本会保存布局。
+此离线编辑页展示窗口配置，尚未嵌入实时波形或 3D 渲染。

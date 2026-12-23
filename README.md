@@ -330,3 +330,8 @@ installed SEGGER library at `/opt/SEGGER/JLink/libjlinkarm.so`. Replace SERIAL
 with the numeric USB serial. This read-only STM32F407IG mode requests 4 MHz
 SWD and polls without an added delay. Hz measures samples per second over
 the last second, including repeated values. Confirm the ELF matches the board.
+
+The Windows tab previews the saved layout. Drag a title to float or snap,
+double-click to maximize, or resize from the lower right. Use the window
+buttons to restore minimized panels. Save Copy preserves the adjusted layout.
+This offline editor shows panel metadata, without live plots or 3D rendering.

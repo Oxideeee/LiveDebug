@@ -587,3 +587,10 @@ desktop/src/jlink.rs 在采集线程打开、读取和释放 SEGGER 会话。仅
 Gimbal 的 uwTick 单通道，release、DISPLAY=:1、xcb、OpenGL，三次独立 --smoke
 在约 1.5 秒后测得最近一秒 4682、4668、4649 次/秒。每次检查绘图区像素并用
 fuser 验证 USB 释放。仅为短时轮询结果，不代表不重复数据率、渲染帧率或长时稳定性。
+
+### 工程布局编辑
+
+Project.qml 按 Widgets 的九种 snap_zone 和 4 像素间距计算停靠几何，支持浮动、
+右下角缩放、最小化、还原及重置。project.rs 按原窗口顺序仅合并 snap_zone、
+float_rect、minimized、active 四个字段。原版加载器已回读临时 UserCtl 副本，
+确认仅指定的停靠区域发生变化。下一步应让窗口承载真实数据视图。
