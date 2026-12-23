@@ -14,31 +14,37 @@ ApplicationWindow {
     title: "LiveDebug · Rust / Qt Quick"
     color: "#101620"
 
+    required property QtObject recording
+    required property real startTime
+    required property real duration
+    readonly property real span: duration / zoom.value
+    readonly property real leftTime: startTime + pan.value * (duration - span)
+    readonly property var colors: ["#62dfce", "#ffb46a", "#b8a2ff", "#f085ad"]
+    property real marker: NaN
+    property int revision: 0
     function refresh() {
-        wave.select(channel.currentIndex, zoom.value, pan.value)
-        readout.text = wave.sample(pointer.mouseX / wave.width)
+        for (let i = 0; i < waves.count; ++i) {
+            const w = waves.itemAt(i)
+            if (w && w.visible) w.select(w.channel, zoom.value, pan.value)
+        }
+        ++revision
     }
+    function resetView() { zoom.value = 1; pan.value = 0; marker = NaN; refresh() }
+    function exercise() { zoom.value = 4; pan.value = 0.5; refresh() }
+    function firstSample() { return waves.itemAt(0).sample(0.5) }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 20
-        spacing: 14
+        anchors.margins: 18
+        spacing: 10
         RowLayout {
             Label { text: "LiveDebug"; color: "#e6edf6"; font.bold: true; font.pixelSize: 19 }
-            ComboBox {
-                id: channel
-                Layout.preferredWidth: 180
-                model: root.channels
-                onActivated: root.refresh()
-            }
             Label {
-                id: readout
                 Layout.fillWidth: true
-                elide: Text.ElideRight
-                color: "#c9d9ed"
-                visible: pointer.containsMouse
+                color: "#acbdd5"
+                text: isNaN(root.marker) ? "右键设置时间标记" :
+                      "Δt " + (root.leftTime + pointer.mouseX / pointer.width * root.span - root.marker).toPrecision(6) + " s"
             }
-            Item { Layout.fillWidth: true; visible: !pointer.containsMouse }
             Label { text: zoom.value + "×"; color: "#c9d9ed" }
             Slider {
                 id: zoom
@@ -48,68 +54,152 @@ ApplicationWindow {
                 Layout.preferredWidth: 130
                 onMoved: root.refresh()
             }
-            Button {
-                text: "1×"
-                onClicked: { zoom.value = 1; pan.value = 0; root.refresh() }
-            }
+            Button { text: "1×"; onClicked: root.resetView() }
         }
-        Rectangle {
+        RowLayout {
             Layout.fillHeight: true
-            Layout.fillWidth: true
-            color: "#172231"
-            clip: true
-            Repeater {
-                model: 9
+            ColumnLayout {
+                Layout.preferredWidth: 205
+                Layout.maximumWidth: 205
+                Label { text: "通道  ·  独立纵轴"; color: "#acbdd5" }
+                Repeater {
+                    id: controls
+                    model: Math.min(4, root.channels.length)
+                    ColumnLayout {
+                        required property int index
+                        readonly property int channel: selector.currentIndex
+                        readonly property bool active: enabledBox.checked
+                        RowLayout {
+                            CheckBox {
+                                id: enabledBox
+                                checked: true
+                                enabled: index > 0
+                                onToggled: Qt.callLater(root.refresh)
+                            }
+                            ComboBox {
+                                id: selector
+                                Layout.preferredWidth: 155
+                                model: root.channels
+                                currentIndex: index
+                                onActivated: root.refresh()
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            color: root.colors[index]
+                            text: {
+                                const w = waves.itemAt(index)
+                                const tick = root.revision
+                                return active && w ? w.sample(pointer.containsMouse ? pointer.mouseX / pointer.width : 0.5) : ""
+                            }
+                        }
+                    }
+                }
+                Item { Layout.fillHeight: true }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
                 Rectangle {
-                    required property int index
-                    width: 1; height: parent.height
-                    x: parent.width*(index+1)/10
-                    color: "#28394c"
+                    Layout.fillHeight: true
+                    Layout.fillWidth: true
+                    color: "#172231"
+                    objectName: "plot"
+                    clip: true
+                    Repeater {
+                        model: 9
+                        Rectangle {
+                            required property int index
+                            width: 1; height: parent.height
+                            x: parent.width*(index+1)/10
+                            color: "#28394c"
+                        }
+                    }
+                    Repeater {
+                        model: 9
+                        Rectangle {
+                            required property int index
+                            height: 1; width: parent.width
+                            y: parent.height*(index+1)/10
+                            color: "#28394c"
+                        }
+                    }
+                    Repeater {
+                        id: waves
+                        model: controls.count
+                        Wave {
+                            required property int index
+                            readonly property var control: controls.itemAt(index)
+                            readonly property int channel: control ? control.channel : index
+                            visible: control ? control.active : true
+                            anchors.fill: parent
+                            Component.onCompleted: {
+                                attach(root.recording, root.colors[index])
+                                select(channel, zoom.value, pan.value)
+                            }
+                        }
+                    }
+                    Rectangle {
+                        visible: !isNaN(root.marker)
+                        x: visible ? (root.marker-root.leftTime)/root.span*parent.width : 0
+                        width: 1; height: parent.height
+                        color: "#ffb46a"
+                    }
+                    Rectangle {
+                        visible: pointer.containsMouse
+                        x: pointer.mouseX
+                        width: 1; height: parent.height
+                        color: "#9cb2cc"
+                    }
+                    MouseArea {
+                        id: pointer
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        property real origin
+                        property real startPan
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onPressed: event => {
+                            if (event.button === Qt.RightButton) {
+                                root.marker = root.leftTime + mouseX / width * root.span
+                            }
+                            origin = mouseX
+                            startPan = pan.value
+                        }
+                        onPositionChanged: {
+                            if ((pressedButtons & Qt.LeftButton) && zoom.value > 1) {
+                                pan.value = startPan + (origin-mouseX)/width/(zoom.value-1)
+                                root.refresh()
+                            }
+                        }
+                        onWheel: event => {
+                            const x = event.x/width
+                            const t = pan.value*(1-1/zoom.value) + x/zoom.value
+                            zoom.value = Math.round(zoom.value*(event.angleDelta.y > 0 ? 2 : 0.5))
+                            pan.value = zoom.value > 1 ? (t*zoom.value-x)/(zoom.value-1) : 0
+                            root.refresh()
+                        }
+                    }
+                }
+                RowLayout {
+                    Repeater {
+                        model: 3
+                        Label {
+                            required property int index
+                            Layout.fillWidth: true
+                            horizontalAlignment: [Text.AlignLeft, Text.AlignHCenter, Text.AlignRight][index]
+                            color: "#acbdd5"
+                            text: (root.leftTime + root.span * index / 2).toPrecision(6) + " s"
+                        }
+                    }
+                }
+                Slider {
+                    id: pan
+                    Layout.fillWidth: true
+                    enabled: zoom.value > 1
+                    onMoved: root.refresh()
                 }
             }
-            Repeater {
-                model: 9
-                Rectangle {
-                    required property int index
-                    height: 1; width: parent.width
-                    y: parent.height*(index+1)/10
-                    color: "#28394c"
-                }
-            }
-            Wave { id: wave; anchors.fill: parent }
-            Rectangle {
-                visible: pointer.containsMouse
-                x: pointer.mouseX
-                width: 1; height: parent.height
-                color: "#9cb2cc"
-            }
-            MouseArea {
-                id: pointer
-                anchors.fill: parent
-                hoverEnabled: true
-                property real origin
-                property real startPan
-                onPressed: { origin = mouseX; startPan = pan.value }
-                onPositionChanged: {
-                    if (pressed && zoom.value > 1) {
-                        pan.value = startPan + (origin-mouseX)/width/(zoom.value-1)
-                        root.refresh()
-                    } else readout.text = wave.sample(mouseX/width)
-                }
-                onWheel: event => {
-                    const x = event.x/width
-                    const t = pan.value*(1-1/zoom.value) + x/zoom.value
-                    zoom.value = Math.round(zoom.value*(event.angleDelta.y > 0 ? 2 : 0.5))
-                    pan.value = zoom.value > 1 ? (t*zoom.value-x)/(zoom.value-1) : 0
-                    root.refresh()
-                }
-            }
-        }
-        Slider {
-            id: pan
-            Layout.fillWidth: true
-            enabled: zoom.value > 1
-            onMoved: root.refresh()
         }
     }
+    Component.onCompleted: Qt.callLater(refresh)
 }

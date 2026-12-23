@@ -12,10 +12,22 @@ static QString text(const rust::String &s) {
     return QString::fromUtf8(s.data(), s.size());
 }
 
+class Source : public QObject {
+    Q_OBJECT
+public:
+    explicit Source(const Recording &recording) : data(recording) {}
+    const Recording &data;
+};
+
 class Wave : public QQuickPaintedItem {
     Q_OBJECT
 public:
-    const Recording *data = nullptr;
+    Q_INVOKABLE void attach(QObject *object, QColor tint) {
+        auto source = qobject_cast<Source *>(object);
+        if (!source) return;
+        data = &source->data;
+        color = tint;
+    }
     Q_INVOKABLE void select(int channel, double zoom, double pan) {
         index = channel;
         scale = zoom;
@@ -65,6 +77,7 @@ protected:
         return node;
     }
 private:
+    const Recording *data = nullptr;
     QColor color{"#62dfce"};
     QPolygonF line;
     int index = 0;
@@ -77,35 +90,49 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
     char *argv[] = {name, nullptr};
     QGuiApplication app(argc, argv);
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
+    Source recording(*data);
     QQmlApplicationEngine engine;
     QStringList channels;
     for (const auto &s : data->names()) channels << text(s);
-    engine.setInitialProperties({{"channels", channels}});
+    engine.setInitialProperties({{"channels", channels},
+                                 {"recording", QVariant::fromValue<QObject *>(&recording)},
+                                 {"startTime", data->start_time()}, {"duration", data->duration()}});
     engine.loadData(QByteArray(source.data(), source.size()));
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
-    auto wave = window->findChild<Wave *>();
-    if (!wave) return 1;
-    wave->data = &*data;
-    wave->refresh();
     if (smoke) {
-        // Exercise the same selection and viewport callbacks as the controls.
-        QTimer::singleShot(100, window, [wave, count = channels.size()] {
-            wave->select(count - 1, 4, 0.5);
+        QTimer::singleShot(100, window, [window] {
+            QMetaObject::invokeMethod(window, "exercise");
         });
-        QTimer::singleShot(250, window, [wave] { wave->select(0, 1, 0); });
-        QTimer::singleShot(550, window, [window, wave] {
+        QTimer::singleShot(250, window, [window] {
+            QMetaObject::invokeMethod(window, "resetView");
+        });
+        auto check = new QTimer(window);
+        check->setInterval(200);
+        QObject::connect(check, &QTimer::timeout, window, [window, check] {
+            auto plot = window->findChild<QQuickItem *>("plot");
+            if (!plot) return QCoreApplication::exit(1);
             const auto image = window->grabWindow();
+            const auto bounds = plot->mapRectToScene(plot->boundingRect());
+            const auto area = QRectF(bounds.topLeft() * image.devicePixelRatio(),
+                                     bounds.size() * image.devicePixelRatio()).toAlignedRect()
+                                     .intersected(image.rect());
             int pixels = 0;
-            for (int y = 0; y < image.height(); ++y)
-                for (int x = 0; x < image.width(); ++x) {
+            for (int y = area.top(); y <= area.bottom(); ++y)
+                for (int x = area.left(); x <= area.right(); ++x) {
                     auto c = image.pixelColor(x, y);
                     if (c.green() > 155 && c.green() - c.red() > 60) ++pixels;
                 }
+            if (!pixels) return;
+            check->stop();
             qInfo() << "Wave pixels:" << pixels << "API:" << window->rendererInterface()->graphicsApi();
-            QCoreApplication::exit(pixels && !wave->sample(0.5).isEmpty() ? 0 : 1);
+            QVariant sample;
+            QMetaObject::invokeMethod(window, "firstSample", Q_RETURN_ARG(QVariant, sample));
+            QCoreApplication::exit(pixels && !sample.toString().isEmpty() ? 0 : 1);
         });
+        QTimer::singleShot(350, check, [check] { check->start(); });
+        QTimer::singleShot(3500, window, [] { QCoreApplication::exit(1); });
     }
     return app.exec();
 }

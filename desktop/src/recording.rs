@@ -91,6 +91,13 @@ impl Recording {
         })
     }
 
+    pub fn start_time(&self) -> f64 {
+        self.start
+    }
+    pub fn duration(&self) -> f64 {
+        self.end - self.start
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.channels.iter().map(|c| c.name.clone()).collect()
     }

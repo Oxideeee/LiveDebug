@@ -11,6 +11,8 @@ mod ffi {
     }
     extern "Rust" {
         type Recording;
+        fn start_time(&self) -> f64;
+        fn duration(&self) -> f64;
         fn names(&self) -> Vec<String>;
         fn points(&self, channel: usize, width: usize, zoom: f64, pan: f64) -> Vec<Point>;
         fn cursor(&self, channel: usize, zoom: f64, pan: f64, fraction: f64) -> String;

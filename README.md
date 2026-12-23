@@ -298,3 +298,7 @@ Requires Rust/Cargo, a C++17 compiler, Qt 6.5+ development tools, Quick,
 Quick Controls and Layouts. Set `QMAKE` to the Qt 6 qmake path if needed.
 Run `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./desktop/run.sh --smoke`
 for a headless render check.
+
+The standalone viewer overlays up to four channels, each scaled independently.
+Right-click to pin a time reference and move the pointer to measure the time
+difference. The 1× button resets the viewport and clears the reference.

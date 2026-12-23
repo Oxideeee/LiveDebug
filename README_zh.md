@@ -293,3 +293,6 @@ CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作�
 需要 Rust/Cargo、C++17 编译器、Qt 6.5+ 开发工具及 Quick、Quick Controls、Layouts。
 可用 `QMAKE` 指定 Qt 6 qmake 路径。无桌面时运行
 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./desktop/run.sh --smoke` 验证绘制。
+
+独立查看器支持最多四路波形叠加，各路纵轴独立缩放。右键固定时间标记，
+移动鼠标查看时间差。点击 1× 可重置视窗并清除标记。
