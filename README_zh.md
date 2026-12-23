@@ -301,3 +301,7 @@ CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作�
 运行重新采集。仅显式传入 `--swd=STM32F407IG,VID:PID:SERIAL,0x20000000`
 才启用实验性 probe-rs 后端。地址可用逗号分隔，支持读取 1–64 个对齐的 SRAM
 无符号 32 位字，SWD 时钟设为 4 MHz。仅供空闲测试板使用，尚待真机验证。
+
+通过 `./desktop/run.sh project/UserCtl.livedebug` 离线浏览工程（路径可替换）。
+预览会解析工程中的 ELF 路径，列出监视项、全局及弱符号和已保存窗口。
+也可直接打开 ELF 或 AXF。此视图不会连接探针或修改工程。

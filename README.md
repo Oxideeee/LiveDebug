@@ -308,3 +308,8 @@ the last ten seconds visible and Run starts a fresh capture. Only explicit
 `--swd=STM32F407IG,VID:PID:SERIAL,0x20000000` enables the experimental
 probe-rs backend. It reads 1–64 comma-separated aligned SRAM words as u32
 at 4 MHz SWD. Use an idle test board only. Hardware validation is pending.
+
+Open a project offline with `./desktop/run.sh project/UserCtl.livedebug`
+(substitute your own path). The preview resolves the project's ELF path and
+lists watches, global/weak symbols and saved windows. You can also open an ELF
+or AXF directly. This view does not attach a probe or modify the project.

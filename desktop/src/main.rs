@@ -1,7 +1,10 @@
 #[path = "../../native/src/envelope.rs"]
 mod envelope;
+mod project;
 mod recording;
 mod stream;
+#[path = "../../native/src/symbols.rs"]
+mod symbols;
 use recording::Recording;
 
 #[cxx::bridge]
@@ -23,6 +26,7 @@ mod ffi {
     }
     unsafe extern "C++" {
         include!("livedebug-quick/src/view.h");
+        fn run_project(json: &str, source: &str, smoke: bool) -> i32;
         fn run_view(data: Box<Recording>, source: &str, smoke: bool) -> i32;
     }
 }
@@ -35,6 +39,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             smoke = true;
         } else if path.replace(arg).is_some() {
             return Err("usage: livedebug-quick [--smoke] [capture.csv]".into());
+        }
+    }
+    if let Some(p) = path.as_deref().map(std::path::Path::new) {
+        if project::is_elf(p)
+            || p.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("livedebug"))
+        {
+            let data = project::load(p).map_err(|e| e.to_string())?;
+            if ffi::run_project(&data, include_str!("Project.qml"), smoke) != 0 {
+                return Err("project viewer failed".into());
+            }
+            return Ok(());
         }
     }
     let data = match path {

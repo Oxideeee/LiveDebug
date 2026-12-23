@@ -6,6 +6,7 @@ mod envelope;
 #[cfg(feature = "probe-rs")]
 mod probe;
 mod sampling;
+mod symbols;
 mod wave;
 
 #[pymodule]

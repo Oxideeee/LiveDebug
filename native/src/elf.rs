@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type Slice<'a> = EndianSlice<'a, RunTimeEndian>;
-type Symbol = (String, u64, u64, &'static str);
+use crate::symbols::Symbol;
 type Function = (u64, u64, String);
 type Line = (u64, String, u64);
 
@@ -30,38 +30,7 @@ fn read_elf<T: Send>(
 
 #[pyfunction]
 fn elf_symbols(py: Python<'_>, path: PathBuf) -> PyResult<Vec<Symbol>> {
-    read_elf(py, path, |file| {
-        let dynamic = file.section_by_name(".symtab").is_none();
-        if dynamic && file.section_by_name(".dynsym").is_none() {
-            return Err("no ELF symbol table".into());
-        }
-        let mut result = Vec::new();
-        let mut seen = HashSet::new();
-        for symbol in if dynamic {
-            file.dynamic_symbols()
-        } else {
-            file.symbols()
-        } {
-            let SymbolFlags::Elf { st_info, .. } = symbol.flags() else {
-                continue;
-            };
-            if !matches!(st_info & 0x0f, elf::STT_OBJECT | elf::STT_NOTYPE) {
-                continue;
-            }
-            let binding = match st_info >> 4 {
-                elf::STB_GLOBAL => "STB_GLOBAL",
-                elf::STB_WEAK => "STB_WEAK",
-                _ => continue,
-            };
-            let addr = symbol.address();
-            let size = symbol.size();
-            let name = symbol.name()?;
-            if !name.is_empty() && (addr != 0 || size != 0) && seen.insert((name, addr)) {
-                result.push((name.to_owned(), addr, size, binding));
-            }
-        }
-        Ok(result)
-    })
+    read_elf(py, path, crate::symbols::parse)
 }
 
 fn read_dwarf<T>(

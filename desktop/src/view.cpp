@@ -142,3 +142,25 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
     return app.exec();
 }
 #include "view.moc"
+
+int run_project(rust::Str json, rust::Str source, bool smoke) {
+    int argc = 1;
+    char name[] = "livedebug-quick";
+    char *argv[] = {name, nullptr};
+    QGuiApplication app(argc, argv);
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{"snapshot", QString::fromUtf8(json.data(), json.size())}});
+    engine.loadData(QByteArray(source.data(), source.size()));
+    if (engine.rootObjects().isEmpty()) return 1;
+    auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (!window) return 1;
+    if (smoke) {
+        QTimer::singleShot(350, window, [window] {
+            QVariant result;
+            QMetaObject::invokeMethod(window, "exercise", Q_RETURN_ARG(QVariant, result));
+            qInfo() << "Project counts:" << result;
+            QCoreApplication::exit(!result.toString().isEmpty() && !window->grabWindow().isNull() ? 0 : 1);
+        });
+    }
+    return app.exec();
+}
