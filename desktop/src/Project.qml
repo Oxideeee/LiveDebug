@@ -352,58 +352,121 @@ ApplicationWindow {
                                 onExited: root.fraction = 1
                             }
                             Canvas {
-                                id: cube
+                                id: scene
                                 visible: body.pose
                                 anchors.fill: parent
-                                readonly property var obj: body.stateData.pose_objects?.[body.stateData.pose_sel || 0]
-                                readonly property var indices: [0,1,2,3].map(i =>
-                                    root.names.indexOf(obj?.q ? obj.q+"["+i+"]" : obj?.[["qw","qx","qy","qz"][i]]))
-                                property bool valid: false
+                                property int drawn: 0
+                                property real az: body.stateData.az ?? 0
+                                property real el: body.stateData.el ?? 0
+                                property real zoom: 1
+                                readonly property var modes: ({
+                                    "四元数 (wxyz)":"q1", "四元数 (单变量 wxyz)":"q1",
+                                    "四元数 (W·X·Y·Z)":"q4", "四元数 (WXYZ 分量)":"q4",
+                                    "欧拉角 (RYP)":"e1", "欧拉角 (单变量 RYP)":"e1",
+                                    "欧拉角 (R·Y·P)":"e3", "欧拉角 (ROLL·YAW·PITCH)":"e3",
+                                    "旋转矩阵 (3×3)":"r9", "旋转矩阵 (9 个 f32)":"r9",
+                                    "齐次矩阵 (4×4)":"m4", "4×4 齐次矩阵 HTM (16 个 f32)":"m4"
+                                })
+                                function scalar(name) {
+                                    if (!name) return -1
+                                    const i = root.names.indexOf(name)
+                                    return i >= 0 ? i : root.names.indexOf(name+"[0]")
+                                }
+                                function bindObject(obj) {
+                                    const mode = modes[obj.mode] || obj.mode || "q1"
+                                    const field = ({q1:"q", e1:"e", r9:"r9", m4:"m4"})[mode]
+                                    const keys = mode === "q4" ? ["qw","qx","qy","qz"] : ["roll","yaw","pitch"]
+                                    const indices = []
+                                    if (field) {
+                                        const count = ({q1:4,e1:3,r9:9,m4:16})[mode]
+                                        for (let i=0;i<count;i++)
+                                            indices.push(root.names.indexOf(obj[field]+"["+i+"]"))
+                                    } else if (keys.some(k => obj[k])) {
+                                        for (const key of keys) indices.push(obj[key] ? scalar(obj[key]) : -2)
+                                    }
+                                    return {obj, mode, indices, pos:["px","py","pz"].map(k => scalar(obj[k]))}
+                                }
+                                readonly property var bindings: (body.stateData.pose_objects || []).slice(0,10).map(o => bindObject(o))
+                                function solve(binding) {
+                                    const v = binding.indices.map(i => i === -2 ? 0 : i < 0 ? NaN : root.recording.at(i,root.fraction))
+                                    let m = root.recording.rotation(binding.mode,v)
+                                    if (!m.length && binding.pos.some(i => i>=0)) m = [1,0,0,0,1,0,0,0,1,0,0,0]
+                                    if (!m.length) return null
+                                    for (let i=0;i<3;i++) {
+                                        if (binding.pos[i]>=0) m[9+i]=root.recording.at(binding.pos[i],root.fraction)
+                                    }
+                                    return m.every(isFinite) ? m : null
+                                }
                                 Connections {
                                     target: root
-                                    function onTickChanged() { if (cube.visible) cube.requestPaint() }
-                                    function onFractionChanged() { if (cube.visible) cube.requestPaint() }
+                                    function onTickChanged() { if (scene.visible) scene.requestPaint() }
+                                    function onFractionChanged() { if (scene.visible) scene.requestPaint() }
                                 }
                                 onVisibleChanged: if (visible) requestPaint()
+                                MouseArea {
+                                    anchors.fill: parent
+                                    property point last
+                                    onPressed: last = Qt.point(mouseX,mouseY)
+                                    onPositionChanged: {
+                                        if (!pressed) return
+                                        scene.az += (mouseX-last.x)*0.5
+                                        scene.el = Math.max(-90,Math.min(90,scene.el+(mouseY-last.y)*0.5))
+                                        last = Qt.point(mouseX,mouseY)
+                                        scene.requestPaint()
+                                    }
+                                    onWheel: event => {
+                                        scene.zoom = Math.max(0.05,Math.min(50,scene.zoom*(event.angleDelta.y>0?1.15:1/1.15)))
+                                        scene.requestPaint()
+                                    }
+                                }
                                 onPaint: {
                                     const ctx=getContext("2d")
                                     ctx.clearRect(0,0,width,height)
-                                    const q=indices.map(i=>i<0 ? NaN : root.recording.at(i,root.fraction))
-                                    const norm=Math.sqrt(q.reduce((n,v)=>n+v*v,0))
-                                    valid=isFinite(norm) && norm>1e-10 && obj?.mode==="四元数 (wxyz)"
-                                    if (!valid) return
-                                    const w=q[0]/norm, x=q[1]/norm, y=q[2]/norm, z=q[3]/norm
-                                    const scale=Math.min(width,height)*0.25
-                                    const vertices=[]
-                                    for (let i=0;i<8;i++) {
-                                        const a=i&1?1:-1, b=i&2?1:-1, c=i&4?1:-1
-                                        const u=2*(y*c-z*b), v=2*(z*a-x*c), t=2*(x*b-y*a)
-                                        vertices.push([width/2+scale*(a+w*u+y*t-z*v),
-                                                       height/2-scale*(b+w*v+z*u-x*t),c+w*t+x*v-y*u])
-                                    }
                                     const faces=[[0,2,6,4],[1,3,7,5],[0,1,5,4],[2,3,7,6],[0,1,3,2],[4,5,7,6]]
                                     const palette=["#265776","#61dcca","#a54f48","#ff9961","#524881","#a39df7"]
-                                    const depth=f=>f.reduce((sum,i)=>sum+vertices[i][2],0)
-                                    const order=[0,1,2,3,4,5].sort((i,j)=>depth(faces[i])-depth(faces[j]))
-                                    ctx.strokeStyle="#102232"
-                                    for (const k of order) {
+                                    const ca=Math.cos(az*Math.PI/180), sa=Math.sin(az*Math.PI/180)
+                                    const ce=Math.cos(el*Math.PI/180), se=Math.sin(el*Math.PI/180)
+                                    const scale=Math.min(width,height)*zoom
+                                    const polygons=[]
+                                    for (const binding of bindings) {
+                                        const m=solve(binding)
+                                        if (!m) continue
+                                        const obj=binding.obj
+                                        const half=(Number(obj.size)||0.5)/2
+                                        const vertices=[]
+                                        for (let i=0;i<8;i++) {
+                                            const a=i&1?half:-half, b=i&2?half:-half, c=i&4?half:-half
+                                            const x=m[0]*a+m[1]*b+m[2]*c+m[9]
+                                            const y=m[3]*a+m[4]*b+m[5]*c+m[10]
+                                            const z=m[6]*a+m[7]*b+m[8]*c+m[11]
+                                            const d=ca*x+sa*y
+                                            vertices.push([width/2+scale*(ca*y-sa*x),height/2-scale*(ce*z-se*d),ce*d+se*z])
+                                        }
+                                        faces.forEach((face,k)=>{
+                                            const points=face.map(i=>vertices[i])
+                                            polygons.push({points,depth:points.reduce((sum,p)=>sum+p[2],0),
+                                                           color:obj.color||palette[k],solid:obj.fill!=="边框"})
+                                        })
+                                    }
+                                    drawn=polygons.length/6
+                                    polygons.sort((a,b)=>a.depth-b.depth)
+                                    for (const poly of polygons) {
                                         ctx.beginPath()
-                                        faces[k].forEach((i,j)=>{
-                                            const p=vertices[i]
+                                        poly.points.forEach((p,j)=>{
                                             if (j) ctx.lineTo(p[0],p[1])
                                             else ctx.moveTo(p[0],p[1])
                                         })
                                         ctx.closePath()
-                                        ctx.fillStyle=palette[k]
-                                        ctx.fill()
+                                        ctx.strokeStyle=poly.solid?"#102232":poly.color
+                                        if (poly.solid) {ctx.fillStyle=poly.color;ctx.fill()}
                                         ctx.stroke()
                                     }
                                 }
                             }
                             Label {
                                 anchors.centerIn: parent
-                                visible: (body.pose && !cube.valid) || (body.wave && !body.bound.length)
-                                text: body.wave ? "无匹配通道" : "等待有效的 wxyz 四元数"
+                                visible: (body.pose && !scene.drawn) || (body.wave && !body.bound.length)
+                                text: body.wave ? "无匹配通道" : "等待有效姿态或位移数据"
                                 color: "#acbdd5"
                             }
                         }

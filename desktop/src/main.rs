@@ -4,6 +4,8 @@ mod dwarf;
 mod envelope;
 mod jlink;
 mod layout;
+mod pose;
+use pose::transform;
 mod project;
 mod recording;
 mod stream;
@@ -20,6 +22,7 @@ mod ffi {
         y: f32,
     }
     extern "Rust" {
+        fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;
         fn at(&self, index: usize, fraction: f64) -> f64;

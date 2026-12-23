@@ -602,3 +602,11 @@ float_rect、minimized、active 四个字段。原版加载器已回读临时 Us
 pose_sel 选择 wxyz 数组或四个分量，归一化后投影到 Canvas。临时双窗工程已检查
 模拟绘制，Gimbal uwTick 已在 xcb 真实桌面通过 J-Link 只读工作区启动测试。
 当前按十秒滚动缓存独立缩放，未还原所有波形样式、模型导入和多对象场景。
+
+### 多对象姿态
+
+desktop/src/pose.rs 输出行主序旋转矩阵和位移，支持 q1/q4/e1/e3/r9/m4。
+Project.qml 映射原版模式及旧名称，显式位移覆盖齐次矩阵对应分量。已用原版
+quat_to_matrix 和 euler_ryp_to_matrix 的输出做数值对照，临时工程验证双对象绘制。
+当前使用 Canvas 按面平均深度排序，交叉遮挡可能不准确。视角调整仅本次有效，
+模型、轨迹与跟随尚未迁移。

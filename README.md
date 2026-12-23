@@ -340,3 +340,8 @@ Add `--workspace` to a project monitor command to use saved windows, e.g.
 `./desktop/run.sh --workspace --monitor=demo project/UserCtl.livedebug`.
 Restore a minimized pose panel with its toolbar button. Hover over a plot to
 inspect the synchronized wxyz cube. The watch list is fixed at launch.
+
+Pose windows support up to ten cube objects, solid or wireframe, with wxyz
+quaternions, roll/yaw/pitch in degrees, row-major 3×3 or 4×4 matrices and
+position channels. Drag to orbit and scroll to zoom. External meshes are
+currently represented by cubes.

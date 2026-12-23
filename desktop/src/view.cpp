@@ -19,6 +19,14 @@ public:
     Recording &data;
     Q_INVOKABLE QString pump() { return text(data.pump()); }
     Q_INVOKABLE void run(bool enabled) { data.run(enabled); }
+    Q_INVOKABLE QVariantList rotation(const QString &mode, const QVariantList &values) const {
+        std::vector<double> input;
+        for (const auto &value : values) input.push_back(value.toDouble());
+        QVariantList result;
+        for (double x : transform(mode.toStdString(), rust::Slice<const double>(input.data(), input.size())))
+            result.append(x);
+        return result;
+    }
     Q_INVOKABLE double at(int i, double f) const { return data.at(i,f); }
     Q_INVOKABLE double rate() const { return data.rate(); }
     Q_INVOKABLE double start() const { return data.start_time(); }

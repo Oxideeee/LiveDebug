@@ -328,3 +328,6 @@ Linux 下使用 `./desktop/run.sh --monitor=jlink:序列号 capture.livedebug`�
 `./desktop/run.sh --workspace --monitor=demo project/UserCtl.livedebug`。
 点击顶部窗口按钮可恢复最小化的姿态面板。悬停波形可同步查看 wxyz 四元数立方体。
 本次采集的监视列表在启动时确定。
+
+姿态窗口支持最多十个实心或线框立方体，可绑定 wxyz 四元数、角度制滚转/偏航/俯仰、
+行主序 3×3 或 4×4 矩阵及位移通道。拖动旋转视角，滚轮缩放。外部模型暂以立方体显示。
