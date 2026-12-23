@@ -7,6 +7,7 @@ struct Channel {
     y: Vec<f64>,
 }
 
+#[derive(Default)]
 pub struct Recording {
     stream: Option<crate::stream::Stream>,
     channels: Vec<Channel>,
@@ -28,6 +29,14 @@ impl Recording {
             start: 0.,
             end: 0.001,
         }
+    }
+    pub fn at(&self, index: usize, fraction: f64) -> f64 {
+        let Some(c) = self.channels.get(index) else {
+            return f64::NAN;
+        };
+        let t = self.start + self.duration() * fraction.clamp(0., 1.);
+        let i = c.t.partition_point(|&time| time <= t);
+        c.y.get(i.saturating_sub(1)).copied().unwrap_or(f64::NAN)
     }
     pub fn rate(&self) -> f64 {
         let Some(c) = self.channels.first() else {
@@ -327,4 +336,18 @@ fn rate_uses_only_the_recent_window() {
     assert_eq!(r.rate(), 4.);
     r.channels[0].t = vec![1., 1.];
     assert_eq!(r.rate(), 0.);
+}
+
+#[test]
+fn synchronized_workspace_uses_latest_sample_at_or_before_cursor() {
+    let mut r = Recording::demo();
+    for (i, c) in r.channels.iter_mut().enumerate() {
+        c.t = vec![0., 1., 3., 10.];
+        c.y = vec![0., 1. + i as f64, 3., 10.];
+    }
+    assert_eq!(r.at(0, 0.2), 1.);
+    assert_eq!(r.at(1, 0.2), 2.);
+    assert_eq!(r.at(0, 0.3), 3.);
+    assert_eq!(r.at(0, 1.), 10.);
+    assert!(r.at(9, 1.).is_nan());
 }

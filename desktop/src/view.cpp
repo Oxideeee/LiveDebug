@@ -19,6 +19,7 @@ public:
     Recording &data;
     Q_INVOKABLE QString pump() { return text(data.pump()); }
     Q_INVOKABLE void run(bool enabled) { data.run(enabled); }
+    Q_INVOKABLE double at(int i, double f) const { return data.at(i,f); }
     Q_INVOKABLE double rate() const { return data.rate(); }
     Q_INVOKABLE double start() const { return data.start_time(); }
     Q_INVOKABLE double duration() const { return data.duration(); }
@@ -168,20 +169,26 @@ private:
 };
 #include "view.moc"
 
-int run_project(rust::Str json, rust::Str source, bool smoke) {
+int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, bool smoke) {
     int argc = 1;
     char name[] = "livedebug-quick";
     char *argv[] = {name, nullptr};
     QGuiApplication app(argc, argv);
+    qmlRegisterType<Wave>("LiveDebug",1,0,"Wave");
+    Source recording(*data);
+    QStringList channels;
+    for (const auto &name : data->names()) channels << text(name);
     ProjectWriter writer(json);
     QQmlApplicationEngine engine;
-    engine.setInitialProperties({{"writer", QVariant::fromValue<QObject *>(&writer)}, {"snapshot", QString::fromUtf8(json.data(), json.size())}});
+    engine.setInitialProperties({{"recording",QVariant::fromValue<QObject *>(&recording)},
+                                 {"channels",channels},{"writer", QVariant::fromValue<QObject *>(&writer)}, {"snapshot", QString::fromUtf8(json.data(), json.size())}});
     engine.loadData(QByteArray(source.data(), source.size()));
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
     if (smoke) {
-        QTimer::singleShot(350, window, [window] {
+        QTimer::singleShot(700, window, [window, &recording] {
+            if (recording.data.live() && recording.rate() <= 0) return QCoreApplication::exit(1);
             QVariant result;
             QMetaObject::invokeMethod(window, "exercise", Q_RETURN_ARG(QVariant, result));
             qInfo() << "Project counts:" << result;

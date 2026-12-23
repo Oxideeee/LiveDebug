@@ -335,3 +335,8 @@ The Windows tab previews the saved layout. Drag a title to float or snap,
 double-click to maximize, or resize from the lower right. Use the window
 buttons to restore minimized panels. Save Copy preserves the adjusted layout.
 This offline editor shows panel metadata, without live plots or 3D rendering.
+
+Add `--workspace` to a project monitor command to use saved windows, e.g.
+`./desktop/run.sh --workspace --monitor=demo project/UserCtl.livedebug`.
+Restore a minimized pose panel with its toolbar button. Hover over a plot to
+inspect the synchronized wxyz cube. The watch list is fixed at launch.

@@ -323,3 +323,8 @@ Linux 下使用 `./desktop/run.sh --monitor=jlink:序列号 capture.livedebug`�
 “窗口”页支持预览工程布局。拖动标题可浮动或贴边吸附，双击切换全屏，
 拖动右下角调整尺寸。顶部窗口按钮可恢复最小化面板。另存副本会保存布局。
 此离线编辑页展示窗口配置，尚未嵌入实时波形或 3D 渲染。
+
+工程监视命令添加 `--workspace` 即可使用已保存的工作区，例如
+`./desktop/run.sh --workspace --monitor=demo project/UserCtl.livedebug`。
+点击顶部窗口按钮可恢复最小化的姿态面板。悬停波形可同步查看 wxyz 四元数立方体。
+本次采集的监视列表在启动时确定。

@@ -22,6 +22,7 @@ mod ffi {
     extern "Rust" {
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;
+        fn at(&self, index: usize, fraction: f64) -> f64;
         fn rate(&self) -> f64;
         fn live(&self) -> bool;
         fn pump(&mut self) -> String;
@@ -34,17 +35,20 @@ mod ffi {
     }
     unsafe extern "C++" {
         include!("livedebug-quick/src/view.h");
-        fn run_project(json: &str, source: &str, smoke: bool) -> i32;
+        fn run_project(recording: Box<Recording>, json: &str, source: &str, smoke: bool) -> i32;
         fn run_view(data: Box<Recording>, source: &str, smoke: bool) -> i32;
     }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut workspace = false;
     let mut smoke = false;
     let mut path = None;
     let mut monitor = None;
     for arg in std::env::args_os().skip(1) {
-        if arg == "--smoke" {
+        if arg == "--workspace" {
+            workspace = true;
+        } else if arg == "--smoke" {
             smoke = true;
         } else if let Some(mode) = arg.to_string_lossy().strip_prefix("--monitor=") {
             if monitor.replace(mode.to_owned()).is_some() {
@@ -72,12 +76,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     _ => return Err("expected demo, jlink:SERIAL or probe VID:PID:SERIAL".into()),
                 };
-                if ffi::run_view(Box::new(recording), include_str!("Main.qml"), smoke) != 0 {
+                let status = if workspace {
+                    let mut input: serde_json::Value = serde_json::from_str(&data)?;
+                    let windows = input["profile"]["windows"]
+                        .as_array_mut()
+                        .ok_or("invalid windows")?;
+                    if windows.is_empty() {
+                        windows.push(serde_json::json!({"kind":"wave","win_id":"wave-1","short_tag":"波1","title":"波形 1","snap_zone":"full","active":true,"state":{"vars":[]}}));
+                    }
+                    let data = input.to_string();
+                    ffi::run_project(
+                        Box::new(recording),
+                        &data,
+                        include_str!("Project.qml"),
+                        smoke,
+                    )
+                } else {
+                    ffi::run_view(Box::new(recording), include_str!("Main.qml"), smoke)
+                };
+                if status != 0 {
                     return Err("monitor failed".into());
                 }
                 return Ok(());
             }
-            if ffi::run_project(&data, include_str!("Project.qml"), smoke) != 0 {
+            if ffi::run_project(Box::default(), &data, include_str!("Project.qml"), smoke) != 0 {
                 return Err("project viewer failed".into());
             }
             return Ok(());

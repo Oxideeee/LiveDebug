@@ -594,3 +594,11 @@ Project.qml 按 Widgets 的九种 snap_zone 和 4 像素间距计算停靠几何
 右下角缩放、最小化、还原及重置。project.rs 按原窗口顺序仅合并 snap_zone、
 float_rect、minimized、active 四个字段。原版加载器已回读临时 UserCtl 副本，
 确认仅指定的停靠区域发生变化。下一步应让窗口承载真实数据视图。
+
+### 实时工程工作区
+
+--workspace 与 --monitor 组合时，Project.qml 的窗口共用一个 Recording、
+一个 33 ms 刷新定时器与同一游标时间。波形按 state.vars 匹配，姿态面板按
+pose_sel 选择 wxyz 数组或四个分量，归一化后投影到 Canvas。临时双窗工程已检查
+模拟绘制，Gimbal uwTick 已在 xcb 真实桌面通过 J-Link 只读工作区启动测试。
+当前按十秒滚动缓存独立缩放，未还原所有波形样式、模型导入和多对象场景。

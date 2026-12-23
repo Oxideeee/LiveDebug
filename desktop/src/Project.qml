@@ -1,9 +1,28 @@
 import QtQuick
+import LiveDebug 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
 ApplicationWindow {
     id: root
+    required property QtObject recording
+    required property list<string> channels
+    readonly property var names: channels.map(n => n.replace(/^\[模拟\] /,""))
+    readonly property bool live: channels.length > 0
+    property bool collecting: live
+    property int tick: 0
+    property real fraction: 1
+    property string failure: ""
+    Timer {
+        interval: 33
+        repeat: true
+        running: root.collecting
+        onTriggered: {
+            root.failure = root.recording.pump()
+            if (root.failure) root.collecting = false
+            ++root.tick
+        }
+    }
     required property string snapshot
     readonly property var data: JSON.parse(snapshot)
     readonly property var profile: data.profile
@@ -37,6 +56,7 @@ ApplicationWindow {
     title: "LiveDebug · " + profile.name
     color: "#101620"
     function exercise() {
+        if (root.live && (root.failure || !root.tick || !isFinite(recording.at(0,1)))) return ""
         tabs.currentIndex = 1
         members.checked = true
         if (data.symbols.length) {
@@ -83,13 +103,32 @@ ApplicationWindow {
             Label { textFormat: Text.PlainText; text: root.profile.name; font.pixelSize: 21; font.bold: true; color: "#e6edf6" }
             Label { textFormat: Text.PlainText; text: root.profile.target?.device || ""; color: "#62dfce" }
             Item { Layout.fillWidth: true }
-            Label { text: "离线编辑"; color: "#acbdd5" }
+            Label {
+                text: {
+                    if (!root.live) return "离线编辑"
+                    const frame = root.tick
+                    const prefix = root.channels[0].startsWith("[模拟]") ? "模拟 " : ""
+                    return prefix + Math.round(root.recording.rate()) + " Hz  " +
+                        (root.recording.start()+root.recording.duration()*root.fraction).toFixed(3)+" s"
+                }
+                color: "#acbdd5"
+            }
+            Button {
+                visible: root.live
+                enabled: !root.failure
+                text: root.collecting ? "停止" : "运行"
+                onClicked: {
+                    root.collecting = !root.collecting
+                    root.recording.run(root.collecting)
+                    ++root.tick
+                }
+            }
             Button { text: "另存副本"; onClicked: root.saveCopy() }
         }
         Label {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: root.notice || root.data.warning || root.profile.target?.elf || "未配置 ELF"
+            text: root.failure || root.notice || root.data.warning || root.profile.target?.elf || "未配置 ELF"
             color: root.data.warning ? "#ffb46a" : "#acbdd5"
             elide: Text.ElideMiddle
         }
@@ -97,7 +136,7 @@ ApplicationWindow {
             TabBar {
                 id: tabs
                 Layout.fillWidth: true
-                currentIndex: root.profile.watch.length ? 0 : 1
+                currentIndex: root.live ? 2 : root.profile.watch.length ? 0 : 1
                 TabButton { text: "监视  " + root.watches.length }
                 TabButton { text: "ELF 符号  " + root.groups[1].length }
                 TabButton { text: "窗口  " + root.profile.windows.length }
@@ -256,12 +295,117 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        Label {
-                            anchors { left: parent.left; right: parent.right; top: bar.bottom; margins: 14 }
-                            textFormat: Text.PlainText
-                            text: "布局预览  ·  " + panel.modelData.kind + "\n" + (panel.modelData.state?.vars || []).join("\n")
-                            color: "#acbdd5"
-                            wrapMode: Text.WrapAnywhere
+                        Item {
+                            id: body
+                            anchors { left: parent.left; right: parent.right; top: bar.bottom; bottom: parent.bottom; margins: 12 }
+                            clip: true
+                            readonly property var stateData: panel.modelData.state || {}
+                            readonly property bool wave: root.live && panel.modelData.kind === "wave"
+                            readonly property bool pose: root.live && panel.modelData.kind === "pose"
+                            readonly property var bound: root.names.map((name,i) => i).filter(i =>
+                                !stateData.vars?.length || stateData.vars.some(v => root.names[i] === v || root.names[i].startsWith(v+"[")))
+                            Label {
+                                visible: !body.wave && !body.pose
+                                width: parent.width
+                                textFormat: Text.PlainText
+                                text: "布局预览  ·  " + panel.modelData.kind + "\n" + (body.stateData.vars || []).join("\n")
+                                color: "#acbdd5"
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            Repeater {
+                                model: body.wave ? body.bound : []
+                                Wave {
+                                    id: curve
+                                    required property int modelData
+                                    required property int index
+                                    anchors.fill: parent
+                                    readonly property color tint: ["#62dfce","#ffa761","#c5a5ff","#ff86ad"][index%4]
+                                    Component.onCompleted: {
+                                        attach(root.recording, tint)
+                                        select(modelData,1,0)
+                                    }
+                                    Connections {
+                                        target: root
+                                        function onTickChanged() { if (panel.visible) curve.select(curve.modelData,1,0) }
+                                    }
+                                    Label {
+                                        y: parent.index*19
+                                        textFormat: Text.PlainText
+                                        color: parent.tint
+                                        text: {
+                                            const frame = root.tick
+                                            return root.names[parent.modelData]+"  "+root.recording.at(parent.modelData,root.fraction).toPrecision(6)
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                visible: body.wave && root.fraction < 1
+                                width: 1; height: parent.height
+                                color: "#acbdd5"; x: parent.width*root.fraction
+                            }
+                            MouseArea {
+                                visible: body.wave
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onPositionChanged: root.fraction = Math.max(0,Math.min(1,mouseX/width))
+                                onExited: root.fraction = 1
+                            }
+                            Canvas {
+                                id: cube
+                                visible: body.pose
+                                anchors.fill: parent
+                                readonly property var obj: body.stateData.pose_objects?.[body.stateData.pose_sel || 0]
+                                readonly property var indices: [0,1,2,3].map(i =>
+                                    root.names.indexOf(obj?.q ? obj.q+"["+i+"]" : obj?.[["qw","qx","qy","qz"][i]]))
+                                property bool valid: false
+                                Connections {
+                                    target: root
+                                    function onTickChanged() { if (cube.visible) cube.requestPaint() }
+                                    function onFractionChanged() { if (cube.visible) cube.requestPaint() }
+                                }
+                                onVisibleChanged: if (visible) requestPaint()
+                                onPaint: {
+                                    const ctx=getContext("2d")
+                                    ctx.clearRect(0,0,width,height)
+                                    const q=indices.map(i=>i<0 ? NaN : root.recording.at(i,root.fraction))
+                                    const norm=Math.sqrt(q.reduce((n,v)=>n+v*v,0))
+                                    valid=isFinite(norm) && norm>1e-10 && obj?.mode==="四元数 (wxyz)"
+                                    if (!valid) return
+                                    const w=q[0]/norm, x=q[1]/norm, y=q[2]/norm, z=q[3]/norm
+                                    const scale=Math.min(width,height)*0.25
+                                    const vertices=[]
+                                    for (let i=0;i<8;i++) {
+                                        const a=i&1?1:-1, b=i&2?1:-1, c=i&4?1:-1
+                                        const u=2*(y*c-z*b), v=2*(z*a-x*c), t=2*(x*b-y*a)
+                                        vertices.push([width/2+scale*(a+w*u+y*t-z*v),
+                                                       height/2-scale*(b+w*v+z*u-x*t),c+w*t+x*v-y*u])
+                                    }
+                                    const faces=[[0,2,6,4],[1,3,7,5],[0,1,5,4],[2,3,7,6],[0,1,3,2],[4,5,7,6]]
+                                    const palette=["#265776","#61dcca","#a54f48","#ff9961","#524881","#a39df7"]
+                                    const depth=f=>f.reduce((sum,i)=>sum+vertices[i][2],0)
+                                    const order=[0,1,2,3,4,5].sort((i,j)=>depth(faces[i])-depth(faces[j]))
+                                    ctx.strokeStyle="#102232"
+                                    for (const k of order) {
+                                        ctx.beginPath()
+                                        faces[k].forEach((i,j)=>{
+                                            const p=vertices[i]
+                                            if (j) ctx.lineTo(p[0],p[1])
+                                            else ctx.moveTo(p[0],p[1])
+                                        })
+                                        ctx.closePath()
+                                        ctx.fillStyle=palette[k]
+                                        ctx.fill()
+                                        ctx.stroke()
+                                    }
+                                }
+                            }
+                            Label {
+                                anchors.centerIn: parent
+                                visible: (body.pose && !cube.valid) || (body.wave && !body.bound.length)
+                                text: body.wave ? "无匹配通道" : "等待有效的 wxyz 四元数"
+                                color: "#acbdd5"
+                            }
                         }
                         MouseArea {
                             visible: !panel.zone
