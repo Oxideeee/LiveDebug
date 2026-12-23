@@ -658,3 +658,7 @@ desktop/src/recording/interval.rs 对齐 core.py 的 sample_at 和 compute_inter
 ### Rust 工作区实时历史归档
 
 recording/archive.rs 按通道保留最多 16000 个归档段，初始每段 4 点，达到容量后两两合并并加倍新段大小。保留首末值、极值与时刻、有效点数、均值和 RMS。标尺按段末时刻纳入整段，跨段边界的结果标为归档估算。实时工作区共享完整时间轴，独立波形视图仍滚动十秒。归档不写入工程，CSV 仍写原始数据。300001 点合成序列覆盖多轮合并及混合统计。LIVEDEBUG_SMOKE_HISTORY=1 配合工作区 --smoke 验证归档，Gimbal 只读 uwTick 实测 12.444 秒，其中前 2.379 秒进入归档。
+
+### Rust A/B 区间频谱
+
+desktop/src/recording/spectrum.rs 使用 rustfft，按原版将非均匀采样线性重采样到 32–16384 点，加窗补零后最多 65536 点。原始数据和归档段末值共同参与，含归档时提示估算。Project.qml 弹窗可选择单通道或全部通道。四种窗函数对照 Python 非均匀样本，主峰频率及幅值误差小于 1e-10。LIVEDEBUG_SMOKE_FFT=1 配合 --smoke 检查画布绘制，已通过模拟录制回放及 Gimbal 只读 uwTick 验证。计算与 JSON 传递仍同步执行，大量通道下可能阻塞界面。独立 FFT 工作区组件尚待迁移。

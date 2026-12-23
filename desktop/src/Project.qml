@@ -130,6 +130,12 @@ ApplicationWindow {
     visible: true
     title: "LiveDebug · " + profile.name
     color: "#101620"
+    property bool spectrumDrawn: false
+    function exerciseSpectrum() {
+        spectrumDrawn=false
+        tabs.currentIndex=2
+        for (let i=0;i<panels.count;i++) if (panels.itemAt(i).showSpectrum()) return
+    }
     function exercise() {
         if (root.live && (root.failure || (!root.replay && !root.tick) || !isFinite(recording.at(0,1)))) return ""
         if (replay) {
@@ -357,6 +363,13 @@ ApplicationWindow {
                             waveSeconds = timeline.seconds===0 ? 0 : Math.max(0.2,Math.min(600,timeline.seconds))
                             stage.dirty = true
                         }
+                        function showSpectrum() {
+                            if (!body.wave || !body.bound.length) return false
+                            stage.activate(index)
+                            timeline.marks=[timeline.timeAt(0.05),timeline.timeAt(0.95)]
+                            fft.open()
+                            return true
+                        }
                         function checkWave() { return !body.wave || (timeline.testView() && body.checkPanes()) }
                         property var camera: null
                         function storeCamera() {
@@ -429,6 +442,11 @@ ApplicationWindow {
                                 text: timeline.marks.length>=2 ? "清除 A/B" : "A/B 标尺"
                                 onClicked: timeline.marks=timeline.marks.length>=2 ? [] : [timeline.timeAt(0.25),timeline.timeAt(0.75)]
                             }
+                            Button {
+                                visible: stats.visible
+                                text: "FFT"
+                                onClicked: fft.open()
+                            }
                             ComboBox {
                                 Layout.preferredWidth: 90
                                 model: ["浮动","全屏","左半","右半","上半","下半","左上","右上","左下","右下"]
@@ -442,6 +460,126 @@ ApplicationWindow {
                                     panel.hidden = true
                                     stage.dirty = true
                                     if (stage.focused === panel.index) stage.focused = -1
+                                }
+                            }
+                        }
+                        Dialog {
+                            id: fft
+                            parent: Overlay.overlay
+                            anchors.centerIn: parent
+                            width: Math.min(root.width-24,940)
+                            height: Math.min(root.height-24,680)
+                            title: "A/B 区间频谱分析 (FFT)"
+                            modal: true
+                            standardButtons: Dialog.Close
+                            property var series: []
+                            readonly property var paletteLines: ["#62dfce","#ffa761","#c5a5ff","#ff86ad","#82bcff"]
+                            function analyze() {
+                                if (timeline.marks.length<2) { series=[]; return }
+                                const ids=signalBox.currentIndex>0 ? body.bound.slice(signalBox.currentIndex-1,signalBox.currentIndex) : body.bound
+                                const request={channels:ids.map(i=>({id:i,scale:body.multiplier(i)})),
+                                    window:windowBox.currentText,dc:removeDc.checked,db:useDb.checked}
+                                series=JSON.parse(root.recording.spectra(timeline.marks[0],timeline.marks[1],JSON.stringify(request)))
+                                chart.requestPaint()
+                            }
+                            onOpened: analyze()
+                            onClosed: series=[]
+                            contentItem: ColumnLayout {
+                                RowLayout {
+                                    ComboBox {
+                                        id: signalBox
+                                        Layout.fillWidth: true
+                                        model: ["全部通道"].concat(body.bound.map(i=>root.waveNames[i]))
+                                        onActivated: fft.analyze()
+                                    }
+                                    ComboBox { id: windowBox; model: ["Hann","Hamming","Blackman","矩形"]; onActivated: fft.analyze() }
+                                    CheckBox { id: removeDc; text: "去直流"; checked: true; onToggled: fft.analyze() }
+                                    CheckBox { id: useDb; text: "dB"; onToggled: fft.analyze() }
+                                    CheckBox { id: annotate; text: "标峰"; checked: true; onToggled: chart.requestPaint() }
+                                }
+                                RowLayout {
+                                    ComboBox { id: band; model: ["自动频段","完整频段","自定义 Hz"]; onActivated: chart.requestPaint() }
+                                    TextField { id: minHz; visible: band.currentIndex===2; text:"0"; Layout.preferredWidth:85; onTextChanged: if (visible) chart.requestPaint() }
+                                    TextField { id: maxHz; visible: band.currentIndex===2; text:"50"; Layout.preferredWidth:85; onTextChanged: if (visible) chart.requestPaint() }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        text: fft.series.some(s=>s.archived) ? "含压缩归档，频谱为估算值" :
+                                              timeline.marks.length>=2 ? "区间 "+timeline.marks.slice(0,2).map(t=>t.toFixed(4)).join(" → ")+" s" : ""
+                                    }
+                                }
+                                Canvas {
+                                    id: chart
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    onPaint: {
+                                        const c=getContext("2d")
+                                        c.reset()
+                                        c.fillStyle="#101620"; c.fillRect(0,0,width,height)
+                                        c.font="12px sans-serif"; c.fillStyle="#acbdd5"
+                                        const traces=fft.series
+                                        if (!traces.length) { c.fillText("需要至少 8 个有效采样点",25,40); return }
+                                        const ny=Math.max(...traces.map(s=>(s.mags.length-1)*s.step))
+                                        let l=0,h=ny
+                                        if (band.currentIndex===2) {
+                                            l=Number(minHz.text); h=Math.min(ny,Number(maxHz.text))
+                                        } else if (band.currentIndex===0) {
+                                            const peaks=traces.reduce((a,s)=>a.concat(s.peaks),[])
+                                            if (peaks.length) {
+                                                const top=Math.max(...peaks.map(p=>p[1]))
+                                                const fs=peaks.filter(p=>p[1]>=(useDb.checked?top-16:top*0.15)).map(p=>p[0])
+                                                const lo=Math.min(...fs),hi=Math.max(...fs),mid=(lo+hi)/2
+                                                const margin=hi-lo>0.001 ? Math.max((hi-lo)*0.85,mid*0.25,4) : Math.max(mid*0.45,5)
+                                                l=Math.max(0,mid-margin); h=Math.min(ny,mid+margin)
+                                            }
+                                        }
+                                        if (!(h>l && l>=0)) {c.fillText("请检查频率范围",20,30); return}
+                                        let low=useDb.checked ? Infinity : 0, high=-Infinity
+                                        function bins(s,fn) {
+                                            for (let i=Math.ceil(l/s.step);i<s.mags.length && i*s.step<=h;++i) fn(i*s.step,s.mags[i])
+                                        }
+                                        for (const s of traces) bins(s,(f,v)=>{low=Math.min(low,v); high=Math.max(high,v)})
+                                        if (!isFinite(high)) {c.fillText("范围内无频点",20,30); return}
+                                        high=Math.max(high,low+1e-9)
+                                        const x=f=>70+(width-124)*(f-l)/(h-l)
+                                        const y=v=>30+(height-62)*(high-v)/(high-low)
+                                        c.strokeStyle="#33475e"
+                                        for (let k=0;k<=4;k++) {
+                                            const f=l+(h-l)*k/4,v=low+(high-low)*k/4
+                                            c.beginPath(); c.moveTo(x(f),30); c.lineTo(x(f),height-32)
+                                            c.moveTo(70,y(v)); c.lineTo(width-54,y(v)); c.stroke()
+                                            c.fillText(Number(f.toPrecision(5))+" Hz",x(f)-16,height-9)
+                                            c.fillText(String(Number(v.toPrecision(4))),4,y(v)+4)
+                                        }
+                                        traces.forEach((s,j)=>{
+                                            c.strokeStyle=c.fillStyle=fft.paletteLines[j%5]
+                                            c.beginPath()
+                                            let first=true
+                                            bins(s,(f,v)=>{if(first)c.moveTo(x(f),y(v));else c.lineTo(x(f),y(v));first=false})
+                                            c.stroke()
+                                            if (annotate.checked) for (const p of s.peaks) if (p[0]>=l && p[0]<=h)
+                                                c.fillText(Number(p[0].toPrecision(5))+" Hz",x(p[0])-16,y(p[1])-6)
+                                        })
+                                        root.spectrumDrawn=true
+                                    }
+                                }
+                                ListView {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.min(100,fft.series.length*26)
+                                    clip: true
+                                    model: fft.series
+                                    ScrollBar.vertical: ScrollBar {}
+                                    delegate: Label {
+                                        required property var modelData
+                                        required property int index
+                                        height:26
+                                        textFormat: Text.PlainText
+                                        text: root.waveNames[modelData.id]+"   "+modelData.count+" 点   主峰 "+
+                                            modelData.dominant[0].toPrecision(6)+" Hz   "+modelData.dominant[1].toPrecision(6)+(useDb.checked?" dB":"")+
+                                            "   峰值频率 (Hz)  "+modelData.peaks.map(p=>Number(p[0].toPrecision(5))).join(" · ")
+                                        color: fft.paletteLines[index%5]
+                                        background: Rectangle {color:"#172231"}
+                                    }
                                 }
                             }
                         }
@@ -837,6 +975,11 @@ ApplicationWindow {
                                     if (visible && body.bound.length) {
                                         if (stats.rows.length!==body.bound.length || stats.rows[0].length!==10) return false
                                         if (!stats.tableText().includes("RMS")) return false
+                                        fft.open()
+                                        fft.analyze()
+                                        if (stats.rows.some(row=>Number(row[9])>=8) && !fft.series.length && !stats.archived) return false
+                                        chart.ensurePolished()
+                                        fft.close()
                                     }
                                     seek(marks[0])
                                     if (Math.abs(pointer-0.8)>1e-6) return false

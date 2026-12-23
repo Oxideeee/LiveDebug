@@ -366,3 +366,5 @@ Workspace waveforms display complete project arrays as Euclidean magnitudes by d
 Select A/B in a Rust workspace waveform to show interval statistics for visible curves. Drag the markers to compare endpoint readings, signed difference, mean, RMS, peak-to-peak, minimum, maximum and count. Right-click the waveform to copy the table as tab-separated text. For intervals without samples the two cursor readings are used when available.
 
 Live Rust workspaces keep at least ten seconds of raw history and compress older samples in memory. Reset the waveform view to see the session or select the latest ten seconds to resume following it. Measurements that include archived data are approximate at bucket boundaries. Restarting acquisition clears history. Use CSV recording for individual samples.
+
+Place A/B rulers on a workspace waveform and click FFT to compare spectra across channels. Choose Hann, Hamming, Blackman or rectangular windowing, DC removal, dB display, peak labels and an automatic, full or custom frequency band. At least eight valid points are required. Compressed history provides approximate spectra.

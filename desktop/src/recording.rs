@@ -1,5 +1,6 @@
 mod archive;
 mod interval;
+mod spectrum;
 use crate::{envelope, ffi::Point};
 
 #[derive(Default)]

@@ -15,6 +15,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 object = { version = "0.37", default-features = false, features = ["read", "compression"] }
 probe-rs = { version = "0.30", optional = true }
 cxx = "1"
+rustfft = "6.4"
 
 [build-dependencies]
 cxx-build = "1"

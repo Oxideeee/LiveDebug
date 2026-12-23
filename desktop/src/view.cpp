@@ -32,6 +32,7 @@ public:
     Q_INVOKABLE double intersection(int channel, double t, const QString &style) const {
         return data.intersection(channel,t,style.toStdString());
     }
+    Q_INVOKABLE QString spectra(double a, double b, const QString &request) const { return text(data.spectra(a,b,request.toStdString())); }
     Q_INVOKABLE QVariantList interval(int channel, double a, double b, const QString &style) const {
         QVariantList result;
         for (double x : data.interval(channel,a,b,style.toStdString())) result.append(x);
@@ -245,6 +246,15 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
             QVariant result;
             QMetaObject::invokeMethod(window, "exercise", Q_RETURN_ARG(QVariant, result));
             qInfo() << "Project counts:" << result;
+            if (!result.toString().isEmpty() && qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_FFT")==1) {
+                QMetaObject::invokeMethod(window, "exerciseSpectrum");
+                QTimer::singleShot(400,window,[window] {
+                    const bool drawn=window->property("spectrumDrawn").toBool();
+                    qInfo() << "Spectrum rendered:" << drawn;
+                    QCoreApplication::exit(drawn && !window->grabWindow().isNull() ? 0 : 1);
+                });
+                return;
+            }
             QCoreApplication::exit(!result.toString().isEmpty() && !window->grabWindow().isNull() ? 0 : 1);
         });
     }
