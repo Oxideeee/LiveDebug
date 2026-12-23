@@ -199,6 +199,15 @@ ApplicationWindow {
             root.spectrumDrawn=true
         }
     }
+    property bool xyDrawn: false
+    function exerciseXY() {
+        xyDrawn=false
+        tabs.currentIndex=2
+        root.fraction=1
+        for (let i=0;i<panels.count;i++) if (panels.itemAt(i).showXY()) return
+        stage.addXY()
+        panels.itemAt(panels.count-1).showXY()
+    }
     property bool spectrumDrawn: false
     function exerciseSpectrum() {
         spectrumDrawn=false
@@ -361,6 +370,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.fillWidth: true
             RowLayout {
+                Button { text: "＋ XY"; visible: root.live; onClicked: stage.addXY() }
                 Button { text: "＋ FFT"; visible: root.live; onClicked: stage.addSpectrum() }
                 Button { text: "还原布局"; onClicked: stage.restore() }
                 Repeater {
@@ -409,6 +419,16 @@ ApplicationWindow {
                     panels.itemAt(i).hidden = false
                     dirty = true
                 }
+                function addXY() {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some(w=>w.win_id==="xy-"+n)) ++n
+                    const vars=root.profile.watch.filter(w=>!w.is_struct)
+                    root.extraWindows=root.extraWindows.concat([{kind:"xy",win_id:"xy-"+n,short_tag:"XY"+n,
+                        title:"XY 相图 "+n,state:{x_var:vars[0]?.name || "",y_var:vars[1]?.name || ""},float_rect:[42,30,620,420]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                }
                 function addSpectrum() {
                     const i=root.allWindows.length
                     let n=1
@@ -431,8 +451,10 @@ ApplicationWindow {
                     return root.allWindows.map((w,i) => {
                         const p = panels.itemAt(i)
                         return {snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
-                                newFft:i>=root.profile.windows.length ? w.win_id : null,
-                                fft:i>=root.profile.windows.length ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots, waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
+                                newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
+                                xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
+                                newFft:i>=root.profile.windows.length && w.kind==="fft" ? w.win_id : null,
+                                fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots, waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
                 Label { anchors.centerIn: parent; visible: !panels.count; text: "工程中没有保存窗口"; color: "#acbdd5" }
@@ -447,6 +469,15 @@ ApplicationWindow {
                         id: panel
                         readonly property var modelData: root.allWindows[index] || ({})
                         required property int index
+                        property var xyEdits: null
+                        function showXY() {
+                            if (!body.xy) return false
+                            stage.activate(index)
+                            xySettings.open()
+                            xySettings.close()
+                            trajectory.requestPaint()
+                            return true
+                        }
                         property var fftEdits: null
                         property var axis: null
                         property var renderStyle: null
@@ -481,6 +512,7 @@ ApplicationWindow {
                         property var saved: modelData.float_rect || [40,30,760,500]
                         readonly property rect box: stage.rect(zone,saved)
                         function restore() {
+                            xyEdits = null
                             fftEdits = null
                             axis = null
                             renderStyle = null
@@ -538,6 +570,7 @@ ApplicationWindow {
                                     onDoubleClicked: panel.zone = panel.zone === "full" ? "" : "full"
                                 }
                             }
+                            Button { visible: body.xy; text: "XY 配置"; onClicked: xySettings.visible ? xySettings.close() : xySettings.open() }
                             Button { visible: body.spectrum; text: "频谱配置"; onClicked: fftSettings.open() }
                             Button {
                                 visible: body.wave
@@ -715,6 +748,146 @@ ApplicationWindow {
                             readonly property var stateData: panel.modelData.state || {}
                             readonly property string style: panel.renderStyle ?? stateData.render_style ?? "阶跃"
                             readonly property bool wave: root.live && panel.modelData.kind === "wave"
+                            readonly property bool xy: root.live && panel.modelData.kind==="xy"
+                            readonly property var xyConfig: Object.assign({x_var:"",y_var:"",win_secs:4,equal_aspect:false,
+                                lock_bounds:false,color:"#8AB4F8",xmin:-1,xmax:1,ymin:-1,ymax:1},stateData,panel.xyEdits || {})
+                            function xyIndex(name) {
+                                const mag=root.magnitudes.indexOf(name)
+                                return mag>=0 ? root.names.length+mag : root.names.indexOf(name)
+                            }
+                            Canvas {
+                                id: trajectory
+                                visible: body.xy
+                                anchors.fill: parent
+                                onVisibleChanged: if (visible) requestPaint()
+                                Connections {
+                                    target: root
+                                    function onTickChanged() { if (trajectory.visible) trajectory.requestPaint() }
+                                    function onFractionChanged() { if (trajectory.visible) trajectory.requestPaint() }
+                                }
+                                Connections {
+                                    target: body
+                                    function onXyConfigChanged() { if (trajectory.visible) trajectory.requestPaint() }
+                                }
+                                onPaint: {
+                                    const c=getContext("2d")
+                                    c.reset()
+                                    c.fillStyle="#101620"; c.fillRect(0,0,width,height)
+                                    const cfg=body.xyConfig, x=body.xyIndex(cfg.x_var), y=body.xyIndex(cfg.y_var)
+                                    const w=width-88, h=height-64
+                                    if (w<=0 || h<=0) return
+                                    const end=root.recording.start()+root.recording.duration()*(root.replay?root.fraction:1)
+                                    const data=x<0 || y<0 ? null : JSON.parse(root.recording.xy(JSON.stringify({
+                                        x:x,y:y,end:end,win_secs:cfg.win_secs,width:w,height:h,xscale:body.multiplier(x),yscale:body.multiplier(y),
+                                        lock_bounds:cfg.lock_bounds,equal_aspect:cfg.equal_aspect,xmin:cfg.xmin,xmax:cfg.xmax,ymin:cfg.ymin,ymax:cfg.ymax})))
+                                    c.font="12px sans-serif"
+                                    c.fillStyle="#acbdd5"
+                                    if (!data) {
+                                        c.fillText(x<0 || y<0 ? "请在 XY 配置中选择两个采集通道" : "等待同步采样",16,36)
+                                        return
+                                    }
+                                    const [l,r,b,t]=data.bounds
+                                    c.fillText("X  "+cfg.x_var+"  "+root.numberText(data.head[0])+"    Y  "+cfg.y_var+"  "+root.numberText(data.head[1])+(data.archived?"   归档估算":""),8,18)
+                                    c.save()
+                                    c.translate(63,32)
+                                    c.strokeStyle="#33475e"
+                                    for (let k=0;k<=4;k++) {
+                                        const a=k/4
+                                        c.beginPath(); c.moveTo(a*w,0); c.lineTo(a*w,h)
+                                        c.moveTo(0,a*h); c.lineTo(w,a*h); c.stroke()
+                                        c.fillText(String(Number((t-a*(t-b)).toPrecision(4))),-60,a*h+4)
+                                        c.fillText(String(Number((l+a*(r-l)).toPrecision(4))),a*w-15,h+19)
+                                    }
+                                    c.beginPath(); c.rect(0,0,w,h); c.clip()
+                                    c.strokeStyle="#68788c"
+                                    c.beginPath()
+                                    if (l<0 && r>0) {const z=-l*w/(r-l); c.moveTo(z,0); c.lineTo(z,h)}
+                                    if (b<0 && t>0) {const z=t*h/(t-b); c.moveTo(0,z); c.lineTo(w,z)}
+                                    c.stroke()
+                                    const pts=data.points
+                                    c.strokeStyle=cfg.color
+                                    for (let k=0;k<12;k++) {
+                                        const a=Math.floor((pts.length-1)*k/12), z=Math.floor((pts.length-1)*(k+1)/12)
+                                        c.globalAlpha=0.12+0.08*k
+                                        c.lineWidth=k===11 ? 2 : 1.3
+                                        c.beginPath(); c.moveTo(pts[a][0],pts[a][1])
+                                        for (let j=a+1;j<=z;j++) c.lineTo(pts[j][0],pts[j][1])
+                                        c.stroke()
+                                    }
+                                    c.globalAlpha=1; c.fillStyle=cfg.color
+                                    const last=pts[pts.length-1]
+                                    c.beginPath(); c.arc(last[0],last[1],4,0,Math.PI*2); c.fill()
+                                    c.restore()
+                                    root.xyDrawn=true
+                                }
+                            }
+                            Popup {
+                                id: xySettings
+                                parent: body
+                                x: Math.max(0,body.width-width)
+                                width: Math.min(body.width,320)
+                                height: body.height
+                                padding: 12
+                                background: Rectangle { color:"#192637"; border.color:"#40546e"; radius:8 }
+                                function update(change) {
+                                    panel.xyEdits=Object.assign({},panel.xyEdits || {},change)
+                                    stage.dirty=true
+                                }
+                                contentItem: ScrollView {
+                                    clip: true
+                                    contentWidth: availableWidth
+                                    ColumnLayout {
+                                        width: parent.width
+                                        Label { text: "XY 相图配置"; color:"#e6edf6"; font.bold:true }
+                                        Repeater {
+                                            model: ["x_var","y_var"]
+                                            RowLayout {
+                                                required property string modelData
+                                                Label { text: modelData==="x_var"?"X":"Y"; color:"#e6edf6" }
+                                                ComboBox {
+                                                    Layout.fillWidth: true
+                                                    model: ["未选择"].concat([...new Set(body.available.concat(root.names))])
+                                                    currentIndex: Math.max(0,model.indexOf(body.xyConfig[modelData]))
+                                                    onActivated: {
+                                                        const edit={}
+                                                        edit[modelData]=currentIndex ? currentText : ""
+                                                        xySettings.update(edit)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        CheckBox { text:"等比例坐标"; palette.windowText:"#e6edf6"; checked:body.xyConfig.equal_aspect; onToggled:xySettings.update({equal_aspect:checked}) }
+                                        CheckBox { text:"锁定坐标范围"; palette.windowText:"#e6edf6"; checked:body.xyConfig.lock_bounds; onToggled:xySettings.update({lock_bounds:checked}) }
+                                        Repeater {
+                                            model: ["win_secs","xmin","xmax","ymin","ymax","color"]
+                                            RowLayout {
+                                                id: fieldRow
+                                                required property string modelData
+                                                required property int index
+                                                visible: index===0 || index===5 || body.xyConfig.lock_bounds
+                                                Label { text:["轨迹时长 (s)","X 下限","X 上限","Y 下限","Y 上限","颜色"][fieldRow.index]; color:"#acbdd5" }
+                                                TextField {
+                                                    Layout.fillWidth: true
+                                                    text:String(body.xyConfig[fieldRow.modelData])
+                                                    onEditingFinished: {
+                                                        const key=fieldRow.modelData, v=Number(text)
+                                                        const next=Object.assign({},body.xyConfig)
+                                                        next[key]=key==="color"?text:v
+                                                        if (/^#[0-9a-f]{6}$/i.test(next.color) && next.win_secs>=0.2 && next.win_secs<=600 &&
+                                                            next.xmin<next.xmax && next.ymin<next.ymax && (key==="color" || isFinite(v))) {
+                                                            const edit={}
+                                                            edit[key]=next[key]
+                                                            xySettings.update(edit)
+                                                        }
+                                                        text=Qt.binding(()=>String(body.xyConfig[fieldRow.modelData]))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Button { text:"完成"; onClicked:xySettings.close() }
+                                    }
+                                }
+                            }
                             readonly property bool spectrum: root.live && panel.modelData.kind==="fft"
                             readonly property var fftConfig: Object.assign({vars:[],win_secs:2,window_fn:"Hann",
                                 show_peaks:true,remove_dc:true,db_scale:false,freq_mode:"自动居中",fmin:0,fmax:125},
@@ -1023,7 +1196,7 @@ ApplicationWindow {
                                 return true
                             }
                             Label {
-                                visible: !body.wave && !body.pose && !body.spectrum
+                                visible: !body.wave && !body.pose && !body.spectrum && !body.xy
                                 width: parent.width
                                 textFormat: Text.PlainText
                                 text: "布局预览  ·  " + panel.modelData.kind + "\n" + (body.stateData.vars || []).join("\n")

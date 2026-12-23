@@ -92,16 +92,21 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
         let layout = patch["layout"].as_array().ok_or("invalid layout")?;
         let windows = profile["windows"].as_array_mut().ok_or("missing windows")?;
         for entry in layout.iter().skip(windows.len()) {
-            let id = entry["newFft"].as_str().ok_or("missing FFT id")?;
+            let (kind, key, tag, title) = if entry["newXY"].is_string() {
+                ("xy", "newXY", "XY", "XY 相图")
+            } else {
+                ("fft", "newFft", "频", "FFT 频谱")
+            };
+            let id = entry[key].as_str().ok_or("missing window id")?;
             let n = id
-                .strip_prefix("fft-")
+                .strip_prefix(&format!("{kind}-"))
                 .and_then(|v| v.parse::<u32>().ok())
                 .filter(|n| *n > 0)
-                .ok_or("invalid FFT id")?;
-            if id != format!("fft-{n}") || windows.iter().any(|w| w["win_id"] == id) {
-                return Err("duplicate FFT id".into());
+                .ok_or("invalid window id")?;
+            if id != format!("{kind}-{n}") || windows.iter().any(|w| w["win_id"] == id) {
+                return Err("duplicate window id".into());
             }
-            windows.push(json!({"kind":"fft","win_id":id,"short_tag":format!("频{n}"),"title":format!("FFT 频谱 {n}"),"state":{}}));
+            windows.push(json!({"kind":kind,"win_id":id,"short_tag":format!("{tag}{n}"),"title":format!("{title} {n}"),"state":{}}));
         }
         if windows.len() != layout.len() {
             return Err("window count changed".into());
@@ -131,6 +136,36 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
                     ))
             {
                 return Err("invalid window geometry".into());
+            }
+            if !entry["xy"].is_null() {
+                if window["kind"] != "xy" || !window["state"].is_object() {
+                    return Err("invalid XY window".into());
+                }
+                for (key, v) in entry["xy"].as_object().ok_or("invalid XY edits")? {
+                    let valid = match key.as_str() {
+                        "x_var" | "y_var" => v.is_string(),
+                        "win_secs" => v.as_f64().is_some_and(|x| (0.2..=600.).contains(&x)),
+                        "lock_bounds" | "equal_aspect" => v.is_boolean(),
+                        "color" => v.as_str().is_some_and(|s| {
+                            s.len() == 7
+                                && s.starts_with('#')
+                                && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+                        }),
+                        "xmin" | "xmax" | "ymin" | "ymax" => v.is_number(),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err("invalid XY setting".into());
+                    }
+                    window["state"][key] = v.clone();
+                }
+                for (low, high) in [("xmin", "xmax"), ("ymin", "ymax")] {
+                    let span = window["state"][high].as_f64().unwrap_or(1.)
+                        - window["state"][low].as_f64().unwrap_or(-1.);
+                    if !span.is_finite() || span <= 0. {
+                        return Err("invalid XY bounds".into());
+                    }
+                }
             }
             if !entry["fft"].is_null() {
                 if window["kind"] != "fft" || !window["state"].is_object() {
@@ -450,6 +485,21 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(fft["windows"][1]["kind"], "fft");
     assert_eq!(fft["windows"][1]["state"]["window_fn"], "Hamming");
     assert_eq!(fft["windows"][1]["state"]["vars"], json!(["old"]));
+    let xy_copy = |high: f64| {
+        let old = json!({"float_rect":[0,0,640,300],"active":false,"minimized":false});
+        let xy = json!({"newXY":"xy-1","float_rect":[1,2,500,300],"active":true,"minimized":false,
+            "xy":{"x_var":"a","y_var":"b","equal_aspect":true,"color":"#abc012","xmin":0,"xmax":high}});
+        save_copy(
+            &snapshot,
+            &json!({"watch":[],"layout":[old,xy]}).to_string(),
+        )
+    };
+    assert!(xy_copy(-1.).is_err());
+    let xy: Value =
+        serde_json::from_reader(std::fs::File::open(xy_copy(10.).unwrap()).unwrap()).unwrap();
+    assert_eq!(xy["windows"][1]["kind"], "xy");
+    assert_eq!(xy["windows"][1]["state"]["equal_aspect"], true);
+    assert_eq!(xy["windows"][1]["state"]["y_var"], "b");
     assert_ne!(first, second);
     let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
     assert_eq!(saved["windows"], profile["windows"]);

@@ -28,6 +28,7 @@ mod ffi {
         type Recording;
         fn retain_trail(&mut self, seconds: f64);
         fn intersection(&self, channel: usize, t: f64, style: &str) -> f64;
+        fn xy(&self, request: &str) -> String;
         fn spectra(&self, a: f64, b: f64, request: &str) -> String;
         fn interval(&self, channel: usize, a: f64, b: f64, style: &str) -> Vec<f64>;
         fn at(&self, index: usize, fraction: f64) -> f64;
