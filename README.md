@@ -316,4 +316,4 @@ or AXF directly. This view does not attach a probe or modify the project.
 
 In the ELF symbols tab choose an element type to add a watch. The watch tab
 allows removal. Save Copy creates a numbered sibling .livedebug file without
-overwriting existing files. Types are selected manually until DWARF integration.
+overwriting existing files. DWARF scalar types are preselected when available. Enable the members checkbox to search static fields and array elements. Orange saved addresses differ from the current ELF. Hover to inspect the new address.

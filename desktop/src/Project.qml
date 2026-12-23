@@ -8,9 +8,14 @@ ApplicationWindow {
     readonly property var data: JSON.parse(snapshot)
     readonly property var profile: data.profile
     required property QtObject writer
-    property var watches: profile.watch.map((w,i) => Object.assign({}, w, {ref: [i,""]}))
+    property var watches: profile.watch.map((w,i) => {
+        const match = data.symbols.find(s => s.name === w.name)
+        const changed = match && !w.manual && Number(match.addr) !== Number(w.addr)
+        return Object.assign({}, w, {ref: [i,""], currentAddress: changed ? match.addr : ""})
+    })
     property string notice: ""
-    readonly property var groups: [watches, data.symbols, profile.windows]
+    readonly property var roots: data.symbols.filter(row => !row.member)
+    readonly property var groups: [watches, members.checked ? data.symbols : roots, profile.windows]
     function addWatch(row, type) {
         const entry = Object.assign({}, row, {dtype: type, ref: [data.symbols.indexOf(row), type]})
         watches = watches.concat([entry])
@@ -33,6 +38,7 @@ ApplicationWindow {
     color: "#101620"
     function exercise() {
         tabs.currentIndex = 1
+        members.checked = true
         if (data.symbols.length) {
             search.text = data.symbols[0].name
             if (!filtered.length) return ""
@@ -73,8 +79,14 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 currentIndex: root.profile.watch.length ? 0 : 1
                 TabButton { text: "监视  " + root.watches.length }
-                TabButton { text: "ELF 符号  " + root.data.symbols.length }
+                TabButton { text: "ELF 符号  " + root.groups[1].length }
                 TabButton { text: "窗口  " + root.profile.windows.length }
+            }
+            CheckBox {
+                id: members
+                visible: tabs.currentIndex === 1
+                text: "成员"
+                palette.windowText: "#acbdd5"
             }
             TextField {
                 id: search
@@ -110,8 +122,11 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.preferredWidth: 140
-                        color: "#acbdd5"
                         textFormat: Text.PlainText
+                        color: modelData.currentAddress ? "#ffb46a" : "#acbdd5"
+                        ToolTip.visible: addressHover.hovered && !!modelData.currentAddress
+                        ToolTip.text: "当前 ELF 地址 " + (modelData.currentAddress || "")
+                        HoverHandler { id: addressHover }
                         text: typeof modelData.addr === "number" ? "0x" + modelData.addr.toString(16).toUpperCase() : modelData.addr || modelData.snap_zone || ""
                     }
                     Label {
@@ -128,6 +143,7 @@ ApplicationWindow {
                     }
                     ComboBox {
                         id: kind
+                        currentIndex: Math.max(0, model.indexOf(modelData.dtype))
                         visible: tabs.currentIndex === 1
                         Layout.preferredWidth: 83
                         model: ["u8","i8","u16","i16","u32","i32","f32","f64"].filter(t =>

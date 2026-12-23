@@ -560,3 +560,12 @@ Project.qml 通过索引和手选类型提交变更，Rust 从原始快照构造
 保留旧监视项及未知配置，使用 create_new 防覆盖。serde_json 必须保留
 float_roundtrip，否则 UserCtl 的 win_secs 回读会出现末位偏差。已在临时目录中
 用原版加载器核对新增一项后的 watch、windows、target。尚未联动窗口内的变量引用。
+
+### 独立程序 DWARF 成员解析
+
+native/src/dwarf.rs 为两端共享类型索引，desktop/src/layout.rs 按名称及大小匹配，
+展开静态成员，跳过位域、动态偏移和指针解引用。深度上限 8，每个根最多 512 行，
+一维数组展示前 64 个元素，约两万成员后停止展开。重名同大小的声明有误配风险。
+监视页对非手动项标记与 ELF 不同的地址，不改写原工程。测试 compare_saved_watches
+需要 LIVEDEBUG_TEST_PROJECT 指向用原版按当前 ELF 解析过的参考工程。旧工程可能过期，
+不可直接将其中的地址作为真机采样依据。

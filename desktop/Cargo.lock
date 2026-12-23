@@ -619,7 +619,7 @@ dependencies = [
  "esp-idf-part",
  "esp-metadata-generated",
  "flate2",
- "gimli",
+ "gimli 0.34.1",
  "libc",
  "log",
  "md-5 0.11.0",
@@ -631,6 +631,12 @@ dependencies = [
  "strum 0.28.0",
  "thiserror",
 ]
+
+[[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
 
 [[package]]
 name = "find-msvc-tools"
@@ -706,6 +712,16 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+]
+
+[[package]]
+name = "gimli"
+version = "0.32.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
+dependencies = [
+ "fallible-iterator",
+ "stable_deref_trait",
 ]
 
 [[package]]
@@ -1084,6 +1100,7 @@ dependencies = [
  "csv",
  "cxx",
  "cxx-build",
+ "gimli 0.32.3",
  "object 0.37.3",
  "probe-rs",
  "serde_json",

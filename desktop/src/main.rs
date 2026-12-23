@@ -1,5 +1,8 @@
+#[path = "../../native/src/dwarf.rs"]
+mod dwarf;
 #[path = "../../native/src/envelope.rs"]
 mod envelope;
+mod layout;
 mod project;
 mod recording;
 mod stream;

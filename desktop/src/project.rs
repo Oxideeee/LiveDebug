@@ -11,14 +11,18 @@ fn variables(path: &Path) -> Result<Vec<Value>> {
     }
     let mut rows = symbols::parse(&file)?;
     rows.sort_unstable();
-    Ok(rows
+    let mut output: Vec<Value> = rows
         .into_iter()
         .map(|(name, addr, size, binding)| {
             json!({
                 "name":name,"addr":format!("0x{addr:08X}"),"size":size,"binding":binding
             })
         })
-        .collect())
+        .collect();
+    if let Err(e) = crate::layout::enrich(&file, &mut output) {
+        eprintln!("DWARF unavailable: {e}");
+    }
+    Ok(output)
 }
 
 fn resolve(base: &Path, raw: &str) -> PathBuf {
