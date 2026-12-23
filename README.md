@@ -372,3 +372,5 @@ Place A/B rulers on a workspace waveform and click FFT to compare spectra across
 In the live or replay workspace, use **＋ FFT** to add a rolling spectrum. Open its settings to select monitored channels, a 0.2–60 second window, window function, DC removal, dB, peak labels and frequency limits. Playback uses the interval ending at the playhead. Save a project copy to keep additions. Restoring the layout discards unsaved FFT windows and settings.
 
 Use **＋ XY** in the live or replay workspace to add a phase portrait. In the XY sidebar, choose X and Y from captured signals, adjust the trail duration (0.2–600 seconds), color and aspect ratio, or lock the axis limits. Y is interpolated at X sample times. Save a project copy to retain the configuration.
+
+The Rust ELF browser includes local static objects. Use the static-only filter or search by source filename. Hover over a symbol for its declaration location when available. Duplicate names are flagged and cannot be added by name. Hardware reads still require a validated SRAM range.

@@ -138,7 +138,24 @@ pub fn enrich(
     file: &object::File<'_>,
     rows: &mut Vec<Value>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let types = Types(dwarf::read_dwarf(file, dwarf::index_types)?);
+    let mut locations = std::collections::HashMap::new();
+    let types = Types(dwarf::read_dwarf(file, |d| {
+        dwarf::index_types(d, |index, addr| {
+            locations.insert(index, addr);
+        })
+    })?);
+    let mut by_name = std::collections::HashMap::new();
+    let mut by_addr = std::collections::HashMap::new();
+    for (i, (name, ..)) in types.0 .1.iter().enumerate() {
+        if let Some(&addr) = locations.get(&i) {
+            by_addr.entry(addr).or_insert_with(Vec::new).push(i);
+        } else {
+            by_name
+                .entry(name.as_str())
+                .or_insert_with(Vec::new)
+                .push(i);
+        }
+    }
     let mut children = Vec::new();
     for row in rows.iter_mut() {
         let name = row["name"].as_str().unwrap_or_default();
@@ -150,19 +167,48 @@ pub fn enrich(
                 .trim_start_matches("0x"),
             16,
         )?;
-        for (var, id, ..) in &types.0 .1 {
-            if var != name || types.size(*id, 8) != Some(size) {
+        let local = row["binding"] == "STB_LOCAL";
+        let matches = by_addr.get(&addr).into_iter().flatten();
+        let fallback = by_name.get(name).into_iter().flatten().filter(|_| !local);
+        for &i in matches.chain(fallback) {
+            let (var, id, src, line, dir) = &types.0 .1[i];
+            if (var != name
+                && !(local
+                    && name.strip_prefix(var).is_some_and(|suffix| {
+                        suffix.starts_with('.') && suffix[1..].parse::<u32>().is_ok()
+                    })))
+                || types.size(*id, 8) != Some(size)
+            {
                 continue;
             }
             let mut fields = Vec::new();
             types.expand(*id, name, addr, 0, &mut fields);
-            if !fields.is_empty() {
-                row["dtype"] = fields.remove(0)["dtype"].clone();
-                children.extend(fields);
-                break;
+            if fields.is_empty() {
+                continue;
             }
-        }
-        if children.len() >= 20000 {
+            let path = if src.is_empty() {
+                String::new()
+            } else {
+                std::path::Path::new(dir)
+                    .join(src)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let dtype = fields.remove(0)["dtype"].clone();
+            row["dtype"] = dtype;
+            if !path.is_empty() {
+                row["decl_file"] = json!(path);
+                row["decl_line"] = json!(line);
+            }
+            for mut field in fields
+                .into_iter()
+                .take(20000usize.saturating_sub(children.len()))
+            {
+                field["binding"] = row["binding"].clone();
+                field["decl_file"] = row["decl_file"].clone();
+                field["decl_line"] = row["decl_line"].clone();
+                children.push(field);
+            }
             break;
         }
     }

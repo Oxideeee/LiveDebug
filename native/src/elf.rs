@@ -29,7 +29,7 @@ fn read_elf<T: Send>(
 
 #[pyfunction]
 fn elf_symbols(py: Python<'_>, path: PathBuf) -> PyResult<Vec<Symbol>> {
-    read_elf(py, path, crate::symbols::parse)
+    read_elf(py, path, |file| crate::symbols::parse(file, false))
 }
 
 #[pyfunction]
@@ -94,7 +94,9 @@ fn elf_code(py: Python<'_>, path: PathBuf) -> PyResult<(Vec<Function>, Vec<Line>
 
 #[pyfunction]
 fn elf_types(py: Python<'_>, path: PathBuf) -> PyResult<Index> {
-    read_elf(py, path, |file| read_dwarf(file, index_types))
+    read_elf(py, path, |file| {
+        read_dwarf(file, |dwarf| index_types(dwarf, |_, _| {}))
+    })
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

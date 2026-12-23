@@ -9,8 +9,8 @@ fn variables(path: &Path) -> Result<Vec<Value>> {
     if file.format() != object::BinaryFormat::Elf {
         return Err("expected ELF".into());
     }
-    let mut rows = symbols::parse(&file)?;
-    rows.sort_unstable();
+    let mut rows = symbols::parse(&file, true)?;
+    rows.sort_by(|a, b| (a.3 == "STB_LOCAL", &a.0, a.1).cmp(&(b.3 == "STB_LOCAL", &b.0, b.1)));
     let mut output: Vec<Value> = rows
         .into_iter()
         .map(|(name, addr, size, binding)| {
@@ -21,6 +21,17 @@ fn variables(path: &Path) -> Result<Vec<Value>> {
         .collect();
     if let Err(e) = crate::layout::enrich(&file, &mut output) {
         eprintln!("DWARF unavailable: {e}");
+    }
+    let mut counts = std::collections::HashMap::new();
+    for row in &output {
+        *counts
+            .entry(row["name"].as_str().unwrap_or_default().to_owned())
+            .or_insert(0usize) += 1;
+    }
+    for row in &mut output {
+        if counts[row["name"].as_str().unwrap_or_default()] > 1 {
+            row["ambiguous"] = json!(true);
+        }
     }
     Ok(output)
 }
@@ -312,6 +323,9 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
             _ => return Err("invalid type".into()),
         };
         let symbol = &input["symbols"][index];
+        if symbol["ambiguous"] == true {
+            return Err("ambiguous symbol".into());
+        }
         let size = symbol["size"].as_u64().ok_or("invalid symbol")?;
         let addr = u32::from_str_radix(
             symbol["addr"]
@@ -512,5 +526,48 @@ fn copy_preserves_unknown_fields_and_existing_files() {
         std::fs::read_to_string(source).unwrap(),
         profile.to_string()
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn local_objects_use_address_specific_types_and_declarations() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("ld-static-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.c"),"static volatile float same;\nstatic volatile unsigned unique_counter;\nint get(void){return same+unique_counter;}").unwrap();
+    std::fs::write(
+        dir.join("b.c"),
+        "static volatile unsigned same;\nint main(void){return same;}",
+    )
+    .unwrap();
+    let elf = dir.join("static.elf");
+    assert!(Command::new("cc")
+        .current_dir(&dir)
+        .args(["-g", "-O0", "a.c", "b.c", "-o", "static.elf"])
+        .status()
+        .unwrap()
+        .success());
+    let rows = variables(&elf).unwrap();
+    let locals: Vec<_> = rows.iter().filter(|r| r["name"] == "same").collect();
+    assert_eq!(locals.len(), 2);
+    for (file, dtype) in [("a.c", "f32"), ("b.c", "u32")] {
+        let row = locals
+            .iter()
+            .find(|r| r["decl_file"].as_str().is_some_and(|s| s.ends_with(file)))
+            .unwrap();
+        assert_eq!(row["dtype"], dtype);
+        assert_eq!(row["ambiguous"], true);
+        assert_eq!(row["binding"], "STB_LOCAL");
+    }
+    let unique = rows.iter().find(|r| r["name"] == "unique_counter").unwrap();
+    assert_eq!(unique["decl_line"], 2);
+    assert_eq!(unique["dtype"], "u32");
+    let bytes = std::fs::read(&elf).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    assert!(!symbols::parse(&file, false)
+        .unwrap()
+        .iter()
+        .any(|s| s.0 == "unique_counter"));
     std::fs::remove_dir_all(dir).unwrap();
 }

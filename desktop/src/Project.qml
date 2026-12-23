@@ -46,8 +46,8 @@ ApplicationWindow {
     required property QtObject writer
     property var watches: profile.watch.map((w,i) => {
         const match = data.symbols.find(s => s.name === w.name)
-        const changed = match && !w.manual && Number(match.addr) !== Number(w.addr)
-        return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, currentAddress: changed ? match.addr : ""})
+        const changed = match && !match.ambiguous && !w.manual && Number(match.addr) !== Number(w.addr)
+        return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, binding:match?.binding, ambiguous:match?.ambiguous, decl_file:match?.decl_file, decl_line:match?.decl_line, currentAddress: changed ? match.addr : ""})
     })
     property string notice: ""
     readonly property var roots: data.symbols.filter(row => !row.member)
@@ -123,7 +123,8 @@ ApplicationWindow {
     readonly property var filtered: {
         const key = search.text.trim().toLowerCase()
         const rows = groups[tabs.currentIndex] || []
-        return key ? rows.filter(r => JSON.stringify([r.name, r.title, r.addr, r.dtype, r.kind]).toLowerCase().includes(key)) : rows
+        const subset=tabs.currentIndex===1 && localOnly.checked ? rows.filter(r=>r.binding==="STB_LOCAL") : rows
+        return key ? subset.filter(r => JSON.stringify([r.name, r.title, r.addr, r.dtype, r.kind,r.binding,r.decl_file]).toLowerCase().includes(key)) : subset
     }
     width: 1000
     height: 620
@@ -249,6 +250,9 @@ ApplicationWindow {
             search.clear()
         }
         if (filtered.length !== data.symbols.length) return ""
+        localOnly.checked=true
+        if (filtered.length!==data.symbols.filter(r=>r.binding==="STB_LOCAL").length) return ""
+        localOnly.checked=false
         const candidate = data.symbols.find(r => r.size > 0 && r.size <= 65536 &&
                                       !watches.some(w => w.name === r.name))
         if (candidate) {
@@ -350,6 +354,12 @@ ApplicationWindow {
                 TabButton { text: "窗口  " + root.allWindows.length }
             }
             CheckBox {
+                id: localOnly
+                visible: tabs.currentIndex===1
+                text: "仅静态"
+                palette.windowText: "#acbdd5"
+            }
+            CheckBox {
                 id: members
                 visible: tabs.currentIndex === 1
                 text: "成员"
@@ -358,7 +368,7 @@ ApplicationWindow {
             TextField {
                 id: search
                 visible: tabs.currentIndex !== 2
-                placeholderText: "搜索名称、类型或地址"
+                placeholderText: "搜索名称、类型、地址或源文件"
                 Layout.preferredWidth: 230
                 selectByMouse: true
                 Keys.onEscapePressed: clear()
@@ -1815,7 +1825,12 @@ ApplicationWindow {
                     anchors.leftMargin: 12
                     anchors.rightMargin: 18
                     Label {
-                        text: modelData.name || modelData.title || modelData.win_id || "—"
+                        text: (modelData.ambiguous ? "[重名] " : "") + (modelData.binding==="STB_LOCAL" ? "[静态] " : "") +
+                              (modelData.name || modelData.title || modelData.win_id || "—")
+                        HoverHandler { id: symbolHover }
+                        ToolTip.visible: symbolHover.hovered && (!!modelData.decl_file || !!modelData.ambiguous)
+                        ToolTip.text: (modelData.ambiguous ? "同名符号无法唯一绑定" : "") +
+                                      (modelData.decl_file && !modelData.ambiguous ? modelData.decl_file+":"+modelData.decl_line : "")
                         Layout.fillWidth: true
                         elide: Text.ElideMiddle
                         color: modelData.color || "#e6edf6"
@@ -1879,7 +1894,7 @@ ApplicationWindow {
                         visible: tabs.currentIndex !== 2
                         readonly property bool watched: root.watches.some(w => w.name === modelData.name)
                         text: tabs.currentIndex === 0 ? "移除" : watched ? "已监视" : "添加"
-                        enabled: tabs.currentIndex === 0 || (!watched && kind.count > 0)
+                        enabled: tabs.currentIndex === 0 || (!modelData.ambiguous && !watched && kind.count > 0)
                         onClicked: {
                             if (tabs.currentIndex === 0) {
                                 root.watches = root.watches.filter(w => w.ref[0]!==modelData.ref[0] || w.ref[1]!==modelData.ref[1])

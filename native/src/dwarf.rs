@@ -68,7 +68,10 @@ pub type Layout = (&'static str, String, Vec<(&'static str, i128)>, Vec<usize>);
 pub type Variable = (String, usize, String, u64, String);
 pub type Index = (HashMap<usize, Layout>, Vec<Variable>);
 
-pub fn index_types(dwarf: &Dwarf<Slice<'_>>) -> Result<Index> {
+pub fn index_types(
+    dwarf: &Dwarf<Slice<'_>>,
+    mut location: impl FnMut(usize, u64),
+) -> Result<Index> {
     let mut layouts: HashMap<usize, Layout> = HashMap::new();
     let mut variables = Vec::new();
     let mut units = dwarf.units();
@@ -121,6 +124,7 @@ pub fn index_types(dwarf: &Dwarf<Slice<'_>>) -> Result<Index> {
             }
             let mut name = String::new();
             let mut type_ref = None;
+            let mut address = None;
             let (mut file, mut line) = (0, 0);
             let mut has_origin = false;
             let mut attrs = die.attrs();
@@ -129,6 +133,19 @@ pub fn index_types(dwarf: &Dwarf<Slice<'_>>) -> Result<Index> {
                 let key = attr.name();
                 let value = attr.raw_value();
                 match key {
+                    g::DW_AT_location if tag == g::DW_TAG_variable => {
+                        if let Value::Exprloc(g::Expression(mut expr)) | Value::Block(mut expr) =
+                            value
+                        {
+                            // Only a complete fixed address is safe to associate with an ELF object.
+                            if expr.read_u8().ok() == Some(g::DW_OP_addr.0) {
+                                let addr = expr.read_address(unit.encoding().address_size).ok();
+                                if expr.is_empty() {
+                                    address = addr;
+                                }
+                            }
+                        }
+                    }
                     g::DW_AT_name => {
                         name = dwarf
                             .attr_string(&unit, value)?
@@ -198,6 +215,9 @@ pub fn index_types(dwarf: &Dwarf<Slice<'_>>) -> Result<Index> {
                     Some(lp) if file > 0 => source_path(dwarf, &unit, lp.header(), file)?,
                     _ => String::new(),
                 };
+                if let Some(addr) = address {
+                    location(variables.len(), addr);
+                }
                 variables.push((name, target, src, line, comp_dir.clone()));
             } else {
                 if let Some(target) = type_ref {

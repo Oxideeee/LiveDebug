@@ -670,3 +670,7 @@ Project.qml 通过 ListModel 追加窗口，避免重建原窗口导致布局丢
 ### Rust XY 相图
 
 recording/xy.rs 对齐 X、Y 重叠时间段，按 X 时间线性插值 Y，回放只使用当前位置及之前的数据。Rust 计算坐标范围、等比例和像素抽稀，QML 绘制最多 650 点的渐变轨迹。压缩历史使用归档段末值。支持工程 xy 窗口和新增 xy-N，配置仅选择已采集变量。LIVEDEBUG_SMOKE_XY=1 配合 --smoke 检查绘制。Gimbal 真机只读录制 uwTick 与 pitch_fault_count 共 2147 行，后者全程为零，已验证实时与回放；双轴变化使用模拟数据。原生符号索引仍过滤 STB_LOCAL，不能选取 CYCCNT_LAST。
+
+### Rust 静态对象索引与双轴实测
+
+desktop 单独启用 STB_LOCAL 的非零大小、非零地址且有节归属的 STT_OBJECT。Python 原生扩展仍只列全局及弱符号。共享 DWARF 解析器只接受完整 DW_OP_addr，桌面端按地址、名称及大小匹配局部对象，重名行禁止添加。Linux 单测用 cc 编译两个同名异类型变量并检查声明位置。HeavyEngineer_Gimbal.elf 中 uwTick 和 CYCCNT_LAST 的地址、类型和大小均已校验。J-Link 只读录制 2956 行，分别有 1276 和 1278 个不同值，实时和回放 XY 均绘制成功。尚不支持按源文件区分同名变量进行采集。
