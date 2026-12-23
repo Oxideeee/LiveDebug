@@ -338,3 +338,5 @@ Linux 下使用 `./desktop/run.sh --monitor=jlink:序列号 capture.livedebug`�
 ### Rust 工作区录制与回放
 
 用 `desktop/run.sh --workspace --monitor=demo --record=capture.csv example.livedebug` 将工作区收到的采样写入新文件。模拟数据保留模拟标记。用 `desktop/run.sh --replay=capture.csv example.livedebug` 离线播放、暂停或拖动定位，波形与姿态共用时间轴。CSV 前两列为 Index 和以秒为单位的 Time，其后为数值通道。
+
+Rust 工作区在采集和回放时可切换到监视页查看当前时刻的值。悬停数组预览可查看全部分量。每行可选择自动、十进制、十六进制、二进制、ASCII 或 Q15/Q24/Q31，另存工程副本可保留显示设置。增删监视项在下次启动采集时生效。

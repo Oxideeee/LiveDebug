@@ -630,3 +630,7 @@ Recording 保留十秒波形窗口之前最多 60 秒的额外历史，负时间
 ### Rust 工程录制与回放
 
 desktop/src/recording.rs 在 pump 接收当前代采样后、裁剪滚动窗口前写入新 CSV，每批刷新。停止再启动会接续时间轴，暂停时间不计入。写盘与界面同线程，队列丢帧不会补录，尚未验证长时间高速写盘。回放整份载入内存，Project.qml 共用 fraction 驱动波形和姿态。模拟录制 723 行经 Python import_watch_csv 读回为一个标量和四元数数组，双窗口离屏回放通过。使用 SEGGER 原驱动和 HeavyEngineer_Gimbal.elf 只读录制 uwTick，0.653 秒共 2990 行，计数单调增加 653，Rust 离线回放和 Python 导入通过。仅代表单变量短测。
+
+### Rust 工作区监视值
+
+Project.qml 以名称和数组下标映射 Recording 通道，复用波形与姿态的时间位置。监视表格式只改变显示，CSV 保留原值。显示浮点位模式时按数值重建小端字节，无法恢复已丢弃的 NaN 载荷。project.rs 校验 formats 变更并保留未编辑字段。QML 委托的 modelData 与原数组对象不能依赖引用相等，格式修改和移除按来源索引与类型定位。离屏测试覆盖格式切换、数组预览、回放与 Gimbal 的 uwTick 只读显示。

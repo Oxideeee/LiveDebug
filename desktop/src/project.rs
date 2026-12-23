@@ -177,6 +177,24 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
             "color":"#62dfce","fmt":"auto","normalized":false,"subplot_idx":0,"is_sub":false}),
         );
     }
+    if let Some(formats) = patch.get("formats") {
+        let formats = formats.as_array().ok_or("invalid formats")?;
+        if formats.len() != watches.len() {
+            return Err("format count mismatch".into());
+        }
+        for (w, fmt) in watches.iter_mut().zip(formats) {
+            if fmt.is_null() {
+                continue;
+            }
+            if !matches!(
+                fmt.as_str(),
+                Some("auto" | "dec" | "hex" | "bin" | "ascii" | "q15" | "q24" | "q31")
+            ) {
+                return Err("invalid display format".into());
+            }
+            w["fmt"] = fmt.clone();
+        }
+    }
     profile["watch"] = json!(watches);
     profile["format"] = json!("live-debug-project");
     if profile["version"].is_null() {
@@ -239,7 +257,11 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     std::fs::write(&source, profile.to_string()).unwrap();
     let snapshot=json!({"profile":profile,"source":source,"symbols":[{"name":"speed","size":8,"addr":"0x20000000"}]}).to_string();
     assert!(save_copy(&snapshot, r#"[[0,"bad"]]"#).is_err());
-    let first = save_copy(&snapshot, r#"[[0,""],[0,"f32"]]"#).unwrap();
+    let first = save_copy(
+        &snapshot,
+        r#"{"watch":[[0,""],[0,"f32"]],"formats":[null,"hex"]}"#,
+    )
+    .unwrap();
     let second = save_copy(&snapshot,r#"{"watch":[],"layout":[{"snap_zone":"br","float_rect":[1,2,400,300],"active":true,"minimized":false}]}"#).unwrap();
     let changed: Value = serde_json::from_reader(std::fs::File::open(&second).unwrap()).unwrap();
     assert_eq!(
@@ -253,6 +275,8 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(saved["windows"], profile["windows"]);
     assert_eq!(saved["watch"][0], profile["watch"][0]);
     assert_eq!(saved["watch"][1]["count"], 2);
+    assert_eq!(saved["watch"][1]["fmt"], "hex");
+    assert!(save_copy(&snapshot, r#"{"watch":[[0,""]],"formats":["invalid"]}"#).is_err());
     assert_eq!(saved["watch"][1]["addr"], 0x20000000);
     assert_eq!(
         std::fs::read_to_string(source).unwrap(),

@@ -44,18 +44,76 @@ ApplicationWindow {
     property var watches: profile.watch.map((w,i) => {
         const match = data.symbols.find(s => s.name === w.name)
         const changed = match && !w.manual && Number(match.addr) !== Number(w.addr)
-        return Object.assign({}, w, {ref: [i,""], currentAddress: changed ? match.addr : ""})
+        return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, currentAddress: changed ? match.addr : ""})
     })
     property string notice: ""
     readonly property var roots: data.symbols.filter(row => !row.member)
     readonly property var groups: [watches, members.checked ? data.symbols : roots, profile.windows]
+    readonly property var formats: ["auto","dec","hex","bin","ascii","q15","q24","q31"]
+    function channelIds(w) {
+        const n = Number(w.count || 1)
+        if (n > names.length || n < 1 || !Number.isInteger(n)) return []
+        let ids = []
+        for (let i=0; i<n; ++i)
+            ids.push(names.indexOf(n===1 ? w.name : w.name+"["+i+"]"))
+        return ids
+    }
+    function numberText(v) {
+        const parts = v.toExponential(6).split("e")
+        const exp = Number(parts[1])
+        if (exp < -4 || exp >= 7)
+            return Number(parts[0])+"e"+(exp<0?"-":"+")+String(Math.abs(exp)).padStart(2,"0")
+        return String(Number(v.toPrecision(7)))
+    }
+    function valueText(w, values, compact) {
+        if (!values.length) return "—"
+        const mode = (w.fmt || "auto").toLowerCase()
+        const fmt = mode==="auto" && w.is_ptr ? "hex" : mode
+        const bits = Number((w.dtype || "").slice(1))
+        const floating = w.dtype==="f32" || w.dtype==="f64"
+        const q = /^q([1-9]|[1-5][0-9]|6[0-2])$/.exec(fmt)
+        const limit = compact && fmt!=="ascii" ? Math.min(3,values.length) : values.length
+        let out = [], ascii = ""
+        for (let i=0; i<limit; ++i) {
+            const v = values[i]
+            if (!isFinite(v)) {
+                if (fmt==="ascii") return "—"
+                out.push("—")
+                continue
+            }
+            if (fmt==="hex" || fmt==="bin" || fmt==="ascii") {
+                if (![8,16,32,64].includes(bits) || (bits===64 && !floating)) return "—"
+                if (fmt==="hex" && w.is_ptr && values.length===1 && !v) return "NULL"
+                const raw = new DataView(new ArrayBuffer(bits/8))
+                if (floating && bits===64) raw.setFloat64(0,v,true)
+                else if (floating) raw.setFloat32(0,v,true)
+                else if (bits===32) raw.setUint32(0,v,true)
+                else if (bits===16) raw.setUint16(0,v,true)
+                else raw.setUint8(0,v)
+                let digits = ""
+                for (let j=0; j<bits/8; ++j) {
+                    const b = raw.getUint8(j)
+                    if (fmt==="ascii") {
+                        if (!b) return '"'+ascii+'"'
+                        ascii += b>=32 && b<=126 ? String.fromCharCode(b) : "."
+                    } else digits = b.toString(fmt==="hex"?16:2).padStart(fmt==="hex"?2:8,"0")+digits
+                }
+                out.push((fmt==="hex"?"0x":"0b")+digits.toUpperCase())
+            } else if (fmt==="auto" && w.enum_map?.[v]) out.push(w.enum_map[v]+" ("+v+")")
+            else if (q && !floating) out.push(numberText(v/Math.pow(2,Number(q[1]))))
+            else out.push(floating ? numberText(v) : String(v))
+        }
+        if (fmt==="ascii") return '"'+ascii+'"'
+        if (limit<values.length) out.push("…")
+        return values.length===1 ? out[0] : "["+out.join(", ")+"]"
+    }
     function addWatch(row, type) {
-        const entry = Object.assign({}, row, {dtype: type, ref: [data.symbols.indexOf(row), type]})
+        const entry = Object.assign({}, row, {dtype: type, count: row.size/(Number(type.slice(1))/8), ref: [data.symbols.indexOf(row), type]})
         watches = watches.concat([entry])
         notice = "已添加 " + row.name
     }
     function saveCopy() {
-        notice = writer.save(JSON.stringify({watch:watches.map(w => w.ref), layout:stage.snapshot()}))
+        notice = writer.save(JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()}))
     }
     readonly property var filtered: {
         const key = search.text.trim().toLowerCase()
@@ -76,6 +134,25 @@ ApplicationWindow {
             advance(recording.duration()*500)
             if (Math.abs(fraction-0.5) > 0.00001) return ""
             fraction = 0
+        }
+        if (valueText({dtype:"i16",fmt:"hex"},[-1],true)!=="0xFFFF" ||
+            valueText({dtype:"f32",fmt:"hex"},[1],true)!=="0x3F800000" ||
+            valueText({dtype:"u32",fmt:"ascii"},[16961],true)!=='"AB"' ||
+            valueText({dtype:"i16",fmt:"q15"},[-16384],true)!=="-0.5" ||
+            valueText({dtype:"f32"},[1,2,3,4],true)!=="[1, 2, 3, …]") return ""
+        tabs.currentIndex = 0
+        outer.ensurePolished()
+        list.ensurePolished()
+        list.forceLayout()
+        if (live && watches.length && channelIds(watches[0])[0]>=0) {
+            const row = list.itemAtIndex(0)
+            if (!row || !row.displayValue || (!replay && row.displayValue==="—")) return ""
+            console.info("Watch preview",row.displayValue)
+            const old = watches
+            row.formatBox.currentIndex = formats.indexOf("hex")
+            row.formatBox.activated(row.formatBox.currentIndex)
+            if (watches[0].editedDisplayFormat !== "hex") return ""
+            watches = old
         }
         tabs.currentIndex = 1
         members.checked = true
@@ -644,6 +721,16 @@ ApplicationWindow {
             delegate: Rectangle {
                 required property var modelData
                 required property int index
+                id: watchRow
+                property alias formatBox: formatSelector
+                readonly property bool monitoring: tabs.currentIndex===0 && root.live
+                readonly property var ids: monitoring ? root.channelIds(modelData) : []
+                readonly property var samples: {
+                    if (!monitoring || !list.visible) return []
+                    const frame = root.tick
+                    return ids.map(i => i<0 ? NaN : root.recording.at(i,root.fraction))
+                }
+                readonly property string displayValue: root.valueText(modelData,samples,true)
                 width: list.width
                 height: 42
                 color: index % 2 ? "#172231" : "#1b293b"
@@ -659,7 +746,30 @@ ApplicationWindow {
                         textFormat: Text.PlainText
                     }
                     Label {
-                        Layout.preferredWidth: 140
+                        visible: watchRow.monitoring
+                        Layout.preferredWidth: Math.min(275,list.width*0.28)
+                        text: watchRow.displayValue
+                        textFormat: Text.PlainText
+                        color: "#f2d497"
+                        elide: Text.ElideRight
+                        HoverHandler { id: valueHover }
+                        ToolTip.visible: valueHover.hovered
+                        ToolTip.text: valueHover.hovered ? root.valueText(modelData,watchRow.samples,false) : ""
+                    }
+                    ComboBox {
+                        id: formatSelector
+                        visible: tabs.currentIndex===0
+                        Layout.preferredWidth: 90
+                        model: root.formats.includes(modelData.fmt || "auto") ? root.formats : root.formats.concat([modelData.fmt])
+                        currentIndex: model.indexOf(modelData.fmt || "auto")
+                        onActivated: {
+                            const fmt = model[currentIndex]
+                            root.watches = root.watches.map(w => w.ref[0]===modelData.ref[0] && w.ref[1]===modelData.ref[1] ? Object.assign({},w,{fmt:fmt,editedDisplayFormat:fmt}) : w)
+                        }
+                    }
+                    Label {
+                        visible: !watchRow.monitoring || list.width>750
+                        Layout.preferredWidth: 125
                         textFormat: Text.PlainText
                         color: modelData.currentAddress ? "#ffb46a" : "#acbdd5"
                         ToolTip.visible: addressHover.hovered && !!modelData.currentAddress
@@ -668,12 +778,13 @@ ApplicationWindow {
                         text: typeof modelData.addr === "number" ? "0x" + modelData.addr.toString(16).toUpperCase() : modelData.addr || modelData.snap_zone || ""
                     }
                     Label {
-                        Layout.preferredWidth: 120
+                        Layout.preferredWidth: 72
                         color: "#62dfce"
                         textFormat: Text.PlainText
                         text: modelData.dtype || modelData.binding || modelData.kind || ""
                     }
                     Label {
+                        visible: !watchRow.monitoring
                         Layout.preferredWidth: 84
                         color: "#acbdd5"
                         textFormat: Text.PlainText
@@ -695,7 +806,7 @@ ApplicationWindow {
                         enabled: tabs.currentIndex === 0 || (!watched && kind.count > 0)
                         onClicked: {
                             if (tabs.currentIndex === 0) {
-                                root.watches = root.watches.filter(w => w !== modelData)
+                                root.watches = root.watches.filter(w => w.ref[0]!==modelData.ref[0] || w.ref[1]!==modelData.ref[1])
                                 root.notice = "已移除监视项"
                             } else root.addWatch(modelData, kind.currentText)
                         }

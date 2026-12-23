@@ -352,3 +352,5 @@ optionally its orientation. Trails use the shared cursor time and up to
 ### Rust workspace recording and playback
 
 Run `desktop/run.sh --workspace --monitor=demo --record=capture.csv example.livedebug` to save displayed samples to a new file. Demo names retain their simulation tag. Use `desktop/run.sh --replay=capture.csv example.livedebug` to play, pause or seek across waveform and pose panels without connecting a probe. CSV input expects Index, Time in seconds and numeric channel columns.
+
+In the Rust workspace, open the Watch tab during monitoring or playback to inspect values at the current time. Hover over an array preview for all components. Choose auto, decimal, hex, binary, ASCII or Q15/Q24/Q31 per row and save a project copy to retain the display settings. Changes to the watch list take effect on the next monitoring session.
