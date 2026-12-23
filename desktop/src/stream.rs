@@ -76,31 +76,30 @@ impl Drop for Stream {
 
 #[cfg(feature = "probe-rs")]
 pub fn probe(spec: &str) -> Result<(Vec<String>, Stream), Box<dyn std::error::Error>> {
-    use probe_rs::{
-        config::Registry,
-        probe::{list::Lister, DebugProbeSelector, WireProtocol},
-        MemoryInterface, Permissions,
-    };
     let mut args = spec.split(',');
     let chip = args.next().unwrap_or_default();
     let selector = args
         .next()
         .ok_or("missing VID:PID:SERIAL")?
-        .parse::<DebugProbeSelector>()?;
+        .parse::<probe_rs::probe::DebugProbeSelector>()?;
     let addresses = args
         .map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16))
         .collect::<Result<Vec<_>, _>>()?;
-    if addresses.is_empty()
-        || addresses.len() > 64
-        || addresses
-            .iter()
-            .any(|a| a % 4 != 0 || !(0x20000000..0x20020000).contains(a))
-    {
-        return Err("expected 1–64 aligned STM32F407 SRAM addresses".into());
-    }
-    if !chip.eq_ignore_ascii_case("STM32F407IG") {
-        return Err("only STM32F407IG supported".into());
-    }
+    connect(crate::watch::Plan::raw(chip.into(), addresses)?, selector)
+}
+
+#[cfg(feature = "probe-rs")]
+pub fn connect(
+    mut plan: crate::watch::Plan,
+    selector: probe_rs::probe::DebugProbeSelector,
+) -> Result<(Vec<String>, Stream), Box<dyn std::error::Error>> {
+    use probe_rs::{
+        config::Registry,
+        probe::{list::Lister, WireProtocol},
+        MemoryInterface, Permissions,
+    };
+    plan.validate_swd()?;
+    let chip = &plan.device;
     let registry = Registry::from_builtin_families();
     let target = registry.get_target_by_name(chip)?;
     let probes = Lister::new().list_all();
@@ -113,19 +112,11 @@ pub fn probe(spec: &str) -> Result<(Vec<String>, Stream), Box<dyn std::error::Er
     probe.select_protocol(WireProtocol::Swd)?;
     probe.set_speed(4000)?;
     let mut session = probe.attach_with_registry(target, Permissions::default(), &registry)?;
-    let names = addresses.iter().map(|a| format!("0x{a:08X}")).collect();
     Ok((
-        names,
+        plan.names.clone(),
         Stream::spawn(move |_| {
             let mut core = session.core(0).map_err(|e| e.to_string())?;
-            addresses
-                .iter()
-                .map(|a| {
-                    core.read_word_32(*a as u64)
-                        .map(f64::from)
-                        .map_err(|e| e.to_string())
-                })
-                .collect()
+            plan.sample(|addr, bytes| core.read_8(addr as u64, bytes).map_err(|e| e.to_string()))
         }),
     ))
 }

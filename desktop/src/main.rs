@@ -8,6 +8,7 @@ mod recording;
 mod stream;
 #[path = "../../native/src/symbols.rs"]
 mod symbols;
+mod watch;
 use project::save_copy;
 use recording::Recording;
 
@@ -39,9 +40,14 @@ mod ffi {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut smoke = false;
     let mut path = None;
+    let mut monitor = None;
     for arg in std::env::args_os().skip(1) {
         if arg == "--smoke" {
             smoke = true;
+        } else if let Some(mode) = arg.to_string_lossy().strip_prefix("--monitor=") {
+            if monitor.replace(mode.to_owned()).is_some() {
+                return Err("duplicate monitor".into());
+            }
         } else if path.replace(arg).is_some() {
             return Err("usage: livedebug-quick [--smoke] [capture.csv]".into());
         }
@@ -52,11 +58,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .is_some_and(|s| s.eq_ignore_ascii_case("livedebug"))
         {
             let data = project::load(p).map_err(|e| e.to_string())?;
+            if let Some(mode) = monitor {
+                let plan = watch::Plan::project(&data)?;
+                let recording = match mode.as_str() {
+                    "demo" => plan.demo(),
+                    #[cfg(feature = "probe-rs")]
+                    id if id.contains(':') => {
+                        let (names, stream) = stream::connect(plan, id.parse()?)?;
+                        Recording::streaming(names, stream)
+                    }
+                    _ => return Err("expected demo or probe VID:PID:SERIAL".into()),
+                };
+                if ffi::run_view(Box::new(recording), include_str!("Main.qml"), smoke) != 0 {
+                    return Err("monitor failed".into());
+                }
+                return Ok(());
+            }
             if ffi::run_project(&data, include_str!("Project.qml"), smoke) != 0 {
                 return Err("project viewer failed".into());
             }
             return Ok(());
         }
+    }
+    if monitor.is_some() {
+        return Err("monitor requires a project".into());
     }
     let data = match path {
         Some(p) if p == "--live-demo" => Recording::streaming(

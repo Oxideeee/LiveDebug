@@ -12,6 +12,6 @@ if [[ -z ${QMAKE:-} && -x "$HOME/.cache/ldqtdev/lib/qt6/bin/qmake" ]]; then
 fi
 features=()
 for arg in "$@"; do
-    if [[ "$arg" == --swd=* ]]; then features=(--features probe-rs); fi
+    if [[ "$arg" == --swd=* || "$arg" == --monitor=*:* ]]; then features=(--features probe-rs); fi
 done
 exec cargo run "${features[@]}" --locked --release --manifest-path "$root/Cargo.toml" -- "$@"

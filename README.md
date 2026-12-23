@@ -317,3 +317,10 @@ or AXF directly. This view does not attach a probe or modify the project.
 In the ELF symbols tab choose an element type to add a watch. The watch tab
 allows removal. Save Copy creates a numbered sibling .livedebug file without
 overwriting existing files. DWARF scalar types are preselected when available. Enable the members checkbox to search static fields and array elements. Orange saved addresses differ from the current ELF. Hover to inspect the new address.
+
+Use `./desktop/run.sh --monitor=demo project/UserCtl.livedebug` to simulate
+the project's typed watches. A probe selector in place of demo (VID:PID:SERIAL)
+opts into experimental probe-rs reads for STM32F407IG main SRAM. Check the
+ELF against the running firmware first. The monitor resolves current ELF
+addresses and rejects incompatible layouts. Arrays share a read and expand
+into separate channels (64 channels total).

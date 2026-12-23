@@ -309,3 +309,8 @@ CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作�
 在 ELF 符号页选择元素类型并添加监视项，在监视页可移除条目。
 “另存副本”在原目录创建编号 .livedebug 文件，不覆盖已有文件。
 自动预选可识别的 DWARF 标量类型。勾选“成员”可搜索静态成员和数组元素。橙色地址表示与当前 ELF 不一致，悬停查看新地址。
+
+运行 `./desktop/run.sh --monitor=demo project/UserCtl.livedebug` 模拟工程监视项。
+确认 ELF 与运行固件一致后，可用 VID:PID:SERIAL 替换 demo，启用实验性 probe-rs
+读取 STM32F407IG 主 SRAM。程序按当前 ELF 重定位，拒绝不兼容的布局。
+数组一次读取后拆为独立通道，总计最多 64 路。

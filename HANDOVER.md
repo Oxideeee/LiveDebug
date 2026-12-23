@@ -569,3 +569,13 @@ native/src/dwarf.rs 为两端共享类型索引，desktop/src/layout.rs 按名�
 监视页对非手动项标记与 ELF 不同的地址，不改写原工程。测试 compare_saved_watches
 需要 LIVEDEBUG_TEST_PROJECT 指向用原版按当前 ELF 解析过的参考工程。旧工程可能过期，
 不可直接将其中的地址作为真机采样依据。
+
+### 工程监视计划与 Gimbal 只读验证
+
+desktop/src/watch.rs 在 USB 连接前校验符号、布局和整个 SRAM 区间。--monitor=demo
+和 --monitor=VID:PID:SERIAL 共用按小端解码的标量及数组计划，暂不支持手工地址、
+位域、动态指针。不会自动判断 ELF 是否匹配当前固件。原始 --swd 入口共用此读取层。
+本机桌面 DTS 工程 Debug 版 HeavyEngineer_Gimbal.elf 与板上 Flash 对比，差异仅在
+向量表后 8 字节和 .text 后 4 字节的节间填充。原 JLinkBackend 以 attach、SWD 4 MHz
+读取 uwTick，5 轮各 250 次，中位约 4270 次/秒。此结果不能代表 Rust probe-rs 或
+图形界面端到端采样率。未对新驱动进行真机验证。
