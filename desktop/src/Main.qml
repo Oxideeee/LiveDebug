@@ -23,6 +23,7 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             root.failure = root.recording.pump()
+            rate.text = Math.round(root.recording.rate()) + " Hz"
             if (root.failure.length) root.collecting = false
             root.startTime = root.recording.start()
             root.duration = root.recording.duration()
@@ -63,6 +64,7 @@ ApplicationWindow {
                     if (root.collecting) root.resetView()
                 }
             }
+            Label { id: rate; visible: root.live; color: "#62dfce" }
             Label { text: "LiveDebug"; color: "#e6edf6"; font.bold: true; font.pixelSize: 19 }
             Label {
                 Layout.fillWidth: true

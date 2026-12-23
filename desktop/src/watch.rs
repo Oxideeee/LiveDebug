@@ -9,7 +9,6 @@ pub struct Region {
     width: usize,
 }
 pub struct Plan {
-    #[cfg_attr(not(feature = "probe-rs"), allow(dead_code))]
     pub device: String,
     pub regions: Vec<Region>,
     pub names: Vec<String>,
@@ -189,7 +188,6 @@ impl Plan {
         }
         Ok(plan)
     }
-    #[cfg(feature = "probe-rs")]
     pub fn validate_swd(&self) -> Result<(), String> {
         if !self.device.eq_ignore_ascii_case("STM32F407IG")
             || self.regions.is_empty()

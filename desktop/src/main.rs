@@ -2,6 +2,7 @@
 mod dwarf;
 #[path = "../../native/src/envelope.rs"]
 mod envelope;
+mod jlink;
 mod layout;
 mod project;
 mod recording;
@@ -21,6 +22,7 @@ mod ffi {
     extern "Rust" {
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;
+        fn rate(&self) -> f64;
         fn live(&self) -> bool;
         fn pump(&mut self) -> String;
         fn run(&mut self, enabled: bool);
@@ -62,12 +64,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let plan = watch::Plan::project(&data)?;
                 let recording = match mode.as_str() {
                     "demo" => plan.demo(),
+                    s if s.starts_with("jlink:") => jlink::monitor(plan, &s[6..])?,
                     #[cfg(feature = "probe-rs")]
                     id if id.contains(':') => {
                         let (names, stream) = stream::connect(plan, id.parse()?)?;
                         Recording::streaming(names, stream)
                     }
-                    _ => return Err("expected demo or probe VID:PID:SERIAL".into()),
+                    _ => return Err("expected demo, jlink:SERIAL or probe VID:PID:SERIAL".into()),
                 };
                 if ffi::run_view(Box::new(recording), include_str!("Main.qml"), smoke) != 0 {
                     return Err("monitor failed".into());

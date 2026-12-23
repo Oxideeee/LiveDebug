@@ -15,7 +15,16 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn spawn(mut sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static) -> Self {
+    pub fn spawn(sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static) -> Self {
+        Self::worker(sample, true)
+    }
+    pub fn unpaced(sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static) -> Self {
+        Self::worker(sample, false)
+    }
+    fn worker(
+        mut sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
+        paced: bool,
+    ) -> Self {
         let (commands, control) = mpsc::channel::<Option<u64>>();
         let (tx, frames) = mpsc::sync_channel(2048);
         let worker = thread::spawn(move || {
@@ -37,12 +46,24 @@ impl Stream {
                     }
                 }
                 let t = start.elapsed().as_secs_f64();
-                let frame = sample(t).map(|y| (generation, t, y));
+                let frame = sample(t).map(|y| {
+                    (
+                        generation,
+                        if paced {
+                            t
+                        } else {
+                            start.elapsed().as_secs_f64()
+                        },
+                        y,
+                    )
+                });
                 let failed = frame.is_err();
                 if tx.send(frame).is_err() || failed {
                     break;
                 }
-                thread::sleep(Duration::from_millis(1));
+                if paced {
+                    thread::sleep(Duration::from_millis(1));
+                }
             }
         });
         Self {

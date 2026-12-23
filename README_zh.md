@@ -314,3 +314,8 @@ CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作�
 确认 ELF 与运行固件一致后，可用 VID:PID:SERIAL 替换 demo，启用实验性 probe-rs
 读取 STM32F407IG 主 SRAM。程序按当前 ELF 重定位，拒绝不兼容的布局。
 数组一次读取后拆为独立通道，总计最多 64 路。
+
+Linux 下使用 `./desktop/run.sh --monitor=jlink:序列号 capture.livedebug`，
+将序列号替换为 USB 数字序列号。该入口使用本机
+`/opt/SEGGER/JLink/libjlinkarm.so`，按 4 MHz SWD 只读采集 STM32F407IG，
+不额外插入延时。Hz 统计最近一秒的采样次数，含重复值。连接前请确认 ELF 与板上固件一致。

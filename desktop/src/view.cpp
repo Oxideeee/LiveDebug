@@ -19,6 +19,7 @@ public:
     Recording &data;
     Q_INVOKABLE QString pump() { return text(data.pump()); }
     Q_INVOKABLE void run(bool enabled) { data.run(enabled); }
+    Q_INVOKABLE double rate() const { return data.rate(); }
     Q_INVOKABLE double start() const { return data.start_time(); }
     Q_INVOKABLE double duration() const { return data.duration(); }
 };
@@ -115,7 +116,7 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
         });
         auto check = new QTimer(window);
         check->setInterval(200);
-        QObject::connect(check, &QTimer::timeout, window, [window, check] {
+        QObject::connect(check, &QTimer::timeout, window, [window, check, &recording] {
             auto plot = window->findChild<QQuickItem *>("plot");
             if (!plot) return QCoreApplication::exit(1);
             const auto image = window->grabWindow().convertToFormat(QImage::Format_RGB32);
@@ -129,6 +130,16 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
                     auto c = image.pixelColor(x, y);
                     if (c.green() > 155 && c.green() - c.red() > 60) ++pixels;
                 }
+            if (recording.data.live()) {
+                const auto error = window->property("failure").toString();
+                if (!error.isEmpty()) {
+                    qWarning() << error;
+                    return QCoreApplication::exit(1);
+                }
+                if (recording.duration() < 1.5) return;
+                if (recording.rate() <= 0) return;
+                qInfo() << "Live samples/s:" << recording.rate();
+            }
             if (!pixels) return;
             check->stop();
             qInfo() << "Wave pixels:" << pixels << "API:" << window->rendererInterface()->graphicsApi();

@@ -324,3 +324,9 @@ opts into experimental probe-rs reads for STM32F407IG main SRAM. Check the
 ELF against the running firmware first. The monitor resolves current ELF
 addresses and rejects incompatible layouts. Arrays share a read and expand
 into separate channels (64 channels total).
+
+On Linux, `./desktop/run.sh --monitor=jlink:SERIAL capture.livedebug` uses the
+installed SEGGER library at `/opt/SEGGER/JLink/libjlinkarm.so`. Replace SERIAL
+with the numeric USB serial. This read-only STM32F407IG mode requests 4 MHz
+SWD and polls without an added delay. Hz measures samples per second over
+the last second, including repeated values. Confirm the ELF matches the board.

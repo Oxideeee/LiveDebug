@@ -579,3 +579,11 @@ desktop/src/watch.rs 在 USB 连接前校验符号、布局和整个 SRAM 区间
 向量表后 8 字节和 .text 后 4 字节的节间填充。原 JLinkBackend 以 attach、SWD 4 MHz
 读取 uwTick，5 轮各 250 次，中位约 4270 次/秒。此结果不能代表 Rust probe-rs 或
 图形界面端到端采样率。未对新驱动进行真机验证。
+
+### Rust 直接调用 SEGGER 只读驱动
+
+desktop/src/jlink.rs 在采集线程打开、读取和释放 SEGGER 会话。仅接受显式序列号，
+复用工程计划 SRAM 边界检查，读取 DBGMCU ID 后开始采集。与 probe-rs 分开选择。
+Gimbal 的 uwTick 单通道，release、DISPLAY=:1、xcb、OpenGL，三次独立 --smoke
+在约 1.5 秒后测得最近一秒 4682、4668、4649 次/秒。每次检查绘图区像素并用
+fuser 验证 USB 释放。仅为短时轮询结果，不代表不重复数据率、渲染帧率或长时稳定性。

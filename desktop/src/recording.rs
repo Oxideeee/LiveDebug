@@ -29,6 +29,23 @@ impl Recording {
             end: 0.001,
         }
     }
+    pub fn rate(&self) -> f64 {
+        let Some(c) = self.channels.first() else {
+            return 0.;
+        };
+        let t = &c.t;
+        if t.len() < 2 {
+            return 0.;
+        }
+        let last = t.len() - 1;
+        let first = t.partition_point(|v| *v < t[last] - 1.);
+        let dt = t[last] - t[first];
+        if dt > 0. {
+            (last - first) as f64 / dt
+        } else {
+            0.
+        }
+    }
     pub fn live(&self) -> bool {
         self.stream.is_some()
     }
@@ -301,4 +318,13 @@ mod streaming_tests {
         r.run(true);
         assert!(!r.stream.unwrap().running);
     }
+}
+
+#[test]
+fn rate_uses_only_the_recent_window() {
+    let mut r = Recording::demo();
+    r.channels[0].t = vec![0., 1., 2., 2.25, 2.5, 2.75, 3.];
+    assert_eq!(r.rate(), 4.);
+    r.channels[0].t = vec![1., 1.];
+    assert_eq!(r.rate(), 0.);
 }
