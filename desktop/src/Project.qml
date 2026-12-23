@@ -8,6 +8,8 @@ ApplicationWindow {
     required property QtObject recording
     required property list<string> channels
     readonly property var names: channels.map(n => n.replace(/^\[模拟\] /,""))
+    readonly property var magnitudes: Array.from(recording.magnitudeNames())
+    readonly property var waveNames: names.concat(magnitudes)
     readonly property bool live: channels.length > 0
     readonly property bool replay: live && !recording.isLive()
     property bool collecting: live && !replay
@@ -446,7 +448,7 @@ ApplicationWindow {
                             readonly property bool wave: root.live && panel.modelData.kind === "wave"
                             readonly property bool pose: root.live && panel.modelData.kind === "pose"
                             // Keep array components together, but preserve scalar names such as a[0].
-                            readonly property var owners: root.names.map(name => {
+                            readonly property var owners: root.waveNames.map(name => {
                                 const exact = root.profile.watch.find(w => w.name===name)
                                 if (exact) return exact
                                 const base = name.replace(/\[\d+\]$/, "")
@@ -457,8 +459,20 @@ ApplicationWindow {
                             readonly property var groups: [...new Set(selected.filter(n=>available.includes(n)))]
                             readonly property int panes: panel.plots?.subplot_count ?? Math.max(1,Math.min(4,Number(stateData.subplot_count)||1))
                             readonly property real paneHeight: Math.max(1,(height-22)/panes)
-                            readonly property var bound: groups.reduce((ids,n) => ids.concat(owners.map((w,i) =>
-                                w.name===n && w.visible!==false ? i : -1).filter(i=>i>=0)), [])
+                            property bool components: false
+                            readonly property var bound: groups.reduce((ids,n) => {
+                                const mag=root.magnitudes.indexOf(n)
+                                if (!components && mag>=0) {
+                                    const i=root.names.length+mag
+                                    return owners[i].visible===false ? ids : ids.concat([i])
+                                }
+                                return ids.concat(root.names.map((_,i)=>owners[i].name===n && owners[i].visible!==false ? i : -1).filter(i=>i>=0))
+                            }, [])
+                            function multiplier(i) {
+                                const w=root.watches.find(w=>w.name===owners[i].name) || owners[i]
+                                const q=/^q([1-9]|[1-5][0-9]|6[0-2])$/i.exec(w.fmt || "")
+                                return q && /^[iu]/.test(w.dtype) ? Math.pow(2,-Number(q[1])) : 1
+                            }
                             readonly property string yMode: panel.axis?.yscale_mode ?? stateData.yscale_mode ?? "当前Y"
                             readonly property real lower: panel.axis?.ymin_custom ?? stateData.ymin_custom ?? -1
                             readonly property real upper: panel.axis?.ymax_custom ?? stateData.ymax_custom ?? 1
@@ -487,8 +501,8 @@ ApplicationWindow {
                                     const limits=root.recording.bounds(i,timeline.zoom,timeline.pan,yMode==="全局Y")
                                     if (norm) raw[i]=Array.from(limits)
                                     if (!limits.length) continue
-                                    a.lo=Math.min(a.lo,norm?0:limits[0])
-                                    a.hi=Math.max(a.hi,norm?1:limits[1])
+                                    a.lo=Math.min(a.lo,norm?0:limits[0]*multiplier(i))
+                                    a.hi=Math.max(a.hi,norm?1:limits[1]*multiplier(i))
                                     a.all=a.all && norm
                                 }
                                 for (const a of axes) {
@@ -508,7 +522,8 @@ ApplicationWindow {
                             }
                             function rangeFor(i) {
                                 const a=scales.axes[paneFor(owners[i].name)]
-                                return [a.lo,a.hi].concat(scales.raw[i] || [])
+                                const factor=scales.raw[i] ? 1 : multiplier(i)
+                                return [a.lo/factor,a.hi/factor].concat(scales.raw[i] || [])
                             }
                             Dialog {
                                 id: limitsDialog
@@ -577,6 +592,14 @@ ApplicationWindow {
                                 const n=available[0]
                                 if (!n) return true
                                 configure(4,available,(name,i,p)=>i%4)
+                                for (const name of root.magnitudes) {
+                                    const id=root.names.length+root.magnitudes.indexOf(name)
+                                    if (owners[id].visible===false) continue
+                                    if (!bound.includes(id) || bound.filter(i=>owners[i].name===name).length!==1) return false
+                                    components=true
+                                    if (bound.includes(id) || bound.filter(i=>owners[i].name===name).length!==owners[id].count) return false
+                                    components=false
+                                }
                                 assignTo(n,3)
                                 if (paneFor(n)!==3 || panes!==4) return false
                                 changeCount(-1,2)
@@ -661,7 +684,9 @@ ApplicationWindow {
                                         color: parent.tint
                                         text: {
                                             const frame = root.tick
-                                            return root.names[parent.modelData]+"  "+root.recording.at(parent.modelData,root.fraction).toPrecision(6)
+                                            const i=parent.modelData
+                                            const name=i>=root.names.length ? "|"+root.waveNames[i]+"|" : root.names[i]
+                                            return name+"  "+(root.recording.at(i,root.fraction)*body.multiplier(i)).toPrecision(6)
                                         }
                                     }
                                 }
@@ -827,6 +852,13 @@ ApplicationWindow {
                                 }
                                 Menu {
                                     id: waveMenu
+                                    MenuItem {
+                                        text: "展开数组分量"
+                                        visible: root.magnitudes.length>0
+                                        checkable: true
+                                        checked: body.components
+                                        onTriggered: body.components=!body.components
+                                    }
                                     MenuItem { text: waveMouse.marker<0 ? "标记此处时间点" : "删除此时间标记"; onTriggered: timeline.toggle(waveMouse.marker,waveMouse.menuTime) }
                                     MenuItem { text: "放置 A/B 双标尺"; onTriggered: timeline.marks=[timeline.timeAt(0.25),timeline.timeAt(0.75)].concat(timeline.marks.slice(2)) }
                                     MenuItem { text: "设为标尺 A"; enabled: waveMouse.marker>=0; onTriggered: timeline.swap(0,waveMouse.marker) }

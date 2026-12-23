@@ -30,6 +30,11 @@ public:
     Q_INVOKABLE void retainTrail(double seconds) { data.retain_trail(seconds); }
     Q_INVOKABLE double at(int i, double f) const { return data.at(i,f); }
     Q_INVOKABLE bool isLive() const { return data.live(); }
+    Q_INVOKABLE QStringList magnitudeNames() const {
+        QStringList names;
+        for (const auto &name : data.magnitude_names()) names << text(name);
+        return names;
+    }
     Q_INVOKABLE QVariantList bounds(int channel, double zoom, double pan, bool global) const {
         QVariantList result;
         for (double v : data.bounds(channel, zoom, pan, global)) result.append(v);

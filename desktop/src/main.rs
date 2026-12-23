@@ -34,6 +34,7 @@ mod ffi {
         fn run(&mut self, enabled: bool);
         fn start_time(&self) -> f64;
         fn duration(&self) -> f64;
+        fn magnitude_names(&self) -> Vec<String>;
         fn names(&self) -> Vec<String>;
         fn bounds(&self, channel: usize, zoom: f64, pan: f64, global: bool) -> Vec<f64>;
         fn scaled_points(
@@ -93,8 +94,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             let data = project::load(p).map_err(|e| e.to_string())?;
             if monitor.is_some() || replay.is_some() {
+                let mut input: serde_json::Value = serde_json::from_str(&data)?;
+                let watches = input["profile"]["watch"]
+                    .as_array()
+                    .ok_or("invalid watch list")?;
                 let mut recording = if let Some(file) = replay {
-                    Recording::read(std::fs::File::open(file)?)?
+                    Recording::read_project(std::fs::File::open(file)?, watches)?
                 } else {
                     let plan = watch::Plan::project(&data)?;
                     match monitor.as_deref().unwrap() {
@@ -114,7 +119,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     recording.record(&file)?;
                 }
                 let status = if workspace {
-                    let mut input: serde_json::Value = serde_json::from_str(&data)?;
+                    if recording.live() {
+                        recording.bind_arrays(watches);
+                    }
                     let windows = input["profile"]["windows"]
                         .as_array_mut()
                         .ok_or("invalid windows")?;

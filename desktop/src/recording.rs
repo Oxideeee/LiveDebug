@@ -8,8 +8,76 @@ struct Channel {
     y: Vec<f64>,
 }
 
+impl Channel {
+    fn push(&mut self, t: f64, value: f64) {
+        if value.is_finite() {
+            let (lo, hi) = self.extrema.unwrap_or((value, value));
+            self.extrema = Some((lo.min(value), hi.max(value)));
+        }
+        self.t.push(t);
+        self.y.push(value);
+    }
+}
+
+struct Magnitude {
+    indices: Vec<usize>,
+    data: Channel,
+}
+
+impl Magnitude {
+    fn plan(channels: &[Channel], watches: &[serde_json::Value]) -> Vec<Self> {
+        let mut columns = std::collections::HashMap::new();
+        for (i, c) in channels.iter().enumerate() {
+            let key = c.name.strip_prefix("[模拟] ").unwrap_or(&c.name);
+            columns
+                .entry(key)
+                .and_modify(|idx| *idx = None)
+                .or_insert(Some(i));
+        }
+        watches
+            .iter()
+            .filter_map(|w| {
+                let count = usize::try_from(w["count"].as_u64()?).ok()?;
+                let name = w["name"].as_str()?;
+                if count < 2 || count > channels.len() || w["is_struct"] == true {
+                    return None;
+                }
+                let indices = (0..count)
+                    .map(|i| {
+                        columns
+                            .get(format!("{name}[{i}]").as_str())
+                            .copied()
+                            .flatten()
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Self {
+                    indices,
+                    data: Channel {
+                        name: name.to_owned(),
+                        ..Default::default()
+                    },
+                })
+            })
+            .collect()
+    }
+    // Never combine samples from different rows, even with duplicate timestamps.
+    fn append(&mut self, t: f64, row: &[f64]) {
+        let mut norm = 0_f64;
+        for &i in &self.indices {
+            let Some(&v) = row.get(i) else { return };
+            if !v.is_finite() {
+                return;
+            }
+            norm = norm.hypot(v);
+        }
+        if norm.is_finite() {
+            self.data.push(t, norm);
+        }
+    }
+}
 #[derive(Default)]
 pub struct Recording {
+    magnitudes: Vec<Magnitude>,
     capture: Option<Capture>,
     trail_history: f64,
     stream: Option<crate::stream::Stream>,
@@ -45,6 +113,23 @@ impl Capture {
 }
 
 impl Recording {
+    pub fn bind_arrays(&mut self, watches: &[serde_json::Value]) {
+        self.magnitudes = Magnitude::plan(&self.channels, watches);
+    }
+    pub fn magnitude_names(&self) -> Vec<String> {
+        self.magnitudes
+            .iter()
+            .map(|m| m.data.name.clone())
+            .collect()
+    }
+    fn channel(&self, index: usize) -> Option<&Channel> {
+        self.channels.get(index).or_else(|| {
+            self.magnitudes
+                .get(index.checked_sub(self.channels.len())?)
+                .map(|m| &m.data)
+        })
+    }
+
     pub fn record(&mut self, path: &str) -> csv::Result<()> {
         let mut writer = csv::Writer::from_writer(std::fs::File::create_new(path)?);
         writer.write_record(
@@ -71,6 +156,7 @@ impl Recording {
                     ..Default::default()
                 })
                 .collect(),
+            magnitudes: vec![],
             capture: None,
             trail_history: 0.,
             stream: Some(stream),
@@ -84,7 +170,7 @@ impl Recording {
         }
     }
     pub fn at(&self, index: usize, fraction: f64) -> f64 {
-        let Some(c) = self.channels.get(index) else {
+        let Some(c) = self.channel(index) else {
             return f64::NAN;
         };
         // Negative fractions access the trail before the visible window.
@@ -121,7 +207,11 @@ impl Recording {
             return;
         };
         if enabled && !stream.running && stream.error.is_empty() {
-            for c in &mut self.channels {
+            for c in self
+                .channels
+                .iter_mut()
+                .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
+            {
                 c.extrema = None;
                 c.t.clear();
                 c.y.clear();
@@ -148,13 +238,11 @@ impl Recording {
                     }
                     self.end = t.max(0.001);
                     self.start = (self.end - 10.).max(0.);
+                    for m in &mut self.magnitudes {
+                        m.append(t, &y);
+                    }
                     for (channel, value) in self.channels.iter_mut().zip(y) {
-                        if value.is_finite() {
-                            let (lo, hi) = channel.extrema.unwrap_or((value, value));
-                            channel.extrema = Some((lo.min(value), hi.max(value)));
-                        }
-                        channel.t.push(t);
-                        channel.y.push(value);
+                        channel.push(t, value);
                     }
                 }
                 Err(e) => {
@@ -164,7 +252,11 @@ impl Recording {
                 _ => {}
             }
         }
-        for c in &mut self.channels {
+        for c in self
+            .channels
+            .iter_mut()
+            .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
+        {
             let n =
                 c.t.partition_point(|&t| t < self.start - self.trail_history);
             if n >= 1024 {
@@ -204,6 +296,7 @@ impl Recording {
             })
             .collect();
         Self {
+            magnitudes: vec![],
             capture: None,
             trail_history: 0.,
             stream: None,
@@ -214,6 +307,13 @@ impl Recording {
     }
 
     pub fn read(reader: impl std::io::Read) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::read_project(reader, &[])
+    }
+
+    pub fn read_project(
+        reader: impl std::io::Read,
+        watches: &[serde_json::Value],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut csv = csv::Reader::from_reader(reader);
         let header = csv.headers()?;
         if header.get(0) != Some("Index") || header.get(1) != Some("Time") || header.len() < 3 {
@@ -227,6 +327,8 @@ impl Recording {
                 ..Default::default()
             })
             .collect();
+        let mut magnitudes = Magnitude::plan(&channels, watches);
+        let mut values = vec![f64::NAN; channels.len()];
         let mut start = f64::INFINITY;
         let mut end = f64::NEG_INFINITY;
         for row in csv.records() {
@@ -237,7 +339,8 @@ impl Recording {
             }
             start = start.min(t);
             end = t;
-            for (c, cell) in channels.iter_mut().zip(row.iter().skip(2)) {
+            values.fill(f64::NAN);
+            for ((c, slot), cell) in channels.iter_mut().zip(&mut values).zip(row.iter().skip(2)) {
                 if cell.trim().is_empty() {
                     continue;
                 }
@@ -245,17 +348,20 @@ impl Recording {
                 if !value.is_finite() {
                     return Err("non-finite value".into());
                 }
-                let (lo, hi) = c.extrema.unwrap_or((value, value));
-                c.extrema = Some((lo.min(value), hi.max(value)));
-                c.t.push(t);
-                c.y.push(value);
+                c.push(t, value);
+                *slot = value;
+            }
+            for m in &mut magnitudes {
+                m.append(t, &values);
             }
         }
+        magnitudes.retain(|m| !m.data.t.is_empty());
         channels.retain(|c| !c.t.is_empty());
         if channels.is_empty() || end <= start || !(end - start).is_finite() {
             return Err("no usable time range".into());
         }
         Ok(Self {
+            magnitudes,
             capture: None,
             trail_history: 0.,
             stream: None,
@@ -283,7 +389,7 @@ impl Recording {
     }
 
     pub fn bounds(&self, channel: usize, zoom: f64, pan: f64, global: bool) -> Vec<f64> {
-        let Some(c) = self.channels.get(channel) else {
+        let Some(c) = self.channel(channel) else {
             return vec![];
         };
         if global {
@@ -318,7 +424,7 @@ impl Recording {
         pan: f64,
         axis: &[f64],
     ) -> Vec<Point> {
-        let Some(c) = self.channels.get(channel) else {
+        let Some(c) = self.channel(channel) else {
             return vec![];
         };
         if width == 0 {
@@ -366,7 +472,7 @@ impl Recording {
     }
 
     pub fn cursor(&self, channel: usize, zoom: f64, pan: f64, fraction: f64) -> String {
-        let Some(c) = self.channels.get(channel) else {
+        let Some(c) = self.channel(channel) else {
             return String::new();
         };
         let (left, span) = self.window(zoom, pan);
@@ -431,6 +537,24 @@ mod streaming_tests {
             std::thread::sleep(Duration::from_millis(2));
             r.pump();
         }
+    }
+
+    #[test]
+    fn live_magnitude_tracks_frames_and_resets_with_raw_history() {
+        let mut r = Recording::streaming(
+            vec!["v[0]".into(), "v[1]".into()],
+            Stream::spawn(|_| Ok(vec![-3., 4.])),
+        );
+        r.bind_arrays(&[serde_json::json!({"name":"v","count":2})]);
+        wait_for(&mut r, |r| r.end > 0.01);
+        assert_eq!(r.at(2, 1.), 5.);
+        assert_eq!(r.channel(2).unwrap().t, r.channels[0].t);
+        assert_eq!(r.at(0, 1.), -3.);
+        r.run(false);
+        r.run(true);
+        assert!(r.bounds(2, 1., 0., true).is_empty());
+        assert!(r.at(2, 1.).is_nan());
+        r.run(false);
     }
 
     #[test]
@@ -515,4 +639,31 @@ fn pane_axis_preserves_amplitude_and_global_extremes() {
     assert_eq!(last(0, &[0., 1., 0., 2.]), 0.);
     assert_eq!(last(0, &[0., 1., 2., 2.]), 0.5);
     assert!(last(1, &[0., 10.]) < 0.);
+}
+
+#[test]
+fn array_magnitudes_keep_raw_columns_and_row_alignment() {
+    let watch = serde_json::json!([{"name":"v","count":2},{"name":"s[0]","count":1}]);
+    let csv =
+        "Index,Time,[模拟] v[1],s[0],[模拟] v[0]\n0,0,4,-7,3\n1,1,12,2,\n2,1,,3,5\n3,2,12,1,5\n";
+    let r = Recording::read_project(csv.as_bytes(), watch.as_array().unwrap()).unwrap();
+    assert_eq!(r.names(), ["[模拟] v[1]", "s[0]", "[模拟] v[0]"]);
+    assert_eq!(r.magnitude_names(), ["v"]);
+    assert_eq!(r.at(1, 0.), -7.);
+    assert_eq!(r.at(3, 0.), 5.);
+    assert_eq!(r.at(3, 0.5), 5.);
+    assert_eq!(r.at(3, 1.), 13.);
+    assert_eq!(r.bounds(3, 1., 0., true), [5., 13.]);
+    assert_eq!(r.points(3, 200, 1., 0.).len(), 2);
+}
+
+#[test]
+fn incomplete_arrays_do_not_produce_magnitudes() {
+    let w = serde_json::json!([{"name":"v","count":3}]);
+    let r = Recording::read_project(
+        &b"Index,Time,v[0],v[2]\n0,0,1,2\n1,1,2,3\n"[..],
+        w.as_array().unwrap(),
+    )
+    .unwrap();
+    assert!(r.magnitude_names().is_empty());
 }
