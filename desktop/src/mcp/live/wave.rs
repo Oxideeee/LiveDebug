@@ -33,19 +33,36 @@ impl Live {
         for w in data["profile"]["watch"].as_array().unwrap() {
             let name = w["name"].as_str().unwrap();
             let count = w["count"].as_u64().unwrap_or(1);
+            let scale = super::display::scale(w);
+            let group = names.is_empty() || names.contains(&name);
+            let norm = count > 1 && a["elements"] != true;
+            if group && norm {
+                matched.insert(name.to_owned());
+                let samples: Vec<_> = history
+                    .iter()
+                    .filter_map(|(t, row)| {
+                        let v = row.get(index..index + count as usize)?;
+                        let y = v.iter().fold(0f64, |acc, &x| acc.hypot(x)) * scale;
+                        y.is_finite().then_some((*t, y))
+                    })
+                    .collect();
+                channels.push(summary(name, &samples, k, points, &mut planner));
+            }
             for i in 0..count {
                 let label = if count == 1 {
                     name.to_owned()
                 } else {
                     format!("{name}[{i}]")
                 };
-                if names.is_empty() || names.contains(&name) || names.contains(&label.as_str()) {
+                if (group && !norm) || names.contains(&label.as_str()) {
                     matched.insert(name.to_owned());
                     matched.insert(label.clone());
                     let samples: Vec<_> = history
                         .iter()
                         .filter_map(|(t, v)| {
-                            v.get(index).filter(|y| y.is_finite()).map(|y| (*t, *y))
+                            v.get(index)
+                                .filter(|y| y.is_finite())
+                                .map(|y| (*t, *y * scale))
                         })
                         .collect();
                     channels.push(summary(&label, &samples, k, points, &mut planner));
@@ -166,6 +183,17 @@ fn window_and_array_selection() {
     assert_eq!(v["channels"][0]["samples"], json!([[2., -2.]]));
     assert_eq!(v["truncated"], false);
     let v = live.analyze(&data, &json!({"vars":["a"],"window_s":2.}));
-    assert_eq!(v["channels"].as_array().unwrap().len(), 2);
+    assert_eq!(v["channels"].as_array().unwrap().len(), 1);
+    assert_eq!(v["channels"][0]["latest"], 3f64.hypot(3.));
+    let mut scaled = data.clone();
+    scaled["profile"]["watch"][0]["dtype"] = json!("i16");
+    scaled["profile"]["watch"][0]["fmt"] = json!("q1");
+    let elements = live.analyze(&scaled, &json!({"elements":true}));
+    assert_eq!(elements["channels"].as_array().unwrap().len(), 2);
+    assert_eq!(elements["channels"][1]["latest"], -1.5);
+    assert_eq!(
+        live.analyze(&scaled, &json!({}))["channels"][0]["latest"],
+        3f64.hypot(3.) / 2.
+    );
     assert_eq!(v["truncated"], true);
 }

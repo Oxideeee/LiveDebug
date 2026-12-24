@@ -378,4 +378,4 @@ Rust ELF 符号页支持局部静态对象。可勾选“仅静态”或搜索�
 
 新增工具 `ld_read_snapshot` 返回同一帧中的工程监视项。例如 `{"names":["uwTick"],"fresh":true}` 最多等待两秒获取下一帧。将 `fresh` 设为 false 可使用最近一帧，`include_watch` 设为 true 可包含全部监视项。请检查 `simulated` 标识以区分模拟数据。接口不支持任意地址读取和写入。关闭标准输入即可结束采集。
 
-在 MCP 监视模式调用 `ld_analyze_wave`，例如 `{"vars":["uwTick"],"window_s":5,"fft_top_k":5,"points":32}`，可获取原始样本统计、斜率、频谱峰值和采样预览。数组名选择所有元素，`v[1]` 只选一个元素。历史最多保留 60 秒或 65,536 帧，先到者为准。若窗口内有样本被淘汰，`truncated` 为 true。刚启动时可查看 `sample_count` 确认样本量。设 `fft_top_k` 为零可跳过 FFT。
+在 MCP 监视模式调用 `ld_analyze_wave`，例如 `{"vars":["uwTick"],"window_s":5,"fft_top_k":5,"points":32}`，可获取按显示格式换算的统计、斜率、频谱峰值和采样预览。数组名默认返回向量模长，添加 `"elements":true` 可展开全部元素，也可用 `v[1]` 单独选择。整数监视项的 Q1 至 Q62 格式将波形乘以 2⁻ᴺ。快照的 `values` 保留原始数值，`formatted` 按工程保存的格式显示。历史最多保留 60 秒或 65,536 帧，先到者为准。若窗口内有样本被淘汰，`truncated` 为 true。刚启动时可查看 `sample_count` 确认样本量。设 `fft_top_k` 为零可跳过 FFT。

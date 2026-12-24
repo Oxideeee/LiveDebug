@@ -694,3 +694,7 @@ desktop/src/mcp.rs 实现 stdio JSON-RPC，协议 2024-11-05。--mcp 独占启�
 ### Rust MCP 波形分析
 
 ld_analyze_wave 复用桌面频谱计算，默认 Hann 窗、去直流。采集线程保留最近 60 秒且不超过 65,536 帧，查询复制帧引用后释放锁，再按通道计算统计和 FFT。数组按元素展开，使用原始值，尚未应用 Python 监视项的显示换算。FFT 沿用桌面端最多 16,384 点的重采样限制。测试覆盖 32 Hz 正弦幅值、均方根、窗口边界、数组和截断。Gimbal 模拟工作区的独立 MCP 进程验证了三秒窗口、未知变量、参数越界、采样预览及后续快照。
+
+### Rust MCP 显示格式与数组模长
+
+mcp/live/display.rs 依据工程 fmt 格式化快照，values 始终为原始样本。整数 Q1 至 Q62 在统计和 FFT 前缩放，浮点值不缩放。ld_analyze_wave 使用数组名时默认与 Python 的 _display_y 一致，返回欧氏模长。此前的逐元素展开改用 elements=true，下标名仍可单选。Gimbal 临时工程使用模拟采集对照 Python format_var_values，两个 u32 监视项、八种格式、每种五帧共 80 个显示结果一致。单测另覆盖负数补码、浮点位模式、ASCII、数组模长及分量缩放。仍受 Plan::project 支持的采集类型限制。

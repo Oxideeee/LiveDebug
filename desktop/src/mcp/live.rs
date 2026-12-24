@@ -1,3 +1,4 @@
+mod display;
 mod wave;
 use serde_json::{json, Value};
 use std::{
@@ -134,11 +135,7 @@ impl Live {
             if !all && !names.contains(&name) {
                 continue;
             }
-            let formatted = slice
-                .iter()
-                .map(f64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
+            let formatted = display::format(w, slice);
             values[name] = json!({"values":slice,"formatted":formatted,"dtype":w["dtype"],"addr":w["addr"],"source":if self.demo{"demo"}else{"watch_cache"},"samples":count,"last_t":t});
         }
         for name in names {

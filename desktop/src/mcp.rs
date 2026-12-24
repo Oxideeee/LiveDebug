@@ -17,9 +17,9 @@ fn tools(active: bool) -> Value {
     if active {
         let names = json!({"type":"array","items":{"type":"string"},"maxItems":64});
         specs["tools"].as_array_mut().unwrap().push(json!({
-            "name":"ld_analyze_wave","description":"分析最近波形的统计、斜率、FFT 峰值和等距样本，数组按元素返回。",
+            "name":"ld_analyze_wave","description":"分析最近波形的统计、斜率、FFT 峰值和等距样本，数组默认返回模长，elements 可展开各元素。",
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{
-                "vars":names,"names":names,"window_s":{"type":"number","default":5,"minimum":0.05,"maximum":60},
+                "vars":names,"names":names,"elements":{"type":"boolean","default":false},"window_s":{"type":"number","default":5,"minimum":0.05,"maximum":60},
                 "fft_top_k":{"type":"integer","default":5,"minimum":0,"maximum":20},
                 "points":{"type":"integer","default":0,"minimum":0,"maximum":256}
             }}
