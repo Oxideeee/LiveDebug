@@ -54,6 +54,12 @@ ApplicationWindow {
         anchors.margins: 18
         spacing: 10
         RowLayout {
+            RecordButton {
+                objectName: "recordButton"
+                backend: root.recording
+                collecting: root.collecting
+                visible: root.live && root.recording.isLive()
+            }
             OpenProject { objectName: "openProject"; backend: root.recording }
             Button {
                 visible: root.live
@@ -66,7 +72,7 @@ ApplicationWindow {
                 }
             }
             Label { id: rate; visible: root.live; color: "#62dfce" }
-            Label { text: "LiveDebug"; color: "#e6edf6"; font.bold: true; font.pixelSize: 19 }
+            Label { visible: !root.live || root.width >= 850; text: "LiveDebug"; color: "#e6edf6"; font.bold: true; font.pixelSize: 19 }
             Label {
                 Layout.fillWidth: true
                 color: "#acbdd5"

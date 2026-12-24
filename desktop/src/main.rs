@@ -45,6 +45,10 @@ mod ffi {
         fn at(&self, index: usize, fraction: f64) -> f64;
         fn rate(&self) -> f64;
         fn live(&self) -> bool;
+        fn record(&mut self, path: &str) -> Result<()>;
+        fn end_capture(&mut self) -> Result<()>;
+        fn capture_path(&self) -> String;
+        fn capture_rows(&self) -> u64;
         fn pump(&mut self) -> String;
         fn run(&mut self, enabled: bool);
         fn archive_end(&self) -> f64;

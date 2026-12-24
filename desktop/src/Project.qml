@@ -382,8 +382,8 @@ ApplicationWindow {
         anchors.margins: 20
         spacing: 14
         RowLayout {
-            Label { Layout.maximumWidth: root.width*0.26; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: root.profile.name; font.pixelSize: 21; font.bold: true; color: "#e6edf6" }
-            Label { textFormat: Text.PlainText; text: root.profile.target?.device || ""; color: "#62dfce" }
+            Label { visible: !root.live || root.width >= 850; Layout.maximumWidth: root.width*0.26; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: root.profile.name; font.pixelSize: 21; font.bold: true; color: "#e6edf6" }
+            Label { visible: root.width >= 980; textFormat: Text.PlainText; text: root.profile.target?.device || ""; color: "#62dfce" }
             Item { Layout.fillWidth: true }
             Label {
                 text: {
@@ -404,6 +404,12 @@ ApplicationWindow {
                     root.recording.run(root.collecting)
                     ++root.tick
                 }
+            }
+            RecordButton {
+                objectName: "recordButton"
+                backend: root.recording
+                collecting: root.collecting
+                visible: root.live && root.recording.isLive()
             }
             OpenProject { objectName: "openProject"; backend: root.recording; projectPath: root.projectSource }
             Button { text: "另存为…"; onClicked: saveDialog.open() }

@@ -17,6 +17,7 @@ fn main() {
         "src/view.h",
         "src/desktop.qrc",
         "src/OpenProject.qml",
+        "src/RecordButton.qml",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }

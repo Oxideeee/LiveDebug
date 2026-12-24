@@ -722,3 +722,7 @@ recent.rs 仅在独立历史文件不存在时读取 Python 配置中的 recent_
 ### Rust 桌面 CSV 打开与回放
 
 OpenProject.qml 的普通文件选择器支持独立 CSV，工程下拉菜单支持使用已保存的工程回放。Qt Concurrent 预校验后仅传 CSV 路径，或传 --replay=路径 和工程路径给新进程，未传探针参数。CSV 会在校验与子进程载入时各解析一次。工程回放按非空数据列检查重名、缺列和数组完整性。LIVEDEBUG_SMOKE_OPEN 指定 CSV 绝对路径，工程模式加 LIVEDEBUG_SMOKE_REPLAY=1。离屏测试验证中文空格路径、独立绘图、Gimbal 工程 XY 回放、错误表头和重名拒绝。未手动操作原生选择器。
+
+### Rust 桌面实时 CSV 录制
+
+RecordButton.qml 在实时波形和工作区共用已有 Capture 写入器，拒绝重复录制、离线录制和覆盖。结束时 flush 和 sync_all，采集继续。窄窗口隐藏部分标题信息以保留操作空间。LIVEDEBUG_SMOKE_RECORD 配合 --smoke 和实时模式指定全新 CSV 文件路径，调用选择文件后的开始与结束逻辑。模拟波形 444 帧、Gimbal 模拟工程 560 帧，重读文件行数匹配，独立波形和工程 XY 均能回放。单测覆盖重启时间衔接、停止录制后文件不再增长与继续采样。未手动操作文件对话框，未接入真机。

@@ -93,6 +93,7 @@ pub struct Recording {
 }
 
 struct Capture {
+    path: String,
     writer: csv::Writer<std::fs::File>,
     rows: u64,
     offset: f64,
@@ -136,7 +137,31 @@ impl Recording {
         })
     }
 
+    pub fn capture_path(&self) -> String {
+        self.capture
+            .as_ref()
+            .map(|c| c.path.clone())
+            .unwrap_or_default()
+    }
+    pub fn capture_rows(&self) -> u64 {
+        self.capture.as_ref().map_or(0, |c| c.rows)
+    }
+    pub fn end_capture(&mut self) -> std::io::Result<()> {
+        if let Some(mut file) = self.capture.take() {
+            file.writer.flush()?;
+            file.writer.get_ref().sync_all()?;
+        }
+        Ok(())
+    }
     pub fn record(&mut self, path: &str) -> csv::Result<()> {
+        if self.capture.is_some()
+            || !self
+                .stream
+                .as_ref()
+                .is_some_and(|s| s.running && s.error.is_empty())
+        {
+            return Err(std::io::Error::other("请先启动采集或结束当前录制").into());
+        }
         let mut writer = csv::Writer::from_writer(std::fs::File::create_new(path)?);
         writer.write_record(
             ["Index", "Time"]
@@ -145,6 +170,7 @@ impl Recording {
         )?;
         writer.flush()?;
         self.capture = Some(Capture {
+            path: path.to_owned(),
             writer,
             rows: 0,
             offset: 0.,
@@ -244,6 +270,7 @@ impl Recording {
                 Ok((id, t, y)) if stream.running && id == stream.generation => {
                     if let Some(Err(e)) = self.capture.as_mut().map(|file| file.append(t, &y)) {
                         stream.set_running(false);
+                        self.capture = None;
                         stream.error = format!("CSV: {e}");
                         break;
                     }
@@ -567,6 +594,35 @@ mod streaming_tests {
             std::thread::sleep(Duration::from_millis(2));
             r.pump();
         }
+    }
+
+    #[test]
+    fn capture_restart_and_finish_leave_stream_running() {
+        let dir = std::env::temp_dir().join(format!("ld-capture-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("录制 1.csv");
+        let path = path.to_str().unwrap();
+        assert!(Recording::demo().record(path).is_err());
+        let mut r = Recording::streaming(vec!["clock".into()], Stream::spawn(|t| Ok(vec![t])));
+        r.record(path).unwrap();
+        assert!(r.record(dir.join("other.csv").to_str().unwrap()).is_err());
+        assert!(!dir.join("other.csv").exists());
+        wait_for(&mut r, |r| r.capture_rows() >= 5);
+        let before = r.capture_rows();
+        r.run(false);
+        r.run(true);
+        wait_for(&mut r, |r| r.capture_rows() >= before + 5);
+        let total = r.capture_rows();
+        r.end_capture().unwrap();
+        assert!(r.capture_path().is_empty());
+        let data = std::fs::read(path).unwrap();
+        let replay = Recording::read(data.as_slice()).unwrap();
+        assert_eq!(replay.channels[0].t.len() as u64, total);
+        assert!(r.record(path).is_err());
+        let t = r.end;
+        wait_for(&mut r, |r| r.end > t);
+        assert_eq!(std::fs::read(path).unwrap(), data);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

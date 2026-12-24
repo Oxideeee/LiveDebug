@@ -67,6 +67,26 @@ public:
             }
         }));
     }
+    Q_INVOKABLE QString capturePath() const { return text(data.capture_path()); }
+    Q_INVOKABLE double captureRows() const { return double(data.capture_rows()); }
+    Q_INVOKABLE QString beginCapture(const QUrl &url) {
+        const auto path = url.toLocalFile();
+        if (!path.endsWith(".csv", Qt::CaseInsensitive)) return QStringLiteral("请选择本地 CSV 文件");
+        try {
+            data.record(path.toStdString());
+            return {};
+        } catch (const std::exception &e) {
+            return QStringLiteral("录制失败 · ") + QString::fromUtf8(e.what());
+        }
+    }
+    Q_INVOKABLE QString endCapture() {
+        try {
+            data.end_capture();
+            return {};
+        } catch (const std::exception &e) {
+            return QStringLiteral("写入失败 · ") + QString::fromUtf8(e.what());
+        }
+    }
     Q_INVOKABLE QString pump() { return text(data.pump()); }
     Q_INVOKABLE void run(bool enabled) { data.run(enabled); }
     Q_INVOKABLE QVariantList rotation(const QString &mode, const QVariantList &values) const {
@@ -204,8 +224,25 @@ static int smokeOpen(QGuiApplication &app, QQuickWindow *window, Source &recordi
     return app.exec();
 }
 
+static bool smokeRecord(QQuickWindow *window, Source &source) {
+    auto *button = window->findChild<QObject *>("recordButton");
+    if (!button || !source.data.live()) return false;
+    QVariant ok;
+    const auto url = QUrl::fromLocalFile(qEnvironmentVariable("LIVEDEBUG_SMOKE_RECORD"));
+    if (!QMetaObject::invokeMethod(button,"begin",Q_RETURN_ARG(QVariant,ok),Q_ARG(QVariant,QVariant(url))) || !ok.toBool()) return false;
+    QTimer::singleShot(450, window, [button,&source] {
+        const auto rows = source.data.capture_rows();
+        QVariant ended;
+        QMetaObject::invokeMethod(button,"finish",Q_RETURN_ARG(QVariant,ended));
+        qInfo() << "Recorded frames:" << rows;
+        if (rows < 2 || !ended.toBool() || !source.capturePath().isEmpty()) QCoreApplication::exit(1);
+    });
+    return true;
+}
+
 static void registerComponents() {
     Q_INIT_RESOURCE(desktop);
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RecordButton.qml")), "LiveDebug", 1, 0, "RecordButton");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/OpenProject.qml")), "LiveDebug", 1, 0, "OpenProject");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
@@ -234,6 +271,7 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
         qInfo() << "Recent projects:" << count.toInt();
         if (count.toInt()!=qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_RECENT")) return 1;
     }
+    if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_RECORD") && !smokeRecord(window,recording)) return 1;
     if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_OPEN")) return smokeOpen(app,window,recording);
     if (smoke) {
         QTimer::singleShot(100, window, [window] {
@@ -332,6 +370,7 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     if (!smoke) {
         recording.recent("add", window->property("projectSource").toString());
     }
+    if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_RECORD") && !smokeRecord(window,recording)) return 1;
     if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_OPEN")) return smokeOpen(app,window,recording);
     if (smoke) {
         const bool history = qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_HISTORY") == 1;
