@@ -132,15 +132,23 @@ ApplicationWindow {
         nameFilters: ["LiveDebug (*.livedebug)"]
         onAccepted: root.saveCopy(selectedFile)
     }
-    function exerciseMonitor() {
+    function exerciseMonitor(symbolName) {
+        if (symbolName) {
+            const row = data.symbols.find(s => s.name===symbolName && !s.ambiguous)
+            if (!row) return false
+            watches = []
+            addWatch(row, row.dtype || "u32")
+            watches[0].editedDisplayFormat = "hex"
+        }
         monitorDialog.open()
         backendChoice.currentIndex = 0
         monitorDialog.accept()
+        return true
     }
     function launchMonitor(mode) {
         if (root.live || fileMenu.busy) return
         fileMenu.busy = true
-        recording.openProject(recording.localFile(projectSource), "", mode)
+        recording.launchMonitor(snapshot, currentEdits(), mode)
     }
     Dialog {
         id: monitorDialog
@@ -159,7 +167,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "将在新窗口中使用已保存的监视项。若已修改工程，请先另存并打开新文件。"
+                text: "将在新窗口采集当前的 " + root.watches.length + " 个监视项。不会保存或覆盖工程。"
             }
             ComboBox {
                 id: backendChoice
@@ -191,8 +199,11 @@ ApplicationWindow {
         onOpened: backendChoice.currentIndex = 0
         onAccepted: root.launchMonitor(backendChoice.currentIndex === 0 ? "demo" : "jlink:"+probeSerial.text)
     }
+    function currentEdits() {
+        return JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+    }
     function saveCopy(url) {
-        const edits = JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+        const edits = currentEdits()
         notice = url ? writer.saveAs(edits, url) : writer.save(edits)
         return notice
     }
@@ -472,7 +483,7 @@ ApplicationWindow {
             }
             Button {
                 visible: !root.live
-                enabled: !fileMenu.busy && /\.livedebug$/i.test(root.projectSource)
+                enabled: !fileMenu.busy && root.watches.length > 0
                 text: "采集…"
                 onClicked: monitorDialog.open()
             }

@@ -102,25 +102,10 @@ pub fn resolve(base: &Path, raw: &str) -> PathBuf {
     base.join(raw)
 }
 
-pub fn validate_project(path: &str, project: &str, monitor: &str) -> Result<()> {
+pub fn validate_project(path: &str, project: &str) -> Result<()> {
     let path = Path::new(path);
     if !path.is_absolute() || !path.is_file() {
         return Err("请选择本地普通文件".into());
-    }
-    if !monitor.is_empty() {
-        if !project.is_empty()
-            || !path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("livedebug"))
-        {
-            return Err("请先将监视项保存为工程并打开".into());
-        }
-        let plan = crate::watch::Plan::project(&load(path)?)?;
-        if monitor != "demo" {
-            let serial = monitor.strip_prefix("jlink:").ok_or("不支持的采集方式")?;
-            crate::jlink::validate(&plan, serial)?;
-        }
-        return Ok(());
     }
     if path
         .extension()
@@ -156,11 +141,18 @@ pub fn load(path: &Path) -> Result<String> {
     load_indexed(path, None)
 }
 pub fn load_indexed(path: &Path, code: Option<&mut crate::mcp::Code>) -> Result<String> {
-    let mut data: Value = if is_elf(path) {
+    let data: Value = if is_elf(path) {
         json!({"target":{"elf":std::fs::canonicalize(path)?}})
     } else {
         serde_json::from_reader(std::fs::File::open(path)?)?
     };
+    load_profile(path, data, code)
+}
+pub fn load_profile(
+    path: &Path,
+    mut data: Value,
+    code: Option<&mut crate::mcp::Code>,
+) -> Result<String> {
     if !data.is_object()
         || !(data.get("target").is_some()
             || ((data["format"].is_null() || data["format"] == "live-debug-project")
@@ -283,8 +275,7 @@ fn rebase(profile: &mut Value, old: &Path, new: &Path) -> Result<()> {
     Ok(())
 }
 
-fn save_to(snapshot: &str, edits: &str, dest: Option<PathBuf>) -> Result<String> {
-    use std::io::Write;
+fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
     let mut input: Value = serde_json::from_str(snapshot)?;
     let patch: Value = serde_json::from_str(edits)?;
     let plan: Vec<(usize, String)> =
@@ -565,6 +556,47 @@ fn save_to(snapshot: &str, edits: &str, dest: Option<PathBuf>) -> Result<String>
     if profile["version"].is_null() {
         profile["version"] = json!(1);
     }
+    Ok((source, profile))
+}
+
+pub fn launch_monitor(snapshot: &str, edits: &str, mode: &str, smoke: bool) -> Result<()> {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let (source, profile) = edited(snapshot, edits)?;
+    let plan = crate::watch::Plan::project(&load_profile(&source, profile.clone(), None)?)?;
+    if mode != "demo" {
+        let serial = mode.strip_prefix("jlink:").ok_or("不支持的采集方式")?;
+        crate::jlink::validate(&plan, serial)?;
+    }
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["--workspace", "--session-stdin"])
+        .arg(format!("--monitor={mode}"))
+        .arg(source)
+        .stdin(Stdio::piped());
+    if smoke {
+        cmd.arg("--smoke")
+            .env_remove("LIVEDEBUG_SMOKE_MONITOR")
+            .env_remove("LIVEDEBUG_SMOKE_OPEN");
+    }
+    let bytes = serde_json::to_vec(&profile)?;
+    let mut child = cmd.spawn()?;
+    let result = child
+        .stdin
+        .take()
+        .ok_or("missing session pipe")?
+        .write_all(&bytes);
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    result?;
+    Ok(())
+}
+
+fn save_to(snapshot: &str, edits: &str, dest: Option<PathBuf>) -> Result<String> {
+    use std::io::Write;
+    let (source, mut profile) = edited(snapshot, edits)?;
     let stem = source
         .file_stem()
         .ok_or("invalid filename")?
@@ -876,4 +908,22 @@ fn save_as_rebases_known_assets_and_refuses_overwrites() {
         profile.to_string()
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn session_applies_current_watches_without_writing_files() {
+    let original = json!({"source":"/unused.livedebug","profile":{"target":{"device":"STM32F407IG"},"watch":[{"name":"removed"}],"windows":[],"opaque":u64::MAX},"symbols":[{"name":"new","addr":"0x20000004","size":4,"dtype":"u32"}]});
+    let (path, profile) = edited(
+        &original.to_string(),
+        r#"{"watch":[[0,"u32"]],"formats":["hex"],"layout":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(path, Path::new("/unused.livedebug"));
+    assert_eq!(profile["opaque"], u64::MAX);
+    assert_eq!(profile["watch"][0]["name"], "new");
+    assert_eq!(profile["watch"][0]["fmt"], "hex");
+    assert_eq!(profile["watch"].as_array().unwrap().len(), 1);
+    let moved = json!({"profile":profile,"symbols":[{"name":"new","addr":"0x20000008","size":4,"dtype":"u32"}]});
+    let plan = crate::watch::Plan::project(&moved.to_string()).unwrap();
+    assert_eq!(plan.regions[0].address, 0x20000008);
 }

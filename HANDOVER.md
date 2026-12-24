@@ -730,3 +730,7 @@ RecordButton.qml 在实时波形和工作区共用已有 Capture 写入器，拒
 ### Rust 工程窗口启动采集
 
 离线 .livedebug 工程可通过采集对话框启动独立 --workspace --monitor=demo 或 --monitor=jlink:序列号 进程。后台预校验与子进程共用 Plan::project 和 jlink::validate，父进程不打开 USB。LIVEDEBUG_SMOKE_MONITOR=1 配合 --smoke 和工程路径只测试模拟启动。已验证含中文与空格路径、空监视项拒绝、模拟 XY、CSV 回放回归。校验单测覆盖序列号、器件与 SRAM 边界。J-Link 由其他进程打开，未进行真机连接测试。
+
+### 未保存编辑直接启动采集
+
+工程编辑和保存共用 edited。启动采集时通过子进程标准输入传递当前配置，不创建临时工程。父子进程都重新解析 ELF 校验采集计划。LIVEDEBUG_SMOKE_MONITOR=1 配合 LIVEDEBUG_SMOKE_WATCH=uwTick 验证从 Gimbal 工程和 ELF 直接启动模拟采集，临时替换为单个十六进制监视项，原文件未改变。工程 CSV 回放仍按已保存配置加载。51 项 Rust 测试和 164 项 Python 测试通过。

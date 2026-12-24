@@ -20,7 +20,7 @@ mod stream;
 #[path = "../../native/src/symbols.rs"]
 mod symbols;
 mod watch;
-use project::{save_as, save_copy, validate_project};
+use project::{launch_monitor, save_as, save_copy, validate_project};
 use recording::Recording;
 
 #[cxx::bridge]
@@ -33,7 +33,8 @@ mod ffi {
         fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
-        fn validate_project(path: &str, project: &str, monitor: &str) -> Result<()>;
+        fn validate_project(path: &str, project: &str) -> Result<()>;
+        fn launch_monitor(snapshot: &str, edits: &str, mode: &str, smoke: bool) -> Result<()>;
         fn save_as(snapshot: &str, edits: &str, path: &str) -> Result<String>;
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;
@@ -117,6 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::io::stdout().lock(),
         )?);
     }
+    let mut session = false;
     let mut workspace = false;
     let mut smoke = false;
     let mut path = None;
@@ -124,7 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut replay = None;
     let mut monitor = None;
     for arg in std::env::args_os().skip(1) {
-        if arg == "--workspace" {
+        if arg == "--session-stdin" {
+            session = true;
+        } else if arg == "--workspace" {
             workspace = true;
         } else if arg == "--smoke" {
             smoke = true;
@@ -145,6 +149,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("usage: livedebug-quick [--smoke] [capture.csv]".into());
         }
     }
+    if session && (!workspace || monitor.is_none() || path.is_none()) {
+        return Err("session input requires workspace monitor and source".into());
+    }
     if (record.is_some() && monitor.is_none()) || (replay.is_some() && monitor.is_some()) {
         return Err("use --record with --monitor or --replay alone".into());
     }
@@ -153,7 +160,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || p.extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("livedebug"))
         {
-            let data = project::load(p).map_err(|e| e.to_string())?;
+            let data = if session {
+                let profile = serde_json::from_reader(std::io::stdin().lock())?;
+                project::load_profile(p, profile, None)
+            } else {
+                project::load(p)
+            }
+            .map_err(|e| e.to_string())?;
             if monitor.is_some() || replay.is_some() {
                 let mut input: serde_json::Value = serde_json::from_str(&data)?;
                 let watches = input["profile"]["watch"]

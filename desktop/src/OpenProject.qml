@@ -107,12 +107,12 @@ Row {
     function loadReplay(url) {
         if (busy || !projectPath) return
         busy = true
-        backend.openProject(url, projectPath, "")
+        backend.openProject(url, projectPath)
     }
     function loadFile(url) {
         if (busy) return
         busy = true
-        backend.openProject(url, "", "")
+        backend.openProject(url, "")
     }
     Connections {
         target: openButton.backend
