@@ -35,8 +35,9 @@ public:
     }
     Q_SIGNAL void historyError(const QString &message);
     Q_INVOKABLE QUrl localFile(const QString &path) const { return QUrl::fromLocalFile(path); }
+    Q_INVOKABLE QString localPath(const QUrl &url) const { return url.toLocalFile(); }
     Q_SIGNAL void openFinished(const QString &error);
-    Q_INVOKABLE void launchMonitor(const QString &snapshot, const QString &edits, const QString &mode) {
+    Q_INVOKABLE void launchSession(const QString &snapshot, const QString &edits, const QString &mode) {
         const bool smoke = property("smokeOpen").toBool();
         auto *watcher = new QFutureWatcher<QString>(this);
         connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
@@ -45,24 +46,23 @@ public:
         });
         watcher->setFuture(QtConcurrent::run([snapshot, edits, mode, smoke]() -> QString {
             try {
-                launch_monitor(snapshot.toStdString(), edits.toStdString(), mode.toStdString(), smoke);
+                launch_session(snapshot.toStdString(), edits.toStdString(), mode.toStdString(), smoke);
                 return {};
             } catch (const std::exception &e) {
                 return QString::fromUtf8(e.what());
             }
         }));
     }
-    Q_INVOKABLE void openProject(const QUrl &url, const QString &project) {
+    Q_INVOKABLE void openProject(const QUrl &url) {
         const QString path = url.toLocalFile();
         auto *watcher = new QFutureWatcher<QString>(this);
-        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, path, project] {
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, path] {
             QString error = watcher->result();
             watcher->deleteLater();
             if (error.isEmpty()) {
                 QProcess child;
                 child.setProgram(QCoreApplication::applicationFilePath());
                 QStringList args{path};
-                if (!project.isEmpty()) args = QStringList{QStringLiteral("--replay=") + path, project};
                 if (property("smokeOpen").toBool()) {
                     auto env = QProcessEnvironment::systemEnvironment();
                     env.remove("LIVEDEBUG_SMOKE_OPEN");
@@ -75,9 +75,9 @@ public:
             }
             emit openFinished(error);
         });
-        watcher->setFuture(QtConcurrent::run([path, project]() -> QString {
+        watcher->setFuture(QtConcurrent::run([path]() -> QString {
             try {
-                validate_project(path.toStdString(), project.toStdString());
+                validate_project(path.toStdString());
                 return {};
             } catch (const std::exception &e) {
                 return QString::fromUtf8(e.what());
@@ -236,12 +236,12 @@ static int smokeOpen(QGuiApplication &app, QQuickWindow *window, Source &recordi
         QCoreApplication::exit(error.isEmpty() ? 0 : 1);
     });
     const auto url = QUrl::fromLocalFile(qEnvironmentVariable("LIVEDEBUG_SMOKE_OPEN"));
-    if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MONITOR")) {
+    if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MONITOR") || qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_REPLAY")) {
         QVariant ok;
         const auto symbol = qEnvironmentVariable("LIVEDEBUG_SMOKE_WATCH");
-        if (!QMetaObject::invokeMethod(window,"exerciseMonitor",Q_RETURN_ARG(QVariant,ok),
-                                      Q_ARG(QVariant,QVariant(symbol))) || !ok.toBool()) return 1;
-    } else if (!QMetaObject::invokeMethod(button, qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_REPLAY") ? "loadReplay" : "loadFile", Q_ARG(QVariant, QVariant(url)))) return 1;
+        if (!QMetaObject::invokeMethod(window,"exerciseSession",Q_RETURN_ARG(QVariant,ok),
+                                      Q_ARG(QVariant,QVariant(symbol)), Q_ARG(QVariant, qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_REPLAY") ? QVariant(url) : QVariant())) || !ok.toBool()) return 1;
+    } else if (!QMetaObject::invokeMethod(button, "loadFile", Q_ARG(QVariant, QVariant(url)))) return 1;
     QTimer::singleShot(15000, window, [] { QCoreApplication::exit(1); });
     return app.exec();
 }

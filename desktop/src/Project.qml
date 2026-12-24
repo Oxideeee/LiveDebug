@@ -132,7 +132,7 @@ ApplicationWindow {
         nameFilters: ["LiveDebug (*.livedebug)"]
         onAccepted: root.saveCopy(selectedFile)
     }
-    function exerciseMonitor(symbolName) {
+    function exerciseSession(symbolName, replayUrl) {
         if (symbolName) {
             const row = data.symbols.find(s => s.name===symbolName && !s.ambiguous)
             if (!row) return false
@@ -140,6 +140,7 @@ ApplicationWindow {
             addWatch(row, row.dtype || "u32")
             watches[0].editedDisplayFormat = "hex"
         }
+        if (replayUrl) { fileMenu.loadReplay(replayUrl); return true }
         monitorDialog.open()
         backendChoice.currentIndex = 0
         monitorDialog.accept()
@@ -148,7 +149,7 @@ ApplicationWindow {
     function launchMonitor(mode) {
         if (root.live || fileMenu.busy) return
         fileMenu.busy = true
-        recording.launchMonitor(snapshot, currentEdits(), mode)
+        recording.launchSession(snapshot, currentEdits(), mode)
     }
     Dialog {
         id: monitorDialog
@@ -487,7 +488,13 @@ ApplicationWindow {
                 text: "采集…"
                 onClicked: monitorDialog.open()
             }
-            OpenProject { id: fileMenu; objectName: "openProject"; backend: root.recording; projectPath: root.projectSource }
+            OpenProject {
+                id: fileMenu
+                objectName: "openProject"
+                backend: root.recording
+                projectPath: root.projectSource
+                onReplayRequested: file => root.recording.launchSession(root.snapshot, root.currentEdits(), "replay:" + root.recording.localPath(file))
+            }
             Button { text: "另存为…"; onClicked: saveDialog.open() }
             ToolButton {
                 text: "副本"

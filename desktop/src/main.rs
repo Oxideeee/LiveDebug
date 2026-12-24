@@ -20,7 +20,7 @@ mod stream;
 #[path = "../../native/src/symbols.rs"]
 mod symbols;
 mod watch;
-use project::{launch_monitor, save_as, save_copy, validate_project};
+use project::{launch_session, save_as, save_copy, validate_project};
 use recording::Recording;
 
 #[cxx::bridge]
@@ -33,8 +33,8 @@ mod ffi {
         fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
-        fn validate_project(path: &str, project: &str) -> Result<()>;
-        fn launch_monitor(snapshot: &str, edits: &str, mode: &str, smoke: bool) -> Result<()>;
+        fn validate_project(path: &str) -> Result<()>;
+        fn launch_session(snapshot: &str, edits: &str, mode: &str, smoke: bool) -> Result<()>;
         fn save_as(snapshot: &str, edits: &str, path: &str) -> Result<String>;
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;
@@ -149,8 +149,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("usage: livedebug-quick [--smoke] [capture.csv]".into());
         }
     }
-    if session && (!workspace || monitor.is_none() || path.is_none()) {
-        return Err("session input requires workspace monitor and source".into());
+    if session && (!workspace || (monitor.is_none() && replay.is_none()) || path.is_none()) {
+        return Err("session input requires workspace monitor or replay and source".into());
     }
     if (record.is_some() && monitor.is_none()) || (replay.is_some() && monitor.is_some()) {
         return Err("use --record with --monitor or --replay alone".into());

@@ -40,7 +40,7 @@ Row {
                 id: replayButton
                 visible: openButton.projectPath.length>0
                 height: visible ? 40 : 0
-                text: "按已保存工程回放 CSV…"
+                text: "按当前工程回放 CSV…"
                 onClicked: { history.close(); replayPicker.open() }
             }
             Label { text: "最近工程"; font.bold: true; height: 28 }
@@ -100,19 +100,20 @@ Row {
     }
     Dialogs.FileDialog {
         id: replayPicker
-        title: "选择回放数据 · 使用磁盘上的工程配置"
+        title: "选择回放数据 · 使用当前工程配置"
         nameFilters: ["LiveDebug CSV (*.csv *.CSV)"]
         onAccepted: openButton.loadReplay(selectedFile)
     }
+    signal replayRequested(url file)
     function loadReplay(url) {
         if (busy || !projectPath) return
         busy = true
-        backend.openProject(url, projectPath)
+        replayRequested(url)
     }
     function loadFile(url) {
         if (busy) return
         busy = true
-        backend.openProject(url, "")
+        backend.openProject(url)
     }
     Connections {
         target: openButton.backend

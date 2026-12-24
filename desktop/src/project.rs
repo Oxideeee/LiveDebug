@@ -102,7 +102,7 @@ pub fn resolve(base: &Path, raw: &str) -> PathBuf {
     base.join(raw)
 }
 
-pub fn validate_project(path: &str, project: &str) -> Result<()> {
+pub fn validate_project(path: &str) -> Result<()> {
     let path = Path::new(path);
     if !path.is_absolute() || !path.is_file() {
         return Err("请选择本地普通文件".into());
@@ -112,19 +112,8 @@ pub fn validate_project(path: &str, project: &str) -> Result<()> {
         .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
     {
         let csv = std::fs::File::open(path)?;
-        let recording = crate::Recording::read(csv).map_err(|e| format!("CSV 读取失败 · {e}"))?;
-        if !project.is_empty() {
-            let data: Value = serde_json::from_str(&load(Path::new(project))?)?;
-            recording.replay_warning(
-                data["profile"]["watch"]
-                    .as_array()
-                    .ok_or("invalid watches")?,
-            )?;
-        }
+        crate::Recording::read(csv).map_err(|e| format!("CSV 读取失败 · {e}"))?;
         return Ok(());
-    }
-    if !project.is_empty() {
-        return Err("请选择 CSV 文件".into());
     }
     if !is_elf(path)
         && !path
@@ -559,20 +548,37 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
     Ok((source, profile))
 }
 
-pub fn launch_monitor(snapshot: &str, edits: &str, mode: &str, smoke: bool) -> Result<()> {
+pub fn launch_session(snapshot: &str, edits: &str, mode: &str, smoke: bool) -> Result<()> {
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
     let (source, profile) = edited(snapshot, edits)?;
-    let plan = crate::watch::Plan::project(&load_profile(&source, profile.clone(), None)?)?;
-    if mode != "demo" {
-        let serial = mode.strip_prefix("jlink:").ok_or("不支持的采集方式")?;
-        crate::jlink::validate(&plan, serial)?;
-    }
+    let argument = if let Some(csv) = mode.strip_prefix("replay:") {
+        let path = Path::new(csv);
+        if !path.is_absolute()
+            || !path.is_file()
+            || !path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+        {
+            return Err("请选择本地 CSV 文件".into());
+        }
+        let recording = crate::Recording::read(std::fs::File::open(path)?)
+            .map_err(|e| format!("CSV 读取失败 · {e}"))?;
+        recording.replay_warning(profile["watch"].as_array().ok_or("invalid watches")?)?;
+        format!("--replay={csv}")
+    } else {
+        let plan = crate::watch::Plan::project(&load_profile(&source, profile.clone(), None)?)?;
+        if mode != "demo" {
+            let serial = mode.strip_prefix("jlink:").ok_or("不支持的采集方式")?;
+            crate::jlink::validate(&plan, serial)?;
+        }
+        format!("--monitor={mode}")
+    };
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["--workspace", "--session-stdin"])
-        .arg(format!("--monitor={mode}"))
+        .arg(argument)
         .arg(source)
         .stdin(Stdio::piped());
     if smoke {
