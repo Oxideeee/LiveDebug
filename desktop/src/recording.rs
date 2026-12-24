@@ -206,6 +206,9 @@ impl Recording {
             0.
         }
     }
+    pub fn into_stream(self) -> crate::stream::Stream {
+        self.stream.expect("live recording required")
+    }
     pub fn live(&self) -> bool {
         self.stream.is_some()
     }

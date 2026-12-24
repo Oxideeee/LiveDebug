@@ -67,12 +67,38 @@ mod ffi {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.iter().any(|a| a == "--mcp") {
-        if args.len() != 2 || args[0] != "--mcp" || args[1].to_string_lossy().starts_with("--") {
-            return Err("usage: livedebug-quick --mcp project.livedebug|image.elf".into());
+        let (mode,path)=match args.as_slice(){
+            [flag,path] if flag=="--mcp" => (None,path),
+            [flag,opt,path] if flag=="--mcp" && opt.to_string_lossy().starts_with("--monitor=") => (Some(opt.to_string_lossy()[10..].to_owned()),path),
+            _=>return Err("usage: livedebug-quick --mcp [--monitor=demo|jlink:SERIAL] project.livedebug|image.elf".into())
+        };
+        if path.to_string_lossy().starts_with("--") {
+            return Err("missing project".into());
         }
-        let data = project::load(std::path::Path::new(&args[1])).map_err(|e| e.to_string())?;
+        let data = project::load(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+        let mut input: serde_json::Value = serde_json::from_str(&data)?;
+        let live = if let Some(mode) = mode {
+            let plan = watch::Plan::project(&data)?;
+            for (w, r) in input["profile"]["watch"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(&plan.regions)
+            {
+                w["addr"] = serde_json::json!(format!("0x{:08X}", r.address));
+            }
+            let recording = match mode.as_str() {
+                "demo" => plan.demo(),
+                s if s.starts_with("jlink:") => jlink::monitor(plan, &s[6..])?,
+                _ => return Err("expected demo or jlink:SERIAL".into()),
+            };
+            Some(mcp::Live::start(recording.into_stream(), mode == "demo"))
+        } else {
+            None
+        };
         return Ok(mcp::serve(
-            &serde_json::from_str(&data)?,
+            &input,
+            live.as_ref(),
             std::io::stdin().lock(),
             std::io::stdout().lock(),
         )?);

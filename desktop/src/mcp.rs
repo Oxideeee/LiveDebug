@@ -1,17 +1,23 @@
-// Offline MCP session. Only the startup project is accessible to requests.
+mod live;
+pub use live::Live;
+// Only the startup project is accessible to requests.
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 
-fn tools() -> Value {
-    json!({"tools":[
-        {"name":"ld_get_state","description":"查询启动时载入的离线工程、监视项和窗口","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+fn tools(active: bool) -> Value {
+    let mut specs = json!({"tools":[
+        {"name":"ld_get_state","description":"查询启动时载入的工程、监视项和窗口","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"ld_search_symbols","description":"检索 ELF 变量及成员，支持 * 和 ?，数组下标按字面匹配","inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "query":{"type":"string","maxLength":256},"offset":{"type":"integer","minimum":0},
             "limit":{"type":"integer","minimum":1,"maximum":200,"default":40},
             "has_decl":{"type":"boolean"},"expand":{"type":"boolean"},
             "type_kind":{"type":"string","enum":["all","scalar","ptr","struct"]}
         }}}
-    ]})
+    ]});
+    if active {
+        specs["tools"].as_array_mut().unwrap().push(json!({"name":"ld_read_snapshot","description":"读取启动时已验证的监视项。默认等待下一帧，模拟数据带 simulated 标识。","inputSchema":{"type":"object","additionalProperties":false,"properties":{"names":{"type":"array","items":{"type":"string"},"maxItems":64},"include_watch":{"type":"boolean"},"fresh":{"type":"boolean","default":true}}}}));
+    }
+    specs
 }
 
 fn state(data: &Value) -> Value {
@@ -141,8 +147,8 @@ fn search(data: &Value, a: &Value) -> Result<Value, &'static str> {
     )
 }
 
-fn call(data: &Value, p: &Value) -> Result<Value, &'static str> {
-    let specs = tools();
+fn call(data: &Value, live: Option<&Live>, p: &Value) -> Result<Value, &'static str> {
+    let specs = tools(live.is_some());
     let spec = specs["tools"]
         .as_array()
         .unwrap()
@@ -160,6 +166,9 @@ fn call(data: &Value, p: &Value) -> Result<Value, &'static str> {
                         .as_array()
                         .is_none_or(|options| options.contains(v))
             }
+            Some("array") => v
+                .as_array()
+                .is_some_and(|names| names.len() <= 64 && names.iter().all(Value::is_string)),
             Some("boolean") => v.is_boolean(),
             Some("integer") => v.is_u64(),
             _ => false,
@@ -169,7 +178,9 @@ fn call(data: &Value, p: &Value) -> Result<Value, &'static str> {
         }
     }
     if p["name"] == "ld_get_state" {
-        Ok(state(data))
+        Ok(live.map_or_else(|| state(data), |l| l.state(state(data))))
+    } else if p["name"] == "ld_read_snapshot" {
+        Ok(live.ok_or("offline")?.snapshot(data, a))
     } else {
         search(data, a)
     }
@@ -178,7 +189,7 @@ fn call(data: &Value, p: &Value) -> Result<Value, &'static str> {
 fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
-fn reply(data: &Value, req: Value) -> Option<Value> {
+fn reply(data: &Value, live: Option<&Live>, req: Value) -> Option<Value> {
     let id = &req["id"];
     if req["jsonrpc"] != "2.0"
         || !req["method"].is_string()
@@ -192,10 +203,10 @@ fn reply(data: &Value, req: Value) -> Option<Value> {
             json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"livedebug-quick","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
-        "tools/list" => tools(),
-        "tools/call" => match call(data, &req["params"]) {
+        "tools/list" => tools(live.is_some()),
+        "tools/call" => match call(data, live, &req["params"]) {
             Ok(value) => {
-                json!({"content":[{"type":"text","text":value.to_string()}],"isError":false})
+                json!({"content":[{"type":"text","text":value.to_string()}],"isError":value["ok"]==false})
             }
             Err(e) => return Some(error(id, -32602, e)),
         },
@@ -204,7 +215,12 @@ fn reply(data: &Value, req: Value) -> Option<Value> {
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-pub fn serve(data: &Value, mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
+pub fn serve(
+    data: &Value,
+    live: Option<&Live>,
+    mut input: impl BufRead,
+    mut out: impl Write,
+) -> io::Result<()> {
     const MAX: u64 = 1024 * 1024;
     loop {
         let mut line = Vec::new();
@@ -219,7 +235,7 @@ pub fn serve(data: &Value, mut input: impl BufRead, mut out: impl Write) -> io::
             Some(error(&Value::Null, -32600, "Request too large"))
         } else {
             match serde_json::from_slice(&line) {
-                Ok(req) => reply(data, req),
+                Ok(req) => reply(data, live, req),
                 Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
             }
         };
@@ -245,7 +261,7 @@ bad
 "#,
         );
         let mut out = Vec::new();
-        serve(&json!({}), input.as_slice(), &mut out).unwrap();
+        serve(&json!({}), None, input.as_slice(), &mut out).unwrap();
         let replies: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -293,7 +309,12 @@ bad
             json!({"query":42}),
             json!({"path":"other.elf"}),
         ] {
-            assert!(call(&data, &json!({"name":"ld_search_symbols","arguments":args})).is_err());
+            assert!(call(
+                &data,
+                None,
+                &json!({"name":"ld_search_symbols","arguments":args})
+            )
+            .is_err());
         }
     }
 }

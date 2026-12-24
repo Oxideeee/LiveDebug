@@ -371,3 +371,9 @@ Rust ELF 符号页支持局部静态对象。可勾选“仅静态”或搜索�
 - `ld_search_symbols` 查询载入的 ELF。示例参数为 `{"query":"motor*","has_decl":true,"expand":true,"limit":20,"offset":0}`。支持星号和问号通配，方括号按数组下标原文匹配。每个符号最多展开 32 个已索引的直接成员。
 
 此模式尚不支持实时采样值、写入或远程 HTTP 连接。
+
+### Rust MCP 实时快照
+
+用 `desktop/run.sh --mcp --monitor=demo project.livedebug` 启动模拟采集。如要使用空闲且兼容的 J-Link，请先关闭其他占用探针的程序，再将 `demo` 换为 `jlink:序列号`。服务启动后立即独立持续采集，工程需通过与桌面监视器相同的 ELF 和监视项校验。
+
+新增工具 `ld_read_snapshot` 返回同一帧中的工程监视项。例如 `{"names":["uwTick"],"fresh":true}` 最多等待两秒获取下一帧。将 `fresh` 设为 false 可使用最近一帧，`include_watch` 设为 true 可包含全部监视项。请检查 `simulated` 标识以区分模拟数据。接口不支持任意地址读取和写入。关闭标准输入即可结束采集。

@@ -686,3 +686,7 @@ Project.qml 在用户点击“源码”时调用 source.rs，只读展示 DWARF 
 ### Rust 离线 MCP
 
 desktop/src/mcp.rs 实现 stdio JSON-RPC，协议 2024-11-05。--mcp 独占启动参数，复用 project::load，按行处理，单条请求上限 1 MiB。当前仅公开 ld_get_state 和 ld_search_symbols，未接入运行中的 QML 或实时探针。layout.rs 保留数组元素数，成员展开受现有 DWARF 索引上限约束。跨进程使用 Gimbal 临时工程验证初始化、通知、工具枚举、两个监视项、uwTick 声明、326 个结构体或联合体类型条目的分页与首层展开，并验证拒绝写工具后能继续查询。38 项 Rust、164 项 Python 测试通过。
+
+### Rust MCP 独立实时快照
+
+--mcp 可在工程参数前添加 --monitor=demo 或 --monitor=jlink:序列号。启动时复用 Plan::project 和当前 ELF 地址，mcp/live.rs 后台接收完整帧，仅保留最新一帧，条件变量唤醒等待新帧的请求。ld_read_snapshot 按监视项顺序还原数组，采集错误会覆盖缓存，模拟模式 connected 始终为 false。仅显示十进制文本，未接入 QML 已有采集会话或波形历史。Gimbal 工程模拟跨进程验证了工具枚举、连续采样、未知变量、缓存、拒绝地址参数和 EOF 退出。40 项 Rust 测试通过。J-Link 已被其他进程打开，未进行本轮真机验证。

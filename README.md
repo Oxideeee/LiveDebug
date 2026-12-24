@@ -385,3 +385,9 @@ Set the MCP client's stdio command to the absolute path of `desktop/run.sh` and 
 - `ld_search_symbols` searches the loaded ELF. Try `{"query":"motor*","has_decl":true,"expand":true,"limit":20,"offset":0}`. Use * and ? as wildcards. Brackets match literal array indices. Expansion returns up to 32 indexed direct members.
 
 Live samples, writes and remote HTTP access are unavailable in this mode.
+
+### Rust MCP live snapshots
+
+Use `desktop/run.sh --mcp --monitor=demo project.livedebug` for simulated data. For a dedicated, compatible J-Link, replace `demo` with `jlink:SERIAL`. This starts a separate continuous acquisition session immediately. Close any other probe clients first. The project must pass the same ELF and watch checks as the desktop monitor.
+
+The additional tool `ld_read_snapshot` returns one frame of project watches. For example, `{"names":["uwTick"],"fresh":true}` waits up to two seconds for the next frame. Set `fresh` to false to use the latest available frame, or `include_watch` to true to include all watches. Check `simulated` before interpreting values. No arbitrary address reads or writes are exposed. Closing stdin ends acquisition.
