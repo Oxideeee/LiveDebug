@@ -13,6 +13,8 @@ use pose::transform;
 mod project;
 mod source;
 use source::source_preview;
+mod recent;
+use recent::recent_projects;
 mod recording;
 mod stream;
 #[path = "../../native/src/symbols.rs"]
@@ -28,6 +30,7 @@ mod ffi {
         y: f32,
     }
     extern "Rust" {
+        fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;

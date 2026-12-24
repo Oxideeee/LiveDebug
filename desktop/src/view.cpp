@@ -23,6 +23,18 @@ public:
     explicit Source(Recording &recording) : data(recording) {}
     Recording &data;
     Q_INVOKABLE QString sourcePreview(const QString &path, uint line) const { return text(source_preview(path.toStdString(), line)); }
+    Q_INVOKABLE QStringList recent(const QString &action, const QString &path) {
+        QStringList result;
+        try {
+            for (const auto &item : recent_projects(action.toStdString(),path.toStdString()))
+                result << text(item);
+        } catch (const std::exception &e) {
+            emit historyError(QString::fromUtf8(e.what()));
+        }
+        return result;
+    }
+    Q_SIGNAL void historyError(const QString &message);
+    Q_INVOKABLE QUrl localFile(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_SIGNAL void openFinished(const QString &error);
     Q_INVOKABLE void openProject(const QUrl &url) {
         const QString path = url.toLocalFile();
@@ -214,6 +226,13 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
+    if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_RECENT")) {
+        QVariant count;
+        auto *button = window->findChild<QObject *>("openProject");
+        if (!button || !QMetaObject::invokeMethod(button,"showRecent",Q_RETURN_ARG(QVariant,count))) return 1;
+        qInfo() << "Recent projects:" << count.toInt();
+        if (count.toInt()!=qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_RECENT")) return 1;
+    }
     if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_OPEN")) return smokeOpen(app,window,recording);
     if (smoke) {
         QTimer::singleShot(100, window, [window] {
@@ -263,17 +282,22 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
 class ProjectWriter : public QObject {
     Q_OBJECT
 public:
+    Q_SIGNAL void savedProject(const QString &path);
     explicit ProjectWriter(rust::Str input) : snapshot(input) {}
     Q_INVOKABLE QString saveAs(const QString &edits, const QUrl &url) {
         try {
-            return text(save_as(snapshot, edits.toStdString(), url.toLocalFile().toStdString()));
+            const auto saved = text(save_as(snapshot, edits.toStdString(), url.toLocalFile().toStdString()));
+            if (!property("smoke").toBool()) emit savedProject(saved);
+            return saved;
         } catch (const std::exception &e) {
             return QStringLiteral("保存失败 · ") + QString::fromUtf8(e.what());
         }
     }
     Q_INVOKABLE QString save(const QString &edits) {
         try {
-            return text(save_copy(snapshot, edits.toStdString()));
+            const auto saved = text(save_copy(snapshot, edits.toStdString()));
+            if (!property("smoke").toBool()) emit savedProject(saved);
+            return saved;
         } catch (const std::exception &e) {
             return QStringLiteral("保存失败 · ") + QString::fromUtf8(e.what());
         }
@@ -293,6 +317,10 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     QStringList channels;
     for (const auto &name : data->names()) channels << text(name);
     ProjectWriter writer(json);
+    writer.setProperty("smoke", smoke);
+    QObject::connect(&writer,&ProjectWriter::savedProject,&recording,[&recording](const QString &path) {
+        recording.recent("add",path);
+    });
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"recording",QVariant::fromValue<QObject *>(&recording)},
                                  {"channels",channels},{"writer", QVariant::fromValue<QObject *>(&writer)}, {"snapshot", QString::fromUtf8(json.data(), json.size())}});
@@ -300,6 +328,9 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
+    if (!smoke) {
+        recording.recent("add", window->property("projectSource").toString());
+    }
     if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_OPEN")) return smokeOpen(app,window,recording);
     if (smoke) {
         const bool history = qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_HISTORY") == 1;

@@ -43,6 +43,7 @@ ApplicationWindow {
     }
     required property string snapshot
     readonly property var data: JSON.parse(snapshot)
+    readonly property string projectSource: data.source
     readonly property var profile: data.profile
     required property QtObject writer
     property var watches: profile.watch.map((w,i) => {

@@ -714,3 +714,7 @@ OpenProject.qml 由 rcc 嵌入，波形和工程窗口共用 Qt Quick Dialogs �
 ### Rust 工程另存为
 
 Project.qml 的另存为和自动编号副本共用 save_to，前者按新文件名设置工程名，重写 target.elf、svd 窗口 state.svd_path 和 pose 窗口 state.pose_objects[].file，使用 create_new 拒绝覆盖。另存后当前窗口仍关联原工程。LIVEDEBUG_SMOKE_SAVE_AS 传入新文件绝对路径配合 --smoke 可调用文件选择后的保存逻辑。Gimbal 临时工程跨目录保存到含中文与空格的路径，Python 与 Rust 重载均识别两个监视项，Rust 读取 3122 条符号及成员，模拟 XY 与声明预览通过。已有文件重复保存失败且内容校验值不变。路径单测覆盖缺失资源、SVD、模型和未知字段。未手动验证原生保存对话框。
+
+### Rust 最近工程
+
+recent.rs 仅在独立历史文件不存在时读取 Python 配置中的 recent_projects。工程窗口加载后及另存成功后记录 .livedebug 路径，列表上限 10 条。多进程更新使用标准库文件锁及同目录临时文件重命名。已移动的路径保留，打开失败后可手动移除。MCP 和 --smoke 不自动写历史。使用隔离 XDG_CONFIG_HOME 同时启动四个工程进程，LIVEDEBUG_SMOKE_RECENT=5 配合无工程参数的 --smoke 展开菜单，确认保留原有一项和四个新工程。未在用户真实配置上执行清空测试。
