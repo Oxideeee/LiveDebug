@@ -1,6 +1,10 @@
 #include "livedebug-quick/src/main.rs.h"
 #include <QGuiApplication>
 #include <QClipboard>
+#include <QProcess>
+#include <QUrl>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
 #include <QQmlApplicationEngine>
 #include <QQuickPaintedItem>
 #include <QQuickWindow>
@@ -19,6 +23,37 @@ public:
     explicit Source(Recording &recording) : data(recording) {}
     Recording &data;
     Q_INVOKABLE QString sourcePreview(const QString &path, uint line) const { return text(source_preview(path.toStdString(), line)); }
+    Q_SIGNAL void openFinished(const QString &error);
+    Q_INVOKABLE void openProject(const QUrl &url) {
+        const QString path = url.toLocalFile();
+        auto *watcher = new QFutureWatcher<QString>(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, path] {
+            QString error = watcher->result();
+            watcher->deleteLater();
+            if (error.isEmpty()) {
+                QProcess child;
+                child.setProgram(QCoreApplication::applicationFilePath());
+                if (property("smokeOpen").toBool()) {
+                    auto env = QProcessEnvironment::systemEnvironment();
+                    env.remove("LIVEDEBUG_SMOKE_OPEN");
+                    child.setProcessEnvironment(env);
+                    child.setArguments({"--smoke", path});
+                } else {
+                    child.setArguments({path});
+                }
+                if (!child.startDetached()) error = child.errorString();
+            }
+            emit openFinished(error);
+        });
+        watcher->setFuture(QtConcurrent::run([path]() -> QString {
+            try {
+                validate_project(path.toStdString());
+                return {};
+            } catch (const std::exception &e) {
+                return QString::fromUtf8(e.what());
+            }
+        }));
+    }
     Q_INVOKABLE QString pump() { return text(data.pump()); }
     Q_INVOKABLE void run(bool enabled) { data.run(enabled); }
     Q_INVOKABLE QVariantList rotation(const QString &mode, const QVariantList &values) const {
@@ -142,12 +177,32 @@ private:
     double scale = 1, offset = 0;
 };
 
+static int smokeOpen(QGuiApplication &app, QQuickWindow *window, Source &recording) {
+    auto *button = window->findChild<QObject *>("openProject");
+    if (!button) return 1;
+    recording.setProperty("smokeOpen", true);
+    QObject::connect(&recording, &Source::openFinished, window, [](const QString &error) {
+        qInfo() << "Open project:" << (error.isEmpty() ? QStringLiteral("started") : error);
+        QCoreApplication::exit(error.isEmpty() ? 0 : 1);
+    });
+    const auto url = QUrl::fromLocalFile(qEnvironmentVariable("LIVEDEBUG_SMOKE_OPEN"));
+    if (!QMetaObject::invokeMethod(button, "loadFile", Q_ARG(QVariant, QVariant(url)))) return 1;
+    QTimer::singleShot(15000, window, [] { QCoreApplication::exit(1); });
+    return app.exec();
+}
+
+static void registerComponents() {
+    Q_INIT_RESOURCE(desktop);
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/OpenProject.qml")), "LiveDebug", 1, 0, "OpenProject");
+    qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
+}
+
 int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
     int argc = 1;
     char name[] = "livedebug-quick";
     char *argv[] = {name, nullptr};
     QGuiApplication app(argc, argv);
-    qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
+    registerComponents();
     Source recording(*data);
     QQmlApplicationEngine engine;
     QStringList channels;
@@ -159,6 +214,7 @@ int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
+    if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_OPEN")) return smokeOpen(app,window,recording);
     if (smoke) {
         QTimer::singleShot(100, window, [window] {
             QMetaObject::invokeMethod(window, "exercise");
@@ -225,7 +281,7 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     char name[] = "livedebug-quick";
     char *argv[] = {name, nullptr};
     QGuiApplication app(argc, argv);
-    qmlRegisterType<Wave>("LiveDebug",1,0,"Wave");
+    registerComponents();
     Source recording(*data);
     QStringList channels;
     for (const auto &name : data->names()) channels << text(name);
@@ -237,6 +293,7 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
+    if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_OPEN")) return smokeOpen(app,window,recording);
     if (smoke) {
         const bool history = qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_HISTORY") == 1;
         QTimer::singleShot(history ? 13000 : 700, window, [window, &recording, history] {

@@ -706,3 +706,7 @@ native/src/code.rs 从原 Python 扩展提取 ELF 函数表和 DWARF 行表解�
 ### Rust MCP 主机轮询控制
 
 ld_probe_control 仅在 --mcp --monitor 模式提供 status、stop_polling 和 start_polling，兼容 stop_poll、start_poll。目标运行控制和写入保持禁用。stream.rs 使用 StopAndConfirm 命令，在最后一次读取完成后发送代号为零的确认帧，MCP 消费到确认帧才报告停止。QML 仍使用异步 Stop。重新启动后首帧重置时间轴及历史，避免跨段 FFT。命令等待上限两秒，超时后用 status 复查。模拟进程验证五轮启停、缓存冻结、拒绝目标操作及停止状态下退出。Rust 单测用计数器确认停止期间没有新增采样调用。未进行真机启停测试。
+
+### Rust 桌面文件入口
+
+OpenProject.qml 由 rcc 嵌入，波形和工程窗口共用 Qt Quick Dialogs 文件选择器。Qt Concurrent 在后台调用 Rust 校验绝对路径、普通文件、扩展名和工程内容，通过后 QProcess 以独立参数启动当前程序，只传文件路径。新窗口重新加载文件，超大 ELF 会解析两次，校验和载入之间若文件被替换，以子进程读到的为准。LIVEDEBUG_SMOKE_OPEN 指定绝对路径并配合 --smoke 可直接调用选择后的处理函数，子进程也执行冒烟测试。离屏验证中文空格路径、工程到 ELF、错误 JSON 和子窗口符号数量，未手动操作系统原生选择器。

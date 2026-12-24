@@ -368,7 +368,7 @@ ApplicationWindow {
         anchors.margins: 20
         spacing: 14
         RowLayout {
-            Label { textFormat: Text.PlainText; text: root.profile.name; font.pixelSize: 21; font.bold: true; color: "#e6edf6" }
+            Label { Layout.maximumWidth: root.width*0.26; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: root.profile.name; font.pixelSize: 21; font.bold: true; color: "#e6edf6" }
             Label { textFormat: Text.PlainText; text: root.profile.target?.device || ""; color: "#62dfce" }
             Item { Layout.fillWidth: true }
             Label {
@@ -391,6 +391,7 @@ ApplicationWindow {
                     ++root.tick
                 }
             }
+            OpenProject { objectName: "openProject"; backend: root.recording }
             Button { text: "另存副本"; onClicked: root.saveCopy() }
         }
         Label {

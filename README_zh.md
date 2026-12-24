@@ -290,7 +290,7 @@ CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作�
 加载 LiveDebug 数值导出文件。下拉框切换通道，悬停查看采样值，滚轮缩放、拖动平移。
 文件整体载入内存，跳过空单元格并连接相邻有效点。独立程序不依赖 Python，不连接硬件。
 
-需要 Rust/Cargo、C++17 编译器、Qt 6.5+ 开发工具及 Quick、Quick Controls、Layouts。
+需要 Rust/Cargo、C++17 编译器、Qt 6.5+ 开发工具及 Quick、Quick Controls、Layouts、Qt Quick Dialogs、Qt Concurrent 和资源编译器 rcc。
 可用 `QMAKE` 指定 Qt 6 qmake 路径。无桌面时运行
 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./desktop/run.sh --smoke` 验证绘制。
 
@@ -383,3 +383,5 @@ Rust ELF 符号页支持局部静态对象。可勾选“仅静态”或搜索�
 离线和监视模式均支持 `ld_get_code_location`。传入 `{"addr":"0x08001951"}` 查询指令地址，传入 `{"func_name":"main"}` 忽略大小写搜索最多 20 个函数，传入 `{"var_name":"uwTick"}` 查询变量声明。返回值保留输入地址，定位时清除 Thumb 位。重名静态变量可用 `ld_search_symbols` 返回的限定名 `watch_name` 查询。结果来自启动时的 ELF，源码路径可能相对于编译目录。
 
 MCP 监视模式下，调用 `ld_probe_control` 并传入 `{"action":"status"}`、`{"action":"stop_polling"}` 或 `{"action":"start_polling"}` 可查询状态、停止或启动主机轮询。停止后保留探针连接和波形历史，即使请求新帧，快照也只返回最近的缓存帧并标记 `cached:true`。重新启动时，首个新帧会清空旧历史并开启新时间轴。这些操作不会暂停、恢复或复位单片机。
+
+在 Rust 波形窗口或工程窗口点击 **打开…** 或按 **Ctrl+O**，可在独立离线窗口中打开本地 `.livedebug`、`.elf` 或 `.axf` 文件。当前窗口的编辑和采集会话保留，新窗口不会自动连接探针。

@@ -102,6 +102,22 @@ pub fn resolve(base: &Path, raw: &str) -> PathBuf {
     base.join(raw)
 }
 
+pub fn validate_project(path: &str) -> Result<()> {
+    let path = Path::new(path);
+    if !path.is_absolute() || !path.is_file() {
+        return Err("请选择本地普通文件".into());
+    }
+    if !is_elf(path)
+        && !path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("livedebug"))
+    {
+        return Err("仅支持 .livedebug、.elf 或 .axf 文件".into());
+    }
+    load(path)?;
+    Ok(())
+}
+
 pub fn load(path: &Path) -> Result<String> {
     load_indexed(path, None)
 }

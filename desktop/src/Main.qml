@@ -54,6 +54,7 @@ ApplicationWindow {
         anchors.margins: 18
         spacing: 10
         RowLayout {
+            OpenProject { objectName: "openProject"; backend: root.recording }
             Button {
                 visible: root.live
                 enabled: !root.failure.length

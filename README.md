@@ -295,7 +295,7 @@ samples are connected. The file is loaded into memory. This offline executable
 does not use Python or connect to hardware.
 
 Requires Rust/Cargo, a C++17 compiler, Qt 6.5+ development tools, Quick,
-Quick Controls and Layouts. Set `QMAKE` to the Qt 6 qmake path if needed.
+Quick Controls, Layouts, Qt Quick Dialogs, Qt Concurrent and the Qt resource compiler (rcc). Set `QMAKE` to the Qt 6 qmake path if needed.
 Run `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./desktop/run.sh --smoke`
 for a headless render check.
 
@@ -397,3 +397,5 @@ Use `ld_analyze_wave` in MCP monitor mode with `{"vars":["uwTick"],"window_s":5,
 Both MCP modes support `ld_get_code_location`. Pass `{"addr":"0x08001951"}` for an instruction address, `{"func_name":"main"}` for up to 20 case-insensitive function matches, or `{"var_name":"uwTick"}` for a declaration. The resolver preserves the input address and clears the Thumb bit for lookup. Use the qualified `watch_name` from `ld_search_symbols` for duplicate static variables. Results reflect the startup ELF, and source paths may be relative to the build directory.
 
 In MCP monitor mode, call `ld_probe_control` with `{"action":"status"}`, `{"action":"stop_polling"}` or `{"action":"start_polling"}`. Stopping host polling keeps the probe session open and freezes waveform history. Snapshots return the last available frame with `cached:true`, even when requested fresh. Restarting begins a new time axis and clears the previous history on the first new frame. These commands do not halt, resume or reset the MCU.
+
+In the Rust waveform or project window, click **打开…** or press **Ctrl+O** to open a local `.livedebug`, `.elf` or `.axf` file in a separate offline window. Existing edits and acquisition sessions remain in their original windows. The new window does not connect to a probe automatically.

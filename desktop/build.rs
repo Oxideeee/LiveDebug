@@ -11,7 +11,13 @@ fn query(key: &str) -> PathBuf {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=QMAKE");
-    for file in ["src/main.rs", "src/view.cpp", "src/view.h"] {
+    for file in [
+        "src/main.rs",
+        "src/view.cpp",
+        "src/view.h",
+        "src/desktop.qrc",
+        "src/OpenProject.qml",
+    ] {
         println!("cargo:rerun-if-changed={file}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -24,17 +30,25 @@ fn main() {
         .status()
         .unwrap()
         .success());
+    let resources = out.join("desktop_resources.cpp");
+    assert!(Command::new(query("QT_HOST_LIBEXECS").join("rcc"))
+        .args(["-name", "desktop", "src/desktop.qrc", "-o"])
+        .arg(&resources)
+        .status()
+        .unwrap()
+        .success());
     let mut build = cxx_build::bridge("src/main.rs");
     build
         .std("c++17")
         .include(out)
         .include(&include)
+        .file(resources)
         .file("src/view.cpp");
     println!(
         "cargo:rustc-link-search=native={}",
         query("QT_INSTALL_LIBS").display()
     );
-    for module in ["Quick", "Qml", "Gui", "Core"] {
+    for module in ["Quick", "Qml", "Gui", "Concurrent", "Core"] {
         build.include(include.join(format!("Qt{module}")));
         println!("cargo:rustc-link-lib=Qt6{module}");
     }
