@@ -1,6 +1,6 @@
 mod archive;
 mod interval;
-mod spectrum;
+pub(crate) mod spectrum;
 mod xy;
 use crate::{envelope, ffi::Point};
 

@@ -3,7 +3,7 @@ use rustfft::{num_complex::Complex, FftPlanner};
 use serde_json::{json, Value};
 use std::f64::consts::TAU;
 
-fn spectrum(
+pub(crate) fn spectrum(
     samples: &[(f64, f64)],
     options: &Value,
     planner: &mut FftPlanner<f64>,
@@ -89,7 +89,7 @@ fn spectrum(
         if selected.iter().all(|&j| i.abs_diff(j) >= 2 * pad) {
             selected.push(i)
         }
-        if selected.len() == 6 {
+        if selected.len() == options["peak_limit"].as_u64().unwrap_or(6).clamp(1, 20) as usize {
             break;
         }
     }

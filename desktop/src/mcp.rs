@@ -15,6 +15,15 @@ fn tools(active: bool) -> Value {
         }}}
     ]});
     if active {
+        let names = json!({"type":"array","items":{"type":"string"},"maxItems":64});
+        specs["tools"].as_array_mut().unwrap().push(json!({
+            "name":"ld_analyze_wave","description":"分析最近波形的统计、斜率、FFT 峰值和等距样本，数组按元素返回。",
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+                "vars":names,"names":names,"window_s":{"type":"number","default":5,"minimum":0.05,"maximum":60},
+                "fft_top_k":{"type":"integer","default":5,"minimum":0,"maximum":20},
+                "points":{"type":"integer","default":0,"minimum":0,"maximum":256}
+            }}
+        }));
         specs["tools"].as_array_mut().unwrap().push(json!({"name":"ld_read_snapshot","description":"读取启动时已验证的监视项。默认等待下一帧，模拟数据带 simulated 标识。","inputSchema":{"type":"object","additionalProperties":false,"properties":{"names":{"type":"array","items":{"type":"string"},"maxItems":64},"include_watch":{"type":"boolean"},"fresh":{"type":"boolean","default":true}}}}));
     }
     specs
@@ -170,7 +179,11 @@ fn call(data: &Value, live: Option<&Live>, p: &Value) -> Result<Value, &'static 
                 .as_array()
                 .is_some_and(|names| names.len() <= 64 && names.iter().all(Value::is_string)),
             Some("boolean") => v.is_boolean(),
-            Some("integer") => v.is_u64(),
+            Some("integer") => v.as_u64().is_some_and(|n| {
+                n >= field["minimum"].as_u64().unwrap_or(0)
+                    && n <= field["maximum"].as_u64().unwrap_or(u64::MAX)
+            }),
+            Some("number") => v.as_f64().is_some_and(|x| (0.05..=60.).contains(&x)),
             _ => false,
         };
         if !valid {
@@ -179,6 +192,8 @@ fn call(data: &Value, live: Option<&Live>, p: &Value) -> Result<Value, &'static 
     }
     if p["name"] == "ld_get_state" {
         Ok(live.map_or_else(|| state(data), |l| l.state(state(data))))
+    } else if p["name"] == "ld_analyze_wave" {
+        Ok(live.ok_or("offline")?.analyze(data, a))
     } else if p["name"] == "ld_read_snapshot" {
         Ok(live.ok_or("offline")?.snapshot(data, a))
     } else {

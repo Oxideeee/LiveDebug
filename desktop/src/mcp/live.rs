@@ -1,3 +1,4 @@
+mod wave;
 use serde_json::{json, Value};
 use std::{
     sync::{
@@ -13,7 +14,9 @@ struct Frame {
     count: u64,
     t: f64,
     ts: f64,
-    values: Vec<f64>,
+    values: Arc<[f64]>,
+    discarded_through: Option<f64>,
+    history: std::collections::VecDeque<(f64, Arc<[f64]>)>,
     error: String,
 }
 #[derive(Default)]
@@ -56,7 +59,14 @@ impl Live {
                             .duration_since(SystemTime::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs_f64();
-                        f.values = values;
+                        f.values = values.into();
+                        let row = f.values.clone();
+                        while f.history.len() >= 65536
+                            || f.history.front().is_some_and(|r| r.0 < t - 60.)
+                        {
+                            f.discarded_through = f.history.pop_front().map(|row| row.0);
+                        }
+                        f.history.push_back((t, row));
                     }
                     Err(error) => f.error = error,
                 }

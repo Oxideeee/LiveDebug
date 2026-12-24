@@ -377,3 +377,5 @@ Rust ELF 符号页支持局部静态对象。可勾选“仅静态”或搜索�
 用 `desktop/run.sh --mcp --monitor=demo project.livedebug` 启动模拟采集。如要使用空闲且兼容的 J-Link，请先关闭其他占用探针的程序，再将 `demo` 换为 `jlink:序列号`。服务启动后立即独立持续采集，工程需通过与桌面监视器相同的 ELF 和监视项校验。
 
 新增工具 `ld_read_snapshot` 返回同一帧中的工程监视项。例如 `{"names":["uwTick"],"fresh":true}` 最多等待两秒获取下一帧。将 `fresh` 设为 false 可使用最近一帧，`include_watch` 设为 true 可包含全部监视项。请检查 `simulated` 标识以区分模拟数据。接口不支持任意地址读取和写入。关闭标准输入即可结束采集。
+
+在 MCP 监视模式调用 `ld_analyze_wave`，例如 `{"vars":["uwTick"],"window_s":5,"fft_top_k":5,"points":32}`，可获取原始样本统计、斜率、频谱峰值和采样预览。数组名选择所有元素，`v[1]` 只选一个元素。历史最多保留 60 秒或 65,536 帧，先到者为准。若窗口内有样本被淘汰，`truncated` 为 true。刚启动时可查看 `sample_count` 确认样本量。设 `fft_top_k` 为零可跳过 FFT。
