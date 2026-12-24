@@ -102,10 +102,25 @@ pub fn resolve(base: &Path, raw: &str) -> PathBuf {
     base.join(raw)
 }
 
-pub fn validate_project(path: &str, project: &str) -> Result<()> {
+pub fn validate_project(path: &str, project: &str, monitor: &str) -> Result<()> {
     let path = Path::new(path);
     if !path.is_absolute() || !path.is_file() {
         return Err("请选择本地普通文件".into());
+    }
+    if !monitor.is_empty() {
+        if !project.is_empty()
+            || !path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("livedebug"))
+        {
+            return Err("请先将监视项保存为工程并打开".into());
+        }
+        let plan = crate::watch::Plan::project(&load(path)?)?;
+        if monitor != "demo" {
+            let serial = monitor.strip_prefix("jlink:").ok_or("不支持的采集方式")?;
+            crate::jlink::validate(&plan, serial)?;
+        }
+        return Ok(());
     }
     if path
         .extension()

@@ -726,3 +726,7 @@ OpenProject.qml 的普通文件选择器支持独立 CSV，工程下拉菜单支
 ### Rust 桌面实时 CSV 录制
 
 RecordButton.qml 在实时波形和工作区共用已有 Capture 写入器，拒绝重复录制、离线录制和覆盖。结束时 flush 和 sync_all，采集继续。窄窗口隐藏部分标题信息以保留操作空间。LIVEDEBUG_SMOKE_RECORD 配合 --smoke 和实时模式指定全新 CSV 文件路径，调用选择文件后的开始与结束逻辑。模拟波形 444 帧、Gimbal 模拟工程 560 帧，重读文件行数匹配，独立波形和工程 XY 均能回放。单测覆盖重启时间衔接、停止录制后文件不再增长与继续采样。未手动操作文件对话框，未接入真机。
+
+### Rust 工程窗口启动采集
+
+离线 .livedebug 工程可通过采集对话框启动独立 --workspace --monitor=demo 或 --monitor=jlink:序列号 进程。后台预校验与子进程共用 Plan::project 和 jlink::validate，父进程不打开 USB。LIVEDEBUG_SMOKE_MONITOR=1 配合 --smoke 和工程路径只测试模拟启动。已验证含中文与空格路径、空监视项拒绝、模拟 XY、CSV 回放回归。校验单测覆盖序列号、器件与 SRAM 边界。J-Link 由其他进程打开，未进行真机连接测试。

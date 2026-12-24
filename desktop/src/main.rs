@@ -33,7 +33,7 @@ mod ffi {
         fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
-        fn validate_project(path: &str, project: &str) -> Result<()>;
+        fn validate_project(path: &str, project: &str, monitor: &str) -> Result<()>;
         fn save_as(snapshot: &str, edits: &str, path: &str) -> Result<String>;
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;

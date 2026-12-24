@@ -132,6 +132,65 @@ ApplicationWindow {
         nameFilters: ["LiveDebug (*.livedebug)"]
         onAccepted: root.saveCopy(selectedFile)
     }
+    function exerciseMonitor() {
+        monitorDialog.open()
+        backendChoice.currentIndex = 0
+        monitorDialog.accept()
+    }
+    function launchMonitor(mode) {
+        if (root.live || fileMenu.busy) return
+        fileMenu.busy = true
+        recording.openProject(recording.localFile(projectSource), "", mode)
+    }
+    Dialog {
+        id: monitorDialog
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(490, root.width-32)
+        title: "启动采集"
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: root.projectSource
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "将在新窗口中使用已保存的监视项。若已修改工程，请先另存并打开新文件。"
+            }
+            ComboBox {
+                id: backendChoice
+                Layout.fillWidth: true
+                model: ["模拟采集", "J-Link · SWD 只读"]
+            }
+            Label {
+                visible: backendChoice.currentIndex === 1
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "仅支持 STM32F407IG 主 SRAM。请确认目标板与 ELF 一致，且探针未被其他程序占用。"
+            }
+            TextField {
+                id: probeSerial
+                Layout.fillWidth: true
+                visible: backendChoice.currentIndex === 1
+                placeholderText: "J-Link USB 序列号"
+                validator: RegularExpressionValidator { regularExpression: /[0-9]{1,12}/ }
+            }
+        }
+        footer: DialogButtonBox {
+            Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+            Button {
+                text: backendChoice.currentIndex === 0 ? "启动模拟" : "只读连接"
+                enabled: backendChoice.currentIndex === 0 || (probeSerial.acceptableInput && Number(probeSerial.text)>0 && Number(probeSerial.text)<=4294967295)
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        onOpened: backendChoice.currentIndex = 0
+        onAccepted: root.launchMonitor(backendChoice.currentIndex === 0 ? "demo" : "jlink:"+probeSerial.text)
+    }
     function saveCopy(url) {
         const edits = JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
         notice = url ? writer.saveAs(edits, url) : writer.save(edits)
@@ -411,7 +470,13 @@ ApplicationWindow {
                 collecting: root.collecting
                 visible: root.live && root.recording.isLive()
             }
-            OpenProject { objectName: "openProject"; backend: root.recording; projectPath: root.projectSource }
+            Button {
+                visible: !root.live
+                enabled: !fileMenu.busy && /\.livedebug$/i.test(root.projectSource)
+                text: "采集…"
+                onClicked: monitorDialog.open()
+            }
+            OpenProject { id: fileMenu; objectName: "openProject"; backend: root.recording; projectPath: root.projectSource }
             Button { text: "另存为…"; onClicked: saveDialog.open() }
             ToolButton {
                 text: "副本"

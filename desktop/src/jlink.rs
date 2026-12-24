@@ -87,13 +87,17 @@ impl Link {
     }
 }
 
-pub fn monitor(mut plan: Plan, serial: &str) -> Result<Recording, String> {
+pub fn validate(plan: &Plan, serial: &str) -> Result<u32, String> {
     plan.validate_swd()?;
-    let serial = serial
+    serial
         .parse::<u32>()
         .ok()
         .filter(|s| *s > 0)
-        .ok_or("expected numeric J-Link serial")?;
+        .ok_or_else(|| "expected numeric J-Link serial".to_owned())
+}
+
+pub fn monitor(mut plan: Plan, serial: &str) -> Result<Recording, String> {
+    let serial = validate(&plan, serial)?;
     let mut session = None;
     let names = plan.names.clone();
     let stream = Stream::unpaced(move |_| {
@@ -104,4 +108,19 @@ pub fn monitor(mut plan: Plan, serial: &str) -> Result<Recording, String> {
         plan.sample(|addr, out| link.read_exact(addr, out))
     });
     Ok(Recording::streaming(names, stream))
+}
+
+#[test]
+fn preflight_checks_serial_and_target_without_opening_usb() {
+    let input = serde_json::json!({"profile":{"target":{"device":"STM32F407IG"},"watch":[{"name":"x","addr":536870912,"size":4,"dtype":"u32"}]},"symbols":[{"name":"x","addr":"0x20000000","size":4,"dtype":"u32"}]});
+    let mut plan = Plan::project(&input.to_string()).unwrap();
+    assert_eq!(validate(&plan, "00001234").unwrap(), 1234);
+    for serial in ["", "0", "-1", "4294967296", "demo"] {
+        assert!(validate(&plan, serial).is_err());
+    }
+    plan.device = "STM32F103".into();
+    assert!(validate(&plan, "1234").is_err());
+    plan.device = "STM32F407IG".into();
+    plan.regions[0].address = 0x2001fffe;
+    assert!(validate(&plan, "1234").is_err());
 }
