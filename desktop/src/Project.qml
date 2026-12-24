@@ -132,6 +132,69 @@ ApplicationWindow {
         nameFilters: ["LiveDebug (*.livedebug)"]
         onAccepted: root.saveCopy(selectedFile)
     }
+    readonly property var waveOwners: root.waveNames.map(name => {
+        const exact = root.profile.watch.find(w => w.name===name)
+        if (exact) return exact
+        const base = name.replace(/\[\d+\]$/, "")
+        return root.profile.watch.find(w => w.name===base && w.count>1) || {name:name}
+    })
+    readonly property var availableWaves: [...new Set(waveOwners.filter(w=>!w.is_struct).map(w=>w.name))]
+    readonly property var waveChoices: live ? availableWaves.filter(n=>waveOwners.some(w=>w.name===n && w.visible!==false))
+                                             : watches.filter(w=>!w.is_struct && w.visible!==false).map(w=>w.name)
+    Dialog {
+        id: waveDialog
+        title: "新建波形窗口"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(470, root.width-32)
+        height: Math.min(490, root.height-32)
+        property var selected: []
+        function begin() {
+            selected = root.waveChoices.slice()
+            paneCount.value = 1
+            open()
+        }
+        contentItem: ColumnLayout {
+            RowLayout {
+                Button { text: "全选"; onClicked: waveDialog.selected=root.waveChoices.slice() }
+                Button { text: "清空"; onClicked: waveDialog.selected=[] }
+                Label { text: "子图数" }
+                SpinBox { id: paneCount; from: 1; to: 4 }
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: root.waveChoices
+                ScrollBar.vertical: ScrollBar {}
+                delegate: CheckBox {
+                    required property string modelData
+                    width: ListView.view.width
+                    text: modelData
+                    checked: waveDialog.selected.includes(modelData)
+                    onClicked: waveDialog.selected = checked ? waveDialog.selected.concat([modelData]) : waveDialog.selected.filter(n=>n!==modelData)
+                }
+            }
+        }
+        footer: DialogButtonBox {
+            Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+            Button {
+                text: "创建 ("+waveDialog.selected.length+")"
+                enabled: waveDialog.selected.length>0
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        onAccepted: stage.addWave(selected,paneCount.value)
+    }
+    function exerciseNewWave() {
+        if (!waveChoices.length) return false
+        tabs.currentIndex=2
+        const size=panels.count
+        waveDialog.begin()
+        paneCount.value=Math.min(2,waveChoices.length)
+        waveDialog.accept()
+        return panels.count===size+1 && !!stage.snapshot()[size].newWave
+    }
     function exerciseSession(symbolName, replayUrl) {
         if (symbolName) {
             const row = data.symbols.find(s => s.name===symbolName && !s.ambiguous)
@@ -549,6 +612,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.fillWidth: true
             RowLayout {
+                Button { text: "＋ 波形"; enabled: root.waveChoices.length>0; onClicked: waveDialog.begin() }
                 Button { text: "＋ XY"; visible: root.live; onClicked: stage.addXY() }
                 Button { text: "＋ FFT"; visible: root.live; onClicked: stage.addSpectrum() }
                 Button { text: "还原布局"; onClicked: stage.restore() }
@@ -598,6 +662,18 @@ ApplicationWindow {
                     panels.itemAt(i).hidden = false
                     dirty = true
                 }
+                function addWave(vars,count) {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some(w=>w.win_id==="wave-"+n)) ++n
+                    const mapping=Object.create(null)
+                    vars.forEach((name,j)=>mapping[name]=j%count)
+                    const state={vars:vars.slice(),subplot_count:count,channel_subplot:mapping}
+                    root.extraWindows=root.extraWindows.concat([{kind:"wave",win_id:"wave-"+n,short_tag:"波"+n,
+                        title:"波形 "+n,state:state,float_rect:[30+(n%6)*16,24+(n%6)*12,680,420]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                }
                 function addXY() {
                     const i=root.allWindows.length
                     let n=1
@@ -630,10 +706,11 @@ ApplicationWindow {
                     return root.allWindows.map((w,i) => {
                         const p = panels.itemAt(i)
                         return {snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
+                                newWave:i>=root.profile.windows.length && w.kind==="wave" ? w.win_id : null,
                                 newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
                                 xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
                                 newFft:i>=root.profile.windows.length && w.kind==="fft" ? w.win_id : null,
-                                fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots, waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
+                                fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots ?? (i>=root.profile.windows.length && w.kind==="wave" ? w.state : null), waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
                 Label { anchors.centerIn: parent; visible: !panels.count; text: "工程中没有保存窗口"; color: "#acbdd5" }
@@ -1207,13 +1284,8 @@ ApplicationWindow {
                             }
                             readonly property bool pose: root.live && panel.modelData.kind === "pose"
                             // Keep array components together, but preserve scalar names such as a[0].
-                            readonly property var owners: root.waveNames.map(name => {
-                                const exact = root.profile.watch.find(w => w.name===name)
-                                if (exact) return exact
-                                const base = name.replace(/\[\d+\]$/, "")
-                                return root.profile.watch.find(w => w.name===base && w.count>1) || {name:name}
-                            })
-                            readonly property var available: [...new Set(owners.filter(w=>!w.is_struct).map(w=>w.name))]
+                            readonly property var owners: root.waveOwners
+                            readonly property var available: root.availableWaves
                             readonly property var selected: spectrum ? fftConfig.vars : (panel.plots?.vars ?? stateData.vars ?? available)
                             readonly property var groups: [...new Set(selected.filter(n=>available.includes(n)))]
                             readonly property int panes: panel.plots?.subplot_count ?? Math.max(1,Math.min(4,Number(stateData.subplot_count)||1))

@@ -275,7 +275,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
         let layout = patch["layout"].as_array().ok_or("invalid layout")?;
         let windows = profile["windows"].as_array_mut().ok_or("missing windows")?;
         for entry in layout.iter().skip(windows.len()) {
-            let (kind, key, tag, title) = if entry["newXY"].is_string() {
+            let (kind, key, tag, title) = if entry["newWave"].is_string() {
+                ("wave", "newWave", "波", "波形")
+            } else if entry["newXY"].is_string() {
                 ("xy", "newXY", "XY", "XY 相图")
             } else {
                 ("fft", "newFft", "频", "FFT 频谱")
@@ -750,6 +752,16 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(fft["windows"][1]["kind"], "fft");
     assert_eq!(fft["windows"][1]["state"]["window_fn"], "Hamming");
     assert_eq!(fft["windows"][1]["state"]["vars"], json!(["old"]));
+    let wave = json!({"newWave":"wave-2","float_rect":[1,2,500,300],"active":true,"minimized":false,
+        "plots":{"vars":["xyz[0]","q"],"subplot_count":2,"channel_subplot":{"xyz[0]":0,"q":1}}});
+    let existing = json!({"float_rect":[0,0,640,300],"active":false,"minimized":false});
+    let (_, updated) = edited(
+        &snapshot,
+        &json!({"watch":[],"layout":[existing,wave]}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(updated["windows"][1]["kind"], "wave");
+    assert_eq!(updated["windows"][1]["state"], wave["plots"]);
     let xy_copy = |high: f64| {
         let old = json!({"float_rect":[0,0,640,300],"active":false,"minimized":false});
         let xy = json!({"newXY":"xy-1","float_rect":[1,2,500,300],"active":true,"minimized":false,

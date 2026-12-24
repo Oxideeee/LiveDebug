@@ -761,3 +761,7 @@ RecordButton.qml 在实时波形和工作区共用已有 Capture 写入器，拒
 ## Rust 迁移进度补充 · 当前编辑直接回放
 
 工程菜单“按当前工程回放 CSV”与采集共用 launch_session，将当前配置通过标准输入传给新窗口。回放仅校验 CSV 与监视项，不执行硬件采集计划。已用 Gimbal 临时工程将两个监视项改成单个十六进制 uwTick，回放首值 42 显示 0x0000002A，原工程字节不变且无临时副本。LIVEDEBUG_SMOKE_OPEN 指定 CSV 路径，配合 LIVEDEBUG_SMOKE_REPLAY=1 和 LIVEDEBUG_SMOKE_WATCH=uwTick 可复测。历史章节中关于回放仅读取磁盘工程的限制已解除。
+
+## Rust 迁移进度补充 · 新建波形窗口
+
+工作区“＋ 波形”支持选择通道并轮流分配到 1 至 4 个子图。保存时 Rust 将 newWave 转为 wave 窗口，复用已有子图校验。用 Gimbal ELF 工程从零窗口开始，离线和模拟采集各新增一个窗口并另存，重开确认 wave-1、wave-2 都保留 CYCCNT_LAST 和 uwTick 的双子图分配。可用 LIVEDEBUG_SMOKE_NEW_WAVE=1 配合 LIVEDEBUG_SMOKE_SAVE_AS 和 --smoke 复测。本轮未连接真机。
