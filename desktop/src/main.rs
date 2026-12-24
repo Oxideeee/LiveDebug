@@ -33,7 +33,7 @@ mod ffi {
         fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
-        fn validate_project(path: &str) -> Result<()>;
+        fn validate_project(path: &str, project: &str) -> Result<()>;
         fn save_as(snapshot: &str, edits: &str, path: &str) -> Result<String>;
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;
@@ -155,8 +155,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let watches = input["profile"]["watch"]
                     .as_array()
                     .ok_or("invalid watch list")?;
+                let mut replay_info = None;
                 let mut recording = if let Some(file) = replay {
-                    Recording::read_project(std::fs::File::open(file)?, watches)?
+                    let recording = Recording::read_project(std::fs::File::open(&file)?, watches)?;
+                    replay_info = Some((file, recording.replay_warning(watches)?));
+                    recording
                 } else {
                     let plan = watch::Plan::project(&data)?;
                     match monitor.as_deref().unwrap() {
@@ -179,6 +182,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if recording.live() {
                         recording.keep_history = true;
                         recording.bind_arrays(watches);
+                    }
+                    if let Some((file, warning)) = replay_info {
+                        input["replayFile"] = serde_json::json!(file);
+                        if !warning.is_empty() {
+                            let prior = input["warning"].as_str().unwrap_or_default();
+                            input["warning"] = serde_json::json!(if prior.is_empty() {
+                                warning
+                            } else {
+                                format!("{warning} · {prior}")
+                            });
+                        }
                     }
                     let windows = input["profile"]["windows"]
                         .as_array_mut()

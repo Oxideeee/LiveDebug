@@ -5,19 +5,20 @@ import QtQuick.Dialogs as Dialogs
 Row {
     id: openButton
     required property QtObject backend
+    property string projectPath: ""
     property bool busy: false
     enabled: !busy
     Button {
         text: openButton.busy ? "载入中…" : "打开…"
         ToolTip.visible: hovered
-        ToolTip.text: "在新离线窗口打开工程或 ELF（Ctrl+O）"
+        ToolTip.text: "在新离线窗口打开工程、ELF 或 CSV（Ctrl+O）"
         onClicked: picker.open()
     }
     ToolButton {
         text: "▾"
-        Accessible.name: "最近工程"
+        Accessible.name: "最近工程与回放"
         ToolTip.visible: hovered
-        ToolTip.text: "最近工程"
+        ToolTip.text: projectPath ? "最近工程与 CSV 回放" : "最近工程"
         onClicked: openButton.showRecent()
     }
     function showRecent() {
@@ -32,13 +33,20 @@ Row {
         x: Math.max(0, Math.min(parent.width-width, openButton.mapToItem(parent,0,0).x))
         y: openButton.mapToItem(parent,0,openButton.height).y
         width: Math.min(500, parent.width-16)
-        height: Math.min(parent.height-y-8, 90+Math.max(1,paths.length)*44)
+        height: Math.min(parent.height-y-8, 90+replayButton.height+Math.max(1,paths.length)*44)
         Column {
             anchors.fill: parent
+            ToolButton {
+                id: replayButton
+                visible: openButton.projectPath.length>0
+                height: visible ? 40 : 0
+                text: "按已保存工程回放 CSV…"
+                onClicked: { history.close(); replayPicker.open() }
+            }
             Label { text: "最近工程"; font.bold: true; height: 28 }
             ListView {
                 width: parent.width
-                height: parent.height-68
+                height: parent.height-68-replayButton.height
                 clip: true
                 model: history.paths
                 ScrollBar.vertical: ScrollBar {}
@@ -86,14 +94,25 @@ Row {
     }
     Dialogs.FileDialog {
         id: picker
-        title: "打开工程或 ELF · 新离线窗口"
-        nameFilters: ["LiveDebug (*.livedebug *.elf *.axf *.ELF *.AXF)", "所有文件 (*)"]
+        title: "打开工程、ELF 或 CSV · 新离线窗口"
+        nameFilters: ["LiveDebug (*.livedebug *.elf *.axf *.ELF *.AXF *.csv *.CSV)", "所有文件 (*)"]
         onAccepted: openButton.loadFile(selectedFile)
+    }
+    Dialogs.FileDialog {
+        id: replayPicker
+        title: "选择回放数据 · 使用磁盘上的工程配置"
+        nameFilters: ["LiveDebug CSV (*.csv *.CSV)"]
+        onAccepted: openButton.loadReplay(selectedFile)
+    }
+    function loadReplay(url) {
+        if (busy || !projectPath) return
+        busy = true
+        backend.openProject(url, projectPath)
     }
     function loadFile(url) {
         if (busy) return
         busy = true
-        backend.openProject(url)
+        backend.openProject(url, "")
     }
     Connections {
         target: openButton.backend

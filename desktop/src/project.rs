@@ -102,17 +102,36 @@ pub fn resolve(base: &Path, raw: &str) -> PathBuf {
     base.join(raw)
 }
 
-pub fn validate_project(path: &str) -> Result<()> {
+pub fn validate_project(path: &str, project: &str) -> Result<()> {
     let path = Path::new(path);
     if !path.is_absolute() || !path.is_file() {
         return Err("请选择本地普通文件".into());
+    }
+    if path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+    {
+        let csv = std::fs::File::open(path)?;
+        let recording = crate::Recording::read(csv).map_err(|e| format!("CSV 读取失败 · {e}"))?;
+        if !project.is_empty() {
+            let data: Value = serde_json::from_str(&load(Path::new(project))?)?;
+            recording.replay_warning(
+                data["profile"]["watch"]
+                    .as_array()
+                    .ok_or("invalid watches")?,
+            )?;
+        }
+        return Ok(());
+    }
+    if !project.is_empty() {
+        return Err("请选择 CSV 文件".into());
     }
     if !is_elf(path)
         && !path
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("livedebug"))
     {
-        return Err("仅支持 .livedebug、.elf 或 .axf 文件".into());
+        return Err("仅支持 .livedebug、.elf、.axf 或 .csv 文件".into());
     }
     load(path)?;
     Ok(())

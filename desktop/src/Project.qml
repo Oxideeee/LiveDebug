@@ -405,7 +405,7 @@ ApplicationWindow {
                     ++root.tick
                 }
             }
-            OpenProject { objectName: "openProject"; backend: root.recording }
+            OpenProject { objectName: "openProject"; backend: root.recording; projectPath: root.projectSource }
             Button { text: "另存为…"; onClicked: saveDialog.open() }
             ToolButton {
                 text: "副本"
@@ -417,7 +417,10 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: root.failure || root.notice || root.data.warning || root.profile.target?.elf || "未配置 ELF"
+            text: root.failure || root.notice || root.data.warning || root.data.replayFile || root.profile.target?.elf || "未配置 ELF"
+            HoverHandler { id: statusHover }
+            ToolTip.visible: statusHover.hovered && text.length>0
+            ToolTip.text: text
             color: root.data.warning ? "#ffb46a" : "#acbdd5"
             elide: Text.ElideMiddle
         }

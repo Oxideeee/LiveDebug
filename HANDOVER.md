@@ -718,3 +718,7 @@ Project.qml 的另存为和自动编号副本共用 save_to，前者按新文件
 ### Rust 最近工程
 
 recent.rs 仅在独立历史文件不存在时读取 Python 配置中的 recent_projects。工程窗口加载后及另存成功后记录 .livedebug 路径，列表上限 10 条。多进程更新使用标准库文件锁及同目录临时文件重命名。已移动的路径保留，打开失败后可手动移除。MCP 和 --smoke 不自动写历史。使用隔离 XDG_CONFIG_HOME 同时启动四个工程进程，LIVEDEBUG_SMOKE_RECENT=5 配合无工程参数的 --smoke 展开菜单，确认保留原有一项和四个新工程。未在用户真实配置上执行清空测试。
+
+### Rust 桌面 CSV 打开与回放
+
+OpenProject.qml 的普通文件选择器支持独立 CSV，工程下拉菜单支持使用已保存的工程回放。Qt Concurrent 预校验后仅传 CSV 路径，或传 --replay=路径 和工程路径给新进程，未传探针参数。CSV 会在校验与子进程载入时各解析一次。工程回放按非空数据列检查重名、缺列和数组完整性。LIVEDEBUG_SMOKE_OPEN 指定 CSV 绝对路径，工程模式加 LIVEDEBUG_SMOKE_REPLAY=1。离屏测试验证中文空格路径、独立绘图、Gimbal 工程 XY 回放、错误表头和重名拒绝。未手动操作原生选择器。

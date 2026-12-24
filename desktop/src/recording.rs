@@ -703,3 +703,59 @@ fn incomplete_arrays_do_not_produce_magnitudes() {
     .unwrap();
     assert!(r.magnitude_names().is_empty());
 }
+
+impl Recording {
+    pub fn replay_warning(&self, watches: &[serde_json::Value]) -> Result<String, String> {
+        let mut names = std::collections::HashSet::new();
+        for channel in &self.channels {
+            let name = channel
+                .name
+                .strip_prefix("[模拟] ")
+                .unwrap_or(&channel.name);
+            if name.trim().is_empty() || !names.insert(name) {
+                return Err(format!("CSV 通道名称为空或重复，无法唯一绑定 · {name}"));
+            }
+        }
+        let mut missing = Vec::new();
+        for watch in watches {
+            let Some(name) = watch["name"].as_str() else {
+                continue;
+            };
+            let count = watch["count"].as_u64().unwrap_or(1);
+            let complete = match count {
+                1 => names.contains(name),
+                n if n > 1 && n <= names.len() as u64 => {
+                    (0..n).all(|i| names.contains(format!("{name}[{i}]").as_str()))
+                }
+                _ => false,
+            };
+            if !complete {
+                missing.push(name);
+            }
+        }
+        if missing.is_empty() {
+            Ok(String::new())
+        } else {
+            Ok(format!(
+                "CSV 缺少或未完整包含 {} 个监视项 · {}",
+                missing.len(),
+                missing.join("、")
+            ))
+        }
+    }
+}
+
+#[test]
+fn replay_binding_rejects_collisions_and_reports_partial_arrays() {
+    let watches = serde_json::json!([{"name":"v","count":2},{"name":"s"}]);
+    let w = watches.as_array().unwrap();
+    let check = |csv: &str| Recording::read(csv.as_bytes()).unwrap().replay_warning(w);
+    assert!(check("Index,Time,s,[模拟] s\n0,0,1,2\n1,1,3,4\n").is_err());
+    assert!(check("Index,Time,s,v[0],v[1]\n0,0,1,2,\n1,1,3,4,\n")
+        .unwrap()
+        .ends_with("· v"));
+    assert_eq!(
+        check("Index,Time,s,v[0],[模拟] v[1]\n0,0,1,2,3\n1,1,3,4,5\n").unwrap(),
+        ""
+    );
+}

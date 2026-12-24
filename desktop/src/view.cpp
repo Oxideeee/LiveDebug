@@ -36,30 +36,31 @@ public:
     Q_SIGNAL void historyError(const QString &message);
     Q_INVOKABLE QUrl localFile(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_SIGNAL void openFinished(const QString &error);
-    Q_INVOKABLE void openProject(const QUrl &url) {
+    Q_INVOKABLE void openProject(const QUrl &url, const QString &project) {
         const QString path = url.toLocalFile();
         auto *watcher = new QFutureWatcher<QString>(this);
-        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, path] {
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, path, project] {
             QString error = watcher->result();
             watcher->deleteLater();
             if (error.isEmpty()) {
                 QProcess child;
                 child.setProgram(QCoreApplication::applicationFilePath());
+                QStringList args{path};
+                if (!project.isEmpty()) args = QStringList{QStringLiteral("--replay=") + path, project};
                 if (property("smokeOpen").toBool()) {
                     auto env = QProcessEnvironment::systemEnvironment();
                     env.remove("LIVEDEBUG_SMOKE_OPEN");
                     child.setProcessEnvironment(env);
-                    child.setArguments({"--smoke", path});
-                } else {
-                    child.setArguments({path});
+                    args.prepend("--smoke");
                 }
+                child.setArguments(args);
                 if (!child.startDetached()) error = child.errorString();
             }
             emit openFinished(error);
         });
-        watcher->setFuture(QtConcurrent::run([path]() -> QString {
+        watcher->setFuture(QtConcurrent::run([path, project]() -> QString {
             try {
-                validate_project(path.toStdString());
+                validate_project(path.toStdString(), project.toStdString());
                 return {};
             } catch (const std::exception &e) {
                 return QString::fromUtf8(e.what());
@@ -198,7 +199,7 @@ static int smokeOpen(QGuiApplication &app, QQuickWindow *window, Source &recordi
         QCoreApplication::exit(error.isEmpty() ? 0 : 1);
     });
     const auto url = QUrl::fromLocalFile(qEnvironmentVariable("LIVEDEBUG_SMOKE_OPEN"));
-    if (!QMetaObject::invokeMethod(button, "loadFile", Q_ARG(QVariant, QVariant(url)))) return 1;
+    if (!QMetaObject::invokeMethod(button, qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_REPLAY") ? "loadReplay" : "loadFile", Q_ARG(QVariant, QVariant(url)))) return 1;
     QTimer::singleShot(15000, window, [] { QCoreApplication::exit(1); });
     return app.exec();
 }
