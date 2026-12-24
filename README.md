@@ -411,3 +411,5 @@ During live acquisition in either Rust window, click **录制…** and choose a 
 In an offline Rust project window, click **采集…** to start monitoring in a new workspace. The dialog defaults to simulation. For a dedicated J-Link, select read-only SWD and enter its USB serial number. This mode supports STM32F407IG main SRAM only. Check that the firmware matches the ELF and that the probe is free. The workspace uses the current watch list, formats and layout without saving changes. You can also start a simulation directly from an ELF after adding watches.
 
 In the Rust project workspace, click **＋ 波形** to select channels and one to four subplots. Channels are assigned in turn. Save the project to restore the windows and channel assignments next time. You can configure them before connecting a probe.
+
+Use **－** to minimize a panel and click its tag to reopen it. **×** closes the panel and removes it from the saved layout on the next save. Before saving, **还原布局** restores the original layout and discards all pending layout changes.

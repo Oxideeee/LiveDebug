@@ -297,6 +297,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
             return Err("window count changed".into());
         }
         for (window, entry) in windows.iter_mut().zip(layout) {
+            if entry["closed"] == true {
+                continue;
+            }
             let zone = &entry["snap_zone"];
             let rect: [i32; 4] = serde_json::from_value(entry["float_rect"].clone())?;
             if !window.is_object()
@@ -482,6 +485,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 window[key] = entry[key].clone();
             }
         }
+        // Apply removals only after all edits have used their original slots.
+        let mut entries = layout.iter();
+        windows.retain(|_| entries.next().unwrap()["closed"] != true);
     }
     let mut watches = Vec::new();
     for (index, kind) in plan {
@@ -762,6 +768,13 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     .unwrap();
     assert_eq!(updated["windows"][1]["kind"], "wave");
     assert_eq!(updated["windows"][1]["state"], wave["plots"]);
+    let (_, remaining) = edited(
+        &snapshot,
+        &json!({"watch":[],"layout":[{"closed":true},wave]}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(remaining["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["windows"][0], updated["windows"][1]);
     let xy_copy = |high: f64| {
         let old = json!({"float_rect":[0,0,640,300],"active":false,"minimized":false});
         let xy = json!({"newXY":"xy-1","float_rect":[1,2,500,300],"active":true,"minimized":false,

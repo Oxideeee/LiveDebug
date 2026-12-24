@@ -408,6 +408,12 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     return QCoreApplication::exit(1);
                 }
             }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_CLOSE_WINDOW")) {
+                QVariant closed;
+                QMetaObject::invokeMethod(window,"exerciseCloseWindow",Q_RETURN_ARG(QVariant,closed),
+                    Q_ARG(QVariant,QVariant(qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_CLOSE_WINDOW"))));
+                if (!closed.toBool()) return QCoreApplication::exit(1);
+            }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_NEW_WAVE")) {
                 QVariant created;
                 QMetaObject::invokeMethod(window,"exerciseNewWave",Q_RETURN_ARG(QVariant,created));

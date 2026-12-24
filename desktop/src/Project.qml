@@ -186,6 +186,16 @@ ApplicationWindow {
         }
         onAccepted: stage.addWave(selected,paneCount.value)
     }
+    function exerciseCloseWindow(i) {
+        tabs.currentIndex=2
+        if (i<0 || i>=panels.count) return false
+        stage.closeWindow(i)
+        if (!stage.snapshot()[i].closed || panels.itemAt(i).visible) return false
+        stage.restore()
+        if (stage.closed.length || stage.snapshot()!==null) return false
+        stage.closeWindow(i)
+        return stage.snapshot()[i].closed
+    }
     function exerciseNewWave() {
         if (!waveChoices.length) return false
         tabs.currentIndex=2
@@ -622,6 +632,7 @@ ApplicationWindow {
                         required property int index
                         readonly property var panel: panels.itemAt(index)
                         text: (panel?.hidden ? "＋ " : "") + (root.allWindows[index]?.short_tag || String(index+1))
+                        visible: !stage.closed.includes(index)
                         highlighted: stage.focused === index
                         onClicked: stage.activate(index)
                     }
@@ -662,6 +673,21 @@ ApplicationWindow {
                     panels.itemAt(i).hidden = false
                     dirty = true
                 }
+                // Keep slot indices stable for pose meshes and unsaved panel edits.
+                property var closed: []
+                function closeWindow(i) {
+                    if (closed.includes(i)) return
+                    closed = closed.concat([i])
+                    dirty = true
+                    if (focused !== i) return
+                    focused = -1
+                    for (let j=panels.count-1;j>=0;j--) {
+                        if (!closed.includes(j) && !panels.itemAt(j).hidden) {
+                            focused = j
+                            break
+                        }
+                    }
+                }
                 function addWave(vars,count) {
                     const i=root.allWindows.length
                     let n=1
@@ -697,6 +723,7 @@ ApplicationWindow {
                 function restore() {
                     if (root.extraWindows.length) panelRows.remove(root.profile.windows.length,root.extraWindows.length)
                     root.extraWindows=[]
+                    closed=[]
                     for (let i=0;i<panels.count;i++) panels.itemAt(i).restore()
                     focused = root.profile.windows.findIndex(w => w.active && !w.minimized)
                     dirty = false
@@ -705,7 +732,7 @@ ApplicationWindow {
                     if (!dirty) return null
                     return root.allWindows.map((w,i) => {
                         const p = panels.itemAt(i)
-                        return {snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
+                        return {closed:closed.includes(i), snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
                                 newWave:i>=root.profile.windows.length && w.kind==="wave" ? w.win_id : null,
                                 newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
                                 xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
@@ -713,7 +740,7 @@ ApplicationWindow {
                                 fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots ?? (i>=root.profile.windows.length && w.kind==="wave" ? w.state : null), waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
-                Label { anchors.centerIn: parent; visible: !panels.count; text: "工程中没有保存窗口"; color: "#acbdd5" }
+                Label { anchors.centerIn: parent; visible: panels.count===stage.closed.length; text: "工作区没有窗口"; color: "#acbdd5" }
                 ListModel { id: panelRows }
                 Component.onCompleted: {
                     for (let i=0;i<root.profile.windows.length;++i) panelRows.append({slot:i})
@@ -786,7 +813,7 @@ ApplicationWindow {
                             zone = modelData.snap_zone || ""
                             saved = modelData.float_rect || [40,30,760,500]
                         }
-                        visible: !hidden
+                        visible: !hidden && !stage.closed.includes(index)
                         x: box.x; y: box.y; width: box.width; height: box.height
                         z: stage.focused === index ? 2 : 1
                         radius: zone === "full" ? 0 : 12
@@ -852,6 +879,14 @@ ApplicationWindow {
                                     stage.dirty = true
                                     if (stage.focused === panel.index) stage.focused = -1
                                 }
+                            }
+                            Button {
+                                text: "×"
+                                Layout.preferredWidth: 32
+                                Accessible.name: "关闭窗口"
+                                ToolTip.visible: hovered
+                                ToolTip.text: "关闭窗口，保存前可还原布局"
+                                onClicked: stage.closeWindow(panel.index)
                             }
                         }
                         Dialog {

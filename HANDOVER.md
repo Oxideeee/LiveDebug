@@ -765,3 +765,8 @@ RecordButton.qml 在实时波形和工作区共用已有 Capture 写入器，拒
 ## Rust 迁移进度补充 · 新建波形窗口
 
 工作区“＋ 波形”支持选择通道并轮流分配到 1 至 4 个子图。保存时 Rust 将 newWave 转为 wave 窗口，复用已有子图校验。用 Gimbal ELF 工程从零窗口开始，离线和模拟采集各新增一个窗口并另存，重开确认 wave-1、wave-2 都保留 CYCCNT_LAST 和 uwTick 的双子图分配。可用 LIVEDEBUG_SMOKE_NEW_WAVE=1 配合 LIVEDEBUG_SMOKE_SAVE_AS 和 --smoke 复测。本轮未连接真机。
+
+## Rust 迁移进度补充 · 工作区关闭窗口
+
+Project.qml 用 closed 记录已关闭的窗口下标，隐藏面板和标签，保留原槽位以免姿态网格和编辑状态错位。还原布局时清空该列表。project.rs 在按原顺序应用布局编辑后统一移除已关闭窗口。窗口对象在当前工作区内保留以支持还原。
+离屏测试用 LIVEDEBUG_SMOKE_CLOSE_WINDOW 指定从零开始的下标，配合 LIVEDEBUG_SMOKE_SAVE_AS 验证关闭、还原、再次关闭和另存。模拟采集下关闭 XY 与 FFT 之间的波形窗口后，比对剩余窗口完整数据并重开验证两者绘制。另测关闭唯一窗口并重开空布局。
