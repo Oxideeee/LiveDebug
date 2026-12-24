@@ -8,6 +8,8 @@ mod mesh;
 mod pose;
 use pose::transform;
 mod project;
+mod source;
+use source::source_preview;
 mod recording;
 mod stream;
 #[path = "../../native/src/symbols.rs"]
@@ -23,6 +25,7 @@ mod ffi {
         y: f32,
     }
     extern "Rust" {
+        fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
         type Recording;

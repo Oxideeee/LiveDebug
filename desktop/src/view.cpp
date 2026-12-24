@@ -18,6 +18,7 @@ class Source : public QObject {
 public:
     explicit Source(Recording &recording) : data(recording) {}
     Recording &data;
+    Q_INVOKABLE QString sourcePreview(const QString &path, uint line) const { return text(source_preview(path.toStdString(), line)); }
     Q_INVOKABLE QString pump() { return text(data.pump()); }
     Q_INVOKABLE void run(bool enabled) { data.run(enabled); }
     Q_INVOKABLE QVariantList rotation(const QString &mode, const QVariantList &values) const {
@@ -253,6 +254,13 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
             QVariant result;
             QMetaObject::invokeMethod(window, "exercise", Q_RETURN_ARG(QVariant, result));
             qInfo() << "Project counts:" << result;
+            if (qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_SOURCE") == 1) {
+                QVariant excerpt;
+                QMetaObject::invokeMethod(window, "exerciseSource", Q_RETURN_ARG(QVariant, excerpt));
+                const bool marked = excerpt.toString().contains(QStringLiteral("▶"));
+                qInfo() << "Source declaration marked:" << marked;
+                if (!marked) return QCoreApplication::exit(1);
+            }
             if (!result.toString().isEmpty() && qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_XY")==1) {
                 QMetaObject::invokeMethod(window, "exerciseXY");
                 QTimer::singleShot(400,window,[window] {

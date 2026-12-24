@@ -218,6 +218,52 @@ ApplicationWindow {
         tabs.currentIndex=2
         for (let i=0;i<panels.count;i++) if (panels.itemAt(i).showSpectrum()) return
     }
+    function showSource(row) {
+        sourceLocation.text = row.decl_file + ":" + row.decl_line
+        sourceText.text = recording.sourcePreview(row.decl_file, row.decl_line)
+        sourceText.cursorPosition = 0
+        sourceDialog.open()
+    }
+    Dialog {
+        id: sourceDialog
+        title: "声明位置 · 本地源码"
+        anchors.centerIn: parent
+        width: Math.min(root.width - 24, 920)
+        height: Math.min(root.height - 24, 620)
+        modal: true
+        standardButtons: Dialog.Close
+        contentItem: ColumnLayout {
+            Label {
+                id: sourceLocation
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                TextArea {
+                    id: sourceText
+                    readOnly: true
+                    selectByMouse: true
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.NoWrap
+                    font.family: "monospace"
+                }
+            }
+            Button {
+                text: "复制文件路径和行号"
+                onClicked: root.recording.copyTable(sourceLocation.text)
+            }
+        }
+    }
+    function exerciseSource() {
+        const row = root.data.symbols.find(s => s.decl_file && s.decl_line)
+        if (!row) return ""
+        showSource(row)
+        return sourceText.text
+    }
     function exercise() {
         if (root.live && (root.failure || (!root.replay && !root.tick) || !isFinite(recording.at(0,1)))) return ""
         if (replay) {
@@ -1856,6 +1902,11 @@ ApplicationWindow {
                         HoverHandler { id: valueHover }
                         ToolTip.visible: valueHover.hovered
                         ToolTip.text: valueHover.hovered ? root.valueText(modelData,watchRow.samples,false) : ""
+                    }
+                    ToolButton {
+                        visible: !!modelData.decl_file && modelData.decl_line > 0 && !modelData.missingDecl
+                        text: "源码"
+                        onClicked: root.showSource(modelData)
                     }
                     ComboBox {
                         id: formatSelector
