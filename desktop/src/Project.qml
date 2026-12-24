@@ -45,9 +45,12 @@ ApplicationWindow {
     readonly property var profile: data.profile
     required property QtObject writer
     property var watches: profile.watch.map((w,i) => {
-        const match = data.symbols.find(s => s.name === w.name)
+        const key=w.elf_declaration
+        const matches=data.symbols.filter(s=>key ? s.declaration?.file===key.file &&
+            s.declaration?.line===key.line && s.declaration?.symbol===key.symbol : s.name===w.name)
+        const match=matches.length===1 ? matches[0] : null
         const changed = match && !match.ambiguous && !w.manual && Number(match.addr) !== Number(w.addr)
-        return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, binding:match?.binding, ambiguous:match?.ambiguous, decl_file:match?.decl_file, decl_line:match?.decl_line, currentAddress: changed ? match.addr : ""})
+        return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, binding:match?.binding, ambiguous:matches.length>1, missingDecl:!!key && !matches.length, decl_file:match?.decl_file || key?.file, decl_line:match?.decl_line || key?.line, currentAddress: changed ? match.addr : ""})
     })
     property string notice: ""
     readonly property var roots: data.symbols.filter(row => !row.member)
@@ -113,9 +116,9 @@ ApplicationWindow {
         return values.length===1 ? out[0] : "["+out.join(", ")+"]"
     }
     function addWatch(row, type) {
-        const entry = Object.assign({}, row, {dtype: type, count: row.size/(Number(type.slice(1))/8), ref: [data.symbols.indexOf(row), type]})
+        const entry = Object.assign({}, row, {name:row.watch_name || row.name, dtype: type, count: row.size/(Number(type.slice(1))/8), ref: [data.symbols.indexOf(row), type]})
         watches = watches.concat([entry])
-        notice = "已添加 " + row.name
+        notice = "已添加 " + entry.name
     }
     function saveCopy() {
         notice = writer.save(JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()}))
@@ -124,7 +127,7 @@ ApplicationWindow {
         const key = search.text.trim().toLowerCase()
         const rows = groups[tabs.currentIndex] || []
         const subset=tabs.currentIndex===1 && localOnly.checked ? rows.filter(r=>r.binding==="STB_LOCAL") : rows
-        return key ? subset.filter(r => JSON.stringify([r.name, r.title, r.addr, r.dtype, r.kind,r.binding,r.decl_file]).toLowerCase().includes(key)) : subset
+        return key ? subset.filter(r => JSON.stringify([r.name, r.title, r.addr, r.dtype, r.kind,r.binding,r.decl_file,r.watch_name]).toLowerCase().includes(key)) : subset
     }
     width: 1000
     height: 620
@@ -253,7 +256,14 @@ ApplicationWindow {
         localOnly.checked=true
         if (filtered.length!==data.symbols.filter(r=>r.binding==="STB_LOCAL").length) return ""
         localOnly.checked=false
-        const candidate = data.symbols.find(r => r.size > 0 && r.size <= 65536 &&
+        const pair=data.symbols.filter(r=>r.watch_name && !r.ambiguous && !r.member && r.size>0 && r.size<=65536)
+        if (pair.length) {
+            const before=watches
+            addWatch(pair[0],pair[0].dtype || "u8")
+            if (watches[watches.length-1].name!==pair[0].watch_name) return ""
+            watches=before
+        }
+        const candidate = data.symbols.find(r => !r.ambiguous && r.size > 0 && r.size <= 65536 &&
                                       !watches.some(w => w.name === r.name))
         if (candidate) {
             const before = watches
@@ -1825,8 +1835,8 @@ ApplicationWindow {
                     anchors.leftMargin: 12
                     anchors.rightMargin: 18
                     Label {
-                        text: (modelData.ambiguous ? "[重名] " : "") + (modelData.binding==="STB_LOCAL" ? "[静态] " : "") +
-                              (modelData.name || modelData.title || modelData.win_id || "—")
+                        text: (modelData.missingDecl ? "[声明失效] " : modelData.ambiguous ? "[重名] " : "") + (modelData.binding==="STB_LOCAL" ? "[静态] " : "") +
+                              (modelData.watch_name || modelData.name || modelData.title || modelData.win_id || "—")
                         HoverHandler { id: symbolHover }
                         ToolTip.visible: symbolHover.hovered && (!!modelData.decl_file || !!modelData.ambiguous)
                         ToolTip.text: (modelData.ambiguous ? "同名符号无法唯一绑定" : "") +
@@ -1892,7 +1902,7 @@ ApplicationWindow {
                     }
                     Button {
                         visible: tabs.currentIndex !== 2
-                        readonly property bool watched: root.watches.some(w => w.name === modelData.name)
+                        readonly property bool watched: root.watches.some(w => w.name === (modelData.watch_name || modelData.name))
                         text: tabs.currentIndex === 0 ? "移除" : watched ? "已监视" : "添加"
                         enabled: tabs.currentIndex === 0 || (!modelData.ambiguous && !watched && kind.count > 0)
                         onClicked: {

@@ -30,10 +30,16 @@ impl Plan {
         let symbols = data["symbols"].as_array().ok_or("missing ELF symbols")?;
         for w in profile["watch"].as_array().ok_or("missing watch list")? {
             let name = w["name"].as_str().ok_or("missing watch name")?;
-            let mut matches = symbols.iter().filter(|s| s["name"] == name);
-            let s = matches
-                .next()
-                .ok_or_else(|| format!("{name}: missing from current ELF"))?;
+            let mut matches = symbols
+                .iter()
+                .filter(|s| crate::project::matches_watch(s, w));
+            let s = matches.next().ok_or_else(|| {
+                if w.get("elf_declaration").is_some() {
+                    format!("{name}: declaration missing or moved in current ELF, reselect the variable")
+                } else {
+                    format!("{name}: missing from current ELF")
+                }
+            })?;
             if matches.next().is_some()
                 || w["manual"] == true
                 || w["is_struct"] == true

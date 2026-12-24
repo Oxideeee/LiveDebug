@@ -373,4 +373,4 @@ In the live or replay workspace, use **＋ FFT** to add a rolling spectrum. Open
 
 Use **＋ XY** in the live or replay workspace to add a phase portrait. In the XY sidebar, choose X and Y from captured signals, adjust the trail duration (0.2–600 seconds), color and aspect ratio, or lock the axis limits. Y is interpolated at X sample times. Save a project copy to retain the configuration.
 
-The Rust ELF browser includes local static objects. Use the static-only filter or search by source filename. Hover over a symbol for its declaration location when available. Duplicate names are flagged and cannot be added by name. Hardware reads still require a validated SRAM range.
+The Rust ELF browser includes local static objects. Use the static-only filter or search by source filename. Hover over a symbol for its declaration location when available. For duplicate static names, choose the entry marked with its source file and line. After relinking, LiveDebug looks up the saved declaration in the current ELF. If the declaration moves, remove and re-add the watch. Unresolved duplicates remain disabled. Hardware reads still require a validated SRAM range.

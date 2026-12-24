@@ -243,7 +243,13 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 qInfo() << "Archived through" << recording.archiveEnd() << "of" << recording.duration();
                 if (recording.archiveEnd() <= 0 || recording.start() != 0) return QCoreApplication::exit(1);
             }
-            if (recording.data.live() && recording.rate() <= 0) return QCoreApplication::exit(1);
+            if (recording.data.live()) {
+                const auto error = window->property("failure").toString();
+                if (!error.isEmpty() || recording.rate() <= 0) {
+                    qWarning() << (error.isEmpty() ? QStringLiteral("No live samples received") : error);
+                    return QCoreApplication::exit(1);
+                }
+            }
             QVariant result;
             QMetaObject::invokeMethod(window, "exercise", Q_RETURN_ARG(QVariant, result));
             qInfo() << "Project counts:" << result;

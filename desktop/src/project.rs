@@ -3,6 +3,72 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+// A declaration is independent of linker ordering. Never use a saved address
+// to disambiguate objects: a subsequent link may swap their addresses.
+fn declaration(row: &Value) -> Option<Value> {
+    if row["binding"] != "STB_LOCAL" {
+        return None;
+    }
+    let file = row["decl_file"].as_str()?.replace('\\', "/");
+    let line = row["decl_line"].as_u64()?;
+    if file.is_empty() || line == 0 {
+        return None;
+    }
+    Some(json!({"symbol":row["name"],"file":file,"line":line}))
+}
+
+fn distinguish(rows: &mut [Value]) {
+    use std::collections::{HashMap, HashSet};
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, row) in rows.iter_mut().enumerate() {
+        if let Some(key) = declaration(row) {
+            row["declaration"] = key;
+        }
+        groups
+            .entry(row["name"].as_str().unwrap_or_default().to_owned())
+            .or_default()
+            .push(i);
+    }
+    let mut used: HashSet<_> = groups.keys().cloned().collect();
+    for (name, ids) in groups.iter().filter(|(_, v)| v.len() > 1) {
+        for &i in ids {
+            rows[i]["ambiguous"] = json!(true);
+            let key = &rows[i]["declaration"];
+            let Some(file) = key["file"].as_str() else {
+                continue;
+            };
+            let line = &key["line"];
+            let mut pieces = file.rsplit('/');
+            let mut suffix = pieces.next().unwrap_or_default().to_owned();
+            loop {
+                let label = format!("{name} @ {suffix}:{line}");
+                let unique = ids.iter().all(|&other| {
+                    let peer = &rows[other]["declaration"];
+                    i == other
+                        || peer["line"] != *line
+                        || !peer["file"]
+                            .as_str()
+                            .is_some_and(|p| p == suffix || p.ends_with(&format!("/{suffix}")))
+                });
+                if unique && used.insert(label.clone()) {
+                    rows[i]["watch_name"] = json!(label);
+                    rows[i]["ambiguous"] = json!(false);
+                    break;
+                }
+                let Some(parent) = pieces.next() else { break };
+                suffix = format!("{parent}/{suffix}");
+            }
+        }
+    }
+}
+
+pub fn matches_watch(symbol: &Value, watch: &Value) -> bool {
+    match watch.get("elf_declaration") {
+        Some(id) => id.is_object() && symbol["declaration"] == *id,
+        None => symbol["name"] == watch["name"],
+    }
+}
+
 fn variables(path: &Path) -> Result<Vec<Value>> {
     let bytes = std::fs::read(path)?;
     let file = object::File::parse(bytes.as_slice())?;
@@ -22,17 +88,7 @@ fn variables(path: &Path) -> Result<Vec<Value>> {
     if let Err(e) = crate::layout::enrich(&file, &mut output) {
         eprintln!("DWARF unavailable: {e}");
     }
-    let mut counts = std::collections::HashMap::new();
-    for row in &output {
-        *counts
-            .entry(row["name"].as_str().unwrap_or_default().to_owned())
-            .or_insert(0usize) += 1;
-    }
-    for row in &mut output {
-        if counts[row["name"].as_str().unwrap_or_default()] > 1 {
-            row["ambiguous"] = json!(true);
-        }
-    }
+    distinguish(&mut output);
     Ok(output)
 }
 
@@ -69,7 +125,7 @@ pub fn load(path: &Path) -> Result<String> {
     }
     let raw = data["target"]["elf"].as_str().unwrap_or("").trim();
     let mut warning = String::new();
-    let rows = if raw.is_empty() {
+    let mut rows = if raw.is_empty() {
         vec![]
     } else {
         let elf = resolve(path.parent().unwrap_or(Path::new(".")), raw);
@@ -81,6 +137,13 @@ pub fn load(path: &Path) -> Result<String> {
             }
         }
     };
+    for w in data["watch"].as_array().unwrap() {
+        if w.get("elf_declaration").is_some() {
+            for row in rows.iter_mut().filter(|row| matches_watch(row, w)) {
+                row["watch_name"] = w["name"].clone();
+            }
+        }
+    }
     Ok(json!({"source":std::path::absolute(path)?,"profile":data,"symbols":rows,"warning":warning}).to_string())
 }
 
@@ -341,11 +404,14 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
         {
             return Err("invalid symbol size or address".into());
         }
-        watches.push(
-            json!({"name":symbol["name"],"addr":addr,"size":size,"dtype":kind,
+        let label = symbol.get("watch_name").unwrap_or(&symbol["name"]);
+        let mut watch = json!({"name":label,"addr":addr,"size":size,"dtype":kind,
             "count":size/width,"is_struct":false,"visible":true,"manual":false,
-            "color":"#62dfce","fmt":"auto","normalized":false,"subplot_idx":0,"is_sub":false}),
-        );
+            "color":"#62dfce","fmt":"auto","normalized":false,"subplot_idx":0,"is_sub":false});
+        if symbol.get("watch_name").is_some() {
+            watch["elf_declaration"] = symbol["declaration"].clone();
+        }
+        watches.push(watch);
     }
     if let Some(formats) = patch.get("formats") {
         let formats = formats.as_array().ok_or("invalid formats")?;
@@ -557,9 +623,44 @@ fn local_objects_use_address_specific_types_and_declarations() {
             .find(|r| r["decl_file"].as_str().is_some_and(|s| s.ends_with(file)))
             .unwrap();
         assert_eq!(row["dtype"], dtype);
-        assert_eq!(row["ambiguous"], true);
+        assert_eq!(row["ambiguous"], false);
+        assert_eq!(row["watch_name"], format!("same @ {file}:1"));
         assert_eq!(row["binding"], "STB_LOCAL");
     }
+    let snapshot = load(&elf).unwrap();
+    let edits: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r["name"] == "same")
+        .map(|(i, r)| json!([i, r["dtype"]]))
+        .collect();
+    let copy = save_copy(&snapshot, &json!(edits).to_string()).unwrap();
+    let first = crate::watch::Plan::project(&load(Path::new(&copy)).unwrap()).unwrap();
+    assert_ne!(first.names[0], first.names[1]);
+    assert!(Command::new("cc")
+        .current_dir(&dir)
+        .args(["-g", "-O0", "b.c", "a.c", "-o", "static.elf"])
+        .status()
+        .unwrap()
+        .success());
+    let reloaded = load(Path::new(&copy)).unwrap();
+    let second = crate::watch::Plan::project(&reloaded).unwrap();
+    assert_eq!(first.names, second.names);
+    assert_ne!(first.regions[0].address, second.regions[0].address);
+    let current = variables(&elf).unwrap();
+    for (label, region) in second.names.iter().zip(&second.regions) {
+        let matched = current.iter().find(|r| r["watch_name"] == *label).unwrap();
+        assert_eq!(matched["addr"], format!("0x{:08X}", region.address));
+    }
+    let mut invalid: Value = serde_json::from_str(&reloaded).unwrap();
+    invalid["profile"]["watch"][0]["elf_declaration"]["line"] = json!(99);
+    assert!(crate::watch::Plan::project(&invalid.to_string()).is_err());
+    invalid["profile"]["watch"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("elf_declaration");
+    invalid["profile"]["watch"][0]["name"] = json!("same");
+    assert!(crate::watch::Plan::project(&invalid.to_string()).is_err());
     let unique = rows.iter().find(|r| r["name"] == "unique_counter").unwrap();
     assert_eq!(unique["decl_line"], 2);
     assert_eq!(unique["dtype"], "u32");
@@ -570,4 +671,21 @@ fn local_objects_use_address_specific_types_and_declarations() {
         .iter()
         .any(|s| s.0 == "unique_counter"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn repeated_basenames_use_distinct_suffixes_and_reject_identical_sites() {
+    let local =
+        |file: &str| json!({"name":"counter","binding":"STB_LOCAL","decl_file":file,"decl_line":8});
+    let mut rows = [
+        local("/src/a/task.c"),
+        local("/src/b/task.c"),
+        local("/src/b/task.c"),
+    ];
+    distinguish(&mut rows);
+    assert_eq!(rows[0]["watch_name"], "counter @ a/task.c:8");
+    for row in &rows[1..] {
+        assert_eq!(row["ambiguous"], true);
+        assert!(row["watch_name"].is_null());
+    }
 }
