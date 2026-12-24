@@ -381,3 +381,5 @@ Rust ELF 符号页支持局部静态对象。可勾选“仅静态”或搜索�
 在 MCP 监视模式调用 `ld_analyze_wave`，例如 `{"vars":["uwTick"],"window_s":5,"fft_top_k":5,"points":32}`，可获取按显示格式换算的统计、斜率、频谱峰值和采样预览。数组名默认返回向量模长，添加 `"elements":true` 可展开全部元素，也可用 `v[1]` 单独选择。整数监视项的 Q1 至 Q62 格式将波形乘以 2⁻ᴺ。快照的 `values` 保留原始数值，`formatted` 按工程保存的格式显示。历史最多保留 60 秒或 65,536 帧，先到者为准。若窗口内有样本被淘汰，`truncated` 为 true。刚启动时可查看 `sample_count` 确认样本量。设 `fft_top_k` 为零可跳过 FFT。
 
 离线和监视模式均支持 `ld_get_code_location`。传入 `{"addr":"0x08001951"}` 查询指令地址，传入 `{"func_name":"main"}` 忽略大小写搜索最多 20 个函数，传入 `{"var_name":"uwTick"}` 查询变量声明。返回值保留输入地址，定位时清除 Thumb 位。重名静态变量可用 `ld_search_symbols` 返回的限定名 `watch_name` 查询。结果来自启动时的 ELF，源码路径可能相对于编译目录。
+
+MCP 监视模式下，调用 `ld_probe_control` 并传入 `{"action":"status"}`、`{"action":"stop_polling"}` 或 `{"action":"start_polling"}` 可查询状态、停止或启动主机轮询。停止后保留探针连接和波形历史，即使请求新帧，快照也只返回最近的缓存帧并标记 `cached:true`。重新启动时，首个新帧会清空旧历史并开启新时间轴。这些操作不会暂停、恢复或复位单片机。

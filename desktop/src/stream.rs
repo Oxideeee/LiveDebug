@@ -5,9 +5,14 @@ use std::{
 };
 
 pub type Frame = Result<(u64, f64, Vec<f64>), String>;
+enum Command {
+    Run(u64),
+    Stop,
+    StopAndConfirm,
+}
 pub struct Stream {
     pub frames: Receiver<Frame>,
-    commands: Sender<Option<u64>>,
+    commands: Sender<Command>,
     worker: Option<JoinHandle<()>>,
     pub generation: u64,
     pub running: bool,
@@ -25,25 +30,36 @@ impl Stream {
         mut sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
         paced: bool,
     ) -> Self {
-        let (commands, control) = mpsc::channel::<Option<u64>>();
+        let (commands, control) = mpsc::channel::<Command>();
         let (tx, frames) = mpsc::sync_channel(2048);
         let worker = thread::spawn(move || {
             let mut generation = 1;
             let mut start = Instant::now();
             loop {
-                if let Ok(cmd) = control.try_recv() {
-                    generation = cmd.unwrap_or_default();
-                    start = Instant::now();
-                }
-                if generation == 0 {
+                let command = if generation == 0 {
                     match control.recv() {
-                        Ok(Some(id)) => {
-                            generation = id;
-                            start = Instant::now();
-                        }
-                        Ok(None) => continue,
+                        Ok(cmd) => Some(cmd),
                         Err(_) => break,
                     }
+                } else {
+                    control.try_recv().ok()
+                };
+                match command {
+                    Some(Command::Run(id)) => {
+                        generation = id;
+                        start = Instant::now();
+                    }
+                    Some(cmd) => {
+                        generation = 0;
+                        // A generation-zero marker follows the last completed sample.
+                        if matches!(cmd, Command::StopAndConfirm)
+                            && tx.send(Ok((0, 0., vec![]))).is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    None => {}
                 }
                 let t = start.elapsed().as_secs_f64();
                 let frame = sample(t).map(|y| {
@@ -81,7 +97,16 @@ impl Stream {
         }
         self.generation += 1;
         self.running = run;
-        let _ = self.commands.send(run.then_some(self.generation));
+        let _ = self.commands.send(if run {
+            Command::Run(self.generation)
+        } else {
+            Command::Stop
+        });
+    }
+    pub fn stop_and_confirm(&mut self) {
+        self.generation += 1;
+        self.running = false;
+        let _ = self.commands.send(Command::StopAndConfirm);
     }
 }
 impl Drop for Stream {

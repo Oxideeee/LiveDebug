@@ -702,3 +702,7 @@ mcp/live/display.rs 依据工程 fmt 格式化快照，values 始终为原始样
 ### Rust MCP 代码定位
 
 native/src/code.rs 从原 Python 扩展提取 ELF 函数表和 DWARF 行表解析，供两个 Rust 入口共享。MCP 通过 project::load_indexed 在同一份 ELF 字节上建立变量及代码索引，普通 QML 加载跳过行表。ld_get_code_location 支持 addr、address、func_name、var_name，按 Cortex-M Thumb 地址规则查找，区分同名局部对象并保留行表序列边界。Gimbal ELF 的 445 个函数中每隔 8 项取一个，对照 Python CodeResolver 验证 168 个地址，函数、偏移、行号及显示文本一致。外部调试文件和可重定位目标仍不支持。未访问探针。
+
+### Rust MCP 主机轮询控制
+
+ld_probe_control 仅在 --mcp --monitor 模式提供 status、stop_polling 和 start_polling，兼容 stop_poll、start_poll。目标运行控制和写入保持禁用。stream.rs 使用 StopAndConfirm 命令，在最后一次读取完成后发送代号为零的确认帧，MCP 消费到确认帧才报告停止。QML 仍使用异步 Stop。重新启动后首帧重置时间轴及历史，避免跨段 FFT。命令等待上限两秒，超时后用 status 复查。模拟进程验证五轮启停、缓存冻结、拒绝目标操作及停止状态下退出。Rust 单测用计数器确认停止期间没有新增采样调用。未进行真机启停测试。

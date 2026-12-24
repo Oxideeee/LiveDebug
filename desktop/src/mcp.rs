@@ -20,6 +20,10 @@ fn tools(active: bool) -> Value {
         }}}
     ]});
     if active {
+        specs["tools"].as_array_mut().unwrap().push(json!({
+            "name":"ld_probe_control","description":"查询状态或启停主机采样。停止后保留缓存，重启从新时间轴采样，不改变目标运行状态。",
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string","default":"status","enum":["status","start_polling","stop_polling","start_poll","stop_poll"]}}}
+        }));
         let names = json!({"type":"array","items":{"type":"string"},"maxItems":64});
         specs["tools"].as_array_mut().unwrap().push(json!({
             "name":"ld_analyze_wave","description":"分析最近波形的统计、斜率、FFT 峰值和等距样本，数组默认返回模长，elements 可展开各元素。",
@@ -201,6 +205,10 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
     }
     if p["name"] == "ld_get_state" {
         Ok(live.map_or_else(|| state(data), |l| l.state(state(data))))
+    } else if p["name"] == "ld_probe_control" {
+        Ok(live
+            .ok_or("offline")?
+            .control(data, a["action"].as_str().unwrap_or("status")))
     } else if p["name"] == "ld_analyze_wave" {
         Ok(live.ok_or("offline")?.analyze(data, a))
     } else if p["name"] == "ld_read_snapshot" {
