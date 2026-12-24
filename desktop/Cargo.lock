@@ -1140,6 +1140,7 @@ dependencies = [
  "libloading",
  "object 0.37.3",
  "probe-rs",
+ "regex",
  "roxmltree",
  "rustfft",
  "serde_json",

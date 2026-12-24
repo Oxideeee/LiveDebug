@@ -74,6 +74,7 @@ impl Types {
             let Some(stride) = self.size(elem, 8).filter(|n| *n > 0) else {
                 return;
             };
+            rows[index]["count"] = json!(size / stride);
             if let Some(base) = self.resolve(elem) {
                 if base.0 == "DW_TAG_base_type" {
                     let mut sample = Vec::new();
@@ -194,7 +195,11 @@ pub fn enrich(
                     .to_string_lossy()
                     .into_owned()
             };
-            let dtype = fields.remove(0)["dtype"].clone();
+            let root = fields.remove(0);
+            if root["count"].is_number() {
+                row["count"] = root["count"].clone();
+            }
+            let dtype = root["dtype"].clone();
             row["dtype"] = dtype;
             if !path.is_empty() {
                 row["decl_file"] = json!(path);

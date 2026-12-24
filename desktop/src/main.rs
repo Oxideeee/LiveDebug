@@ -4,6 +4,7 @@ mod dwarf;
 mod envelope;
 mod jlink;
 mod layout;
+mod mcp;
 mod mesh;
 mod pose;
 use pose::transform;
@@ -64,6 +65,18 @@ mod ffi {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|a| a == "--mcp") {
+        if args.len() != 2 || args[0] != "--mcp" || args[1].to_string_lossy().starts_with("--") {
+            return Err("usage: livedebug-quick --mcp project.livedebug|image.elf".into());
+        }
+        let data = project::load(std::path::Path::new(&args[1])).map_err(|e| e.to_string())?;
+        return Ok(mcp::serve(
+            &serde_json::from_str(&data)?,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        )?);
+    }
     let mut workspace = false;
     let mut smoke = false;
     let mut path = None;

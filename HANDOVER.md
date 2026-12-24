@@ -682,3 +682,7 @@ desktop 单独启用 STB_LOCAL 的非零大小、非零地址且有节归属的 
 ### Rust 声明源码预览
 
 Project.qml 在用户点击“源码”时调用 source.rs，只读展示 DWARF 声明附近最多 21 行，每行最多 512 个字符。仅接受本机绝对路径的普通文件，限制 4 MiB，拒绝含 NUL 的内容，按 UTF-8 容错解码。不会自动打开外部编辑器。LIVEDEBUG_SMOKE_SOURCE=1 配合 --smoke 可检查首个有声明位置的符号，测试会读取该本地源码。双文件同名 ELF 与 Gimbal 模拟工作区均通过标记检查，后者同时验证 XY 绘制。尚未支持异机源码路径映射。
+
+### Rust 离线 MCP
+
+desktop/src/mcp.rs 实现 stdio JSON-RPC，协议 2024-11-05。--mcp 独占启动参数，复用 project::load，按行处理，单条请求上限 1 MiB。当前仅公开 ld_get_state 和 ld_search_symbols，未接入运行中的 QML 或实时探针。layout.rs 保留数组元素数，成员展开受现有 DWARF 索引上限约束。跨进程使用 Gimbal 临时工程验证初始化、通知、工具枚举、两个监视项、uwTick 声明、326 个结构体或联合体类型条目的分页与首层展开，并验证拒绝写工具后能继续查询。38 项 Rust、164 项 Python 测试通过。

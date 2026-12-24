@@ -376,3 +376,12 @@ Use **＋ XY** in the live or replay workspace to add a phase portrait. In the X
 The Rust ELF browser includes local static objects. Use the static-only filter or search by source filename. Hover over a symbol for its declaration location when available. For duplicate static names, choose the entry marked with its source file and line. After relinking, LiveDebug looks up the saved declaration in the current ELF. If the declaration moves, remove and re-add the watch. Unresolved duplicates remain disabled. Hardware reads still require a validated SRAM range.
 
 In the Rust symbol and watch lists, click **源码** to preview the local declaration and copy its file path and line number. The arrow marks the line recorded in the ELF. The preview reads the current file on disk, so edits since the build can shift the declaration. It requires an absolute local path and a text file up to 4 MiB.
+
+### Rust offline MCP server
+
+Set the MCP client's stdio command to the absolute path of `desktop/run.sh` and pass `["--mcp", "/absolute/path/project.livedebug"]` as arguments. An ELF or AXF file also works. Restart the server after rebuilding. The server reads a startup snapshot without opening a GUI, a network port or a probe. Only grant clients access to projects whose symbol names and source paths you can share.
+
+- `ld_get_state` reports saved watches, windows and target metadata. Saved addresses can be stale.
+- `ld_search_symbols` searches the loaded ELF. Try `{"query":"motor*","has_decl":true,"expand":true,"limit":20,"offset":0}`. Use * and ? as wildcards. Brackets match literal array indices. Expansion returns up to 32 indexed direct members.
+
+Live samples, writes and remote HTTP access are unavailable in this mode.
