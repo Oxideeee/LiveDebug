@@ -17,10 +17,45 @@ ApplicationWindow {
     property bool collecting: live && !replay
     property bool playing: false
     property real previousTime: 0
+    property real reviewTime: -1
+    readonly property bool reviewing: !replay && reviewTime>=0
+    readonly property bool browsing: replay || reviewing
+    function syncReview() {
+        if (!reviewing) return
+        const start=recording.start(), span=Math.max(1e-12,recording.duration())
+        let f=(reviewTime-start)/span
+        if (start+span*f<reviewTime) f+=Math.abs(f)*2.220446049250313e-16
+        fraction=Math.max(0,Math.min(1,f))
+        stage.revealCursor()
+    }
+    function seekTime(t) {
+        playing=false
+        const start=recording.start(), span=Math.max(1e-12,recording.duration())
+        if (replay) {
+            fraction=Math.max(0,Math.min(1,(t-start)/span))
+            stage.revealCursor()
+        } else {
+            reviewTime=Math.max(start,Math.min(start+span,t))
+            syncReview()
+        }
+    }
+    function followLatest() {
+        playing=false
+        reviewTime=-1
+        fraction=1
+        stage.revealCursor()
+    }
     function advance(now) {
-        fraction = Math.min(1, fraction + Math.max(0, now-previousTime)/1000/recording.duration())
-        previousTime = now
-        if (fraction >= 1) playing = false
+        const elapsed=Math.max(0,now-previousTime)/1000
+        previousTime=now
+        if (reviewing) {
+            reviewTime+=elapsed
+            syncReview()
+            if (fraction>=1) followLatest()
+        } else {
+            fraction=Math.min(1,fraction+elapsed/recording.duration())
+            if (fraction>=1) playing=false
+        }
     }
     Timer {
         interval: 16
@@ -39,6 +74,7 @@ ApplicationWindow {
             root.failure = root.recording.pump()
             if (root.failure) root.collecting = false
             ++root.tick
+            root.syncReview()
         }
     }
     required property string snapshot
@@ -405,6 +441,9 @@ ApplicationWindow {
             }
         }
         onAccepted: stage.addWave(selected,paneCount.value)
+    }
+    function reviewTestPoint() {
+        return panels.itemAt(panels.count-1).reviewPoint()
     }
     function trailTestPoints() {
         return panels.itemAt(panels.count-1).testPoints()
@@ -799,11 +838,21 @@ ApplicationWindow {
     ColumnLayout {
         id: outer
         RowLayout {
-            visible: root.replay
+            visible: root.browsing
+            Button {
+                visible: root.reviewing
+                text: root.collecting ? "返回实时" : "回到末尾"
+                onClicked: root.followLatest()
+            }
+            Label {
+                visible: root.reviewing
+                text: root.reviewTime<=root.archiveEnd && root.archiveEnd>0 ? "历史回看 · 归档估算" : "历史回看"
+                color: "#62dfce"
+            }
             Button {
                 text: root.playing ? "暂停" : "播放"
                 onClicked: {
-                    if (root.fraction >= 1) root.fraction = 0
+                    if (root.fraction >= 1) root.seekTime(root.recording.start())
                     root.previousTime = Date.now()
                     root.playing = !root.playing
                 }
@@ -811,7 +860,7 @@ ApplicationWindow {
             Slider {
                 Layout.fillWidth: true
                 value: root.fraction
-                onMoved: { root.playing = false; root.fraction = value }
+                onMoved: root.seekTime(root.recording.start()+value*root.recording.duration())
             }
         }
         anchors.fill: parent
@@ -837,7 +886,7 @@ ApplicationWindow {
                 text: root.collecting ? "停止" : "运行"
                 onClicked: {
                     root.collecting = !root.collecting
-                    if (root.collecting) root.fraction=1
+                    if (root.collecting) root.followLatest()
                     root.recording.run(root.collecting)
                     ++root.tick
                 }
@@ -1094,9 +1143,7 @@ ApplicationWindow {
                     if (windows.some(w=>w?.state.pose_objects.some(o=>o.model==="文件")))
                         root.recording.reloadMeshes(root.meshRevision,root.projectSource,JSON.stringify(windows))
                 }
-                function seekPose(f) {
-                    root.playing=false
-                    root.fraction=Math.max(0,Math.min(1,f))
+                function revealCursor() {
                     for (let i=0;i<panels.count;i++) panels.itemAt(i).revealTime()
                 }
                 function addPose(objects) {
@@ -1210,6 +1257,13 @@ ApplicationWindow {
                         }
                         function checkWave() { return !body.wave || (timeline.testView() && body.checkPanes()) }
                         property var poseEdits: null
+                        function reviewPoint() {
+                            const p=scene.points.find(v=>v.f>0.05 && v.f<0.8 &&
+                                v.x>10 && v.x<scene.width-10 && v.y>10 && v.y<scene.height-60)
+                            if (!p) return []
+                            const q=scene.mapToItem(null,p.x,p.y)
+                            return [q.x,q.y]
+                        }
                         function testPoints() {
                             return scene.points.map(p=>{
                                 const q=scene.mapToItem(null,p.x,p.y)
@@ -1516,7 +1570,7 @@ ApplicationWindow {
                                     const cfg=body.xyConfig, x=body.xyIndex(cfg.x_var), y=body.xyIndex(cfg.y_var)
                                     const w=width-88, h=height-64
                                     if (w<=0 || h<=0) return
-                                    const end=root.recording.start()+root.recording.duration()*(root.replay?root.fraction:1)
+                                    const end=root.recording.start()+root.recording.duration()*(root.browsing?root.fraction:1)
                                     const data=x<0 || y<0 ? null : JSON.parse(root.recording.xy(JSON.stringify({
                                         x:x,y:y,end:end,win_secs:cfg.win_secs,width:w,height:h,xscale:body.multiplier(x),yscale:body.multiplier(y),
                                         lock_bounds:cfg.lock_bounds,equal_aspect:cfg.equal_aspect,xmin:cfg.xmin,xmax:cfg.xmax,ymin:cfg.ymin,ymax:cfg.ymax})))
@@ -1646,7 +1700,7 @@ ApplicationWindow {
                                 function refresh() {
                                     if (!visible || !body.spectrum) return
                                     const cfg=body.fftConfig
-                                    const end=root.recording.start()+root.recording.duration()*(root.replay?root.fraction:1)
+                                    const end=root.recording.start()+root.recording.duration()*(root.browsing?root.fraction:1)
                                     const request=JSON.stringify({rolling:true,window:cfg.window_fn,dc:cfg.remove_dc,db:cfg.db_scale,
                                         channels:body.bound.map(i=>({id:i,scale:body.multiplier(i)}))})
                                     const key=JSON.stringify([request,end,cfg.win_secs])
@@ -2029,8 +2083,7 @@ ApplicationWindow {
                                 function clamp(v) { return Math.max(0,Math.min(1,v)) }
                                 function timeAt(x) { return viewStart+span*clamp(x) }
                                 function seek(t) {
-                                    root.playing = false
-                                    root.fraction = clamp((t-start)/duration)
+                                    root.seekTime(t)
                                 }
                                 function reset() { seconds = 0; pan = 1 }
                                 function resizeAt(x, factor) {
@@ -2138,7 +2191,7 @@ ApplicationWindow {
                                     id: waveMouse
                                     anchors.fill: parent
                                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-                                    hoverEnabled: !root.replay
+                                    hoverEnabled: !root.browsing
                                     property real origin: 0
                                     property real initialPan: 1
                                     property int marker: -1
@@ -2160,7 +2213,7 @@ ApplicationWindow {
                                         if (mouse.button===Qt.MiddleButton) { timeline.toggle(marker,t); return }
                                         if (mouse.button===Qt.RightButton) { pane=Math.min(body.panes-1,Math.floor(mouse.y/body.paneHeight)); menuTime=t; waveMenu.popup(); return }
                                         seeking = !!(mouse.modifiers & Qt.AltModifier) ||
-                                            (root.replay && Math.abs(mouse.x-timeline.pointer*width)<8)
+                                            (root.browsing && Math.abs(mouse.x-timeline.pointer*width)<8)
                                         if (seeking) timeline.seek(t)
                                         if (seeking || (mouse.y>22 && !(mouse.modifiers & Qt.ShiftModifier))) marker=-1
                                     }
@@ -2171,13 +2224,13 @@ ApplicationWindow {
                                             if (marker>=0) timeline.moveMarker(marker,t)
                                             else if (seeking || timeline.zoom===1) timeline.seek(t)
                                             else timeline.pan = timeline.clamp(initialPan+(origin-mouse.x)/width/(timeline.zoom-1))
-                                        } else if (!root.replay && !pressedButtons) root.fraction=timeline.clamp((t-timeline.start)/timeline.duration)
+                                        } else if (!root.browsing && !pressedButtons) root.fraction=timeline.clamp((t-timeline.start)/timeline.duration)
                                     }
                                     onReleased: mouse => {
                                         if (mouse.button===Qt.LeftButton && !moved && marker<0)
                                             timeline.seek(timeline.timeAt(mouse.x/width))
                                     }
-                                    onExited: if (!root.replay) root.fraction = 1
+                                    onExited: if (!root.browsing) root.fraction = 1
                                 }
                                 Menu {
                                     id: waveMenu
@@ -2201,7 +2254,6 @@ ApplicationWindow {
                                     MenuItem { text: "清除全部标记"; enabled: timeline.marks.length>0; onTriggered: timeline.marks=[] }
                                     MenuItem {
                                         text: "从此时刻回放"
-                                        enabled: root.replay
                                         onTriggered: {
                                             timeline.seek(waveMouse.marker>=0 ? timeline.marks[waveMouse.marker] : waveMouse.menuTime)
                                             root.previousTime=Date.now()
@@ -2282,7 +2334,7 @@ ApplicationWindow {
                                     MenuItem {
                                         visible: root.live && !root.replay
                                         text: "跟随最新 10 秒"
-                                        onTriggered: { timeline.seconds=10; timeline.pan=1; panel.storeWave() }
+                                        onTriggered: { root.followLatest(); timeline.seconds=10; timeline.pan=1; panel.storeWave() }
                                     }
                                     MenuItem { text: "重置视角"; onTriggered: { timeline.reset(); panel.storeWave() } }
                                 }
@@ -2368,18 +2420,18 @@ ApplicationWindow {
                                     return hit
                                 }
                                 function pickAt(x,y,alt) {
-                                    if (!root.replay && root.collecting) return false
+                                    if (!root.browsing && root.collecting && !alt) return false
                                     picked=nearest(points,x,y,alt ? 24 : 10)
                                     if (!picked) return false
                                     dragPath=points
-                                    stage.seekPose(picked.f)
+                                    root.seekTime(picked.t)
                                     return true
                                 }
                                 function scrub(x,y) {
                                     const hit=nearest(dragPath,x,y,120)
                                     if (hit) {
                                         picked=hit
-                                        stage.seekPose(hit.f)
+                                        root.seekTime(hit.t)
                                     }
                                 }
                                 function releasePick() { dragPath=null; picked=null }
@@ -2400,7 +2452,7 @@ ApplicationWindow {
                                     onExited: if (!pressed) scene.releasePick()
                                     onPositionChanged: event=>{
                                         if (!pressed) {
-                                            scene.picked=root.replay || !root.collecting || (event.modifiers & Qt.AltModifier)
+                                            scene.picked=root.browsing || !root.collecting || (event.modifiers & Qt.AltModifier)
                                                 ? scene.nearest(scene.points,event.x,event.y,10) : null
                                             return
                                         }

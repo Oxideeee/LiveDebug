@@ -211,16 +211,26 @@ impl Recording {
         if span <= 0. || !from.is_finite() || !to.is_finite() || from > to {
             return vec![];
         }
-        let a = c.t.partition_point(|&t| t < self.start + span * from);
-        let b =
-            c.t.partition_point(|&t| t <= self.start + span * to.min(1.));
-        if a >= b {
-            return vec![];
-        }
-        let count = (b - a).min(241);
+        let left = self.start + span * from;
+        let right = self.start + span * to.min(1.);
+        let a = c.t.partition_point(|&t| t < left);
+        let b = c.t.partition_point(|&t| t <= right);
+        // Archived bins retain original first/last and extrema timestamps.
+        let archived = if left <= c.archive.end() {
+            c.archive.vertices(left, right).0
+        } else {
+            Vec::new()
+        };
+        let len = archived.len() + b.saturating_sub(a);
+        let count = len.min(241);
         (0..count)
             .map(|i| {
-                let t = c.t[a + i * (b - a - 1) / (count - 1).max(1)];
+                let j = i * (len - 1) / (count - 1).max(1);
+                let t = if j < archived.len() {
+                    archived[j]
+                } else {
+                    c.t[a + j - archived.len()]
+                };
                 let f = (t - self.start) / span;
                 // A round trip through the cursor must not select the preceding sample.
                 if self.start + span * f < t {
@@ -745,6 +755,24 @@ fn trail_samples_use_original_times_and_keep_endpoints() {
     let points = r.trail_samples(0, 0., 1.);
     assert_eq!(points.len(), 241);
     assert_eq!((points[0], points[240]), (0., 1.));
+}
+
+#[test]
+fn trail_crosses_archive_boundary_without_future_values() {
+    let mut r = Recording::demo();
+    r.end = 2.;
+    let c = &mut r.channels[0];
+    c.t = (0..=2000).map(|i| i as f64 / 1000.).collect();
+    c.y = c.t.clone();
+    c.trim(1.2, true);
+    let points = r.trail_samples(0, 0.58, 0.62);
+    assert!(points.len() > 40);
+    assert!(points[0] < 0.6 && points.last().unwrap() > &0.6);
+    for f in points {
+        assert!((0.58..=0.62).contains(&f));
+        assert!((r.at(0, f) - 2. * f).abs() < 1e-10);
+    }
+    assert!(r.trail_samples(0, 0.7, 0.7).len() <= 1);
 }
 
 #[test]

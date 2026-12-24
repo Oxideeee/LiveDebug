@@ -421,3 +421,5 @@ Choose **＋ 3D** in the Rust workspace to create a pose window. Use **对象配
 In **对象配置**, choose a cube, sphere, no body (for trails only), or **文件** for an STL or 3MF file. Set size, model and trail colors, and the triangle limit. Live and replay workspaces reload changed models in the background. Keep model files alongside the project when moving it.
 
 During CSV replay or after stopping acquisition, hover over a 3D trail to inspect time and XYZ coordinates. Click or drag along the trail to move the shared cursor and bring it into view on zoomed waveforms. Hold Alt for a wider hit area. During acquisition, Alt-hover inspects points without stopping capture. Right-drag to pan, left-drag away from a trail to rotate, and scroll to zoom.
+
+While acquiring in the Rust workspace, Alt-click a 3D trail or click a waveform to review history without stopping acquisition or CSV recording. Drag the time slider, or use **从此时刻回放** in the waveform menu. **返回实时** follows incoming samples again. Older compressed data is marked **归档估算**.

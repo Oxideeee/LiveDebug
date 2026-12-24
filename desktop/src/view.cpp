@@ -461,6 +461,37 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 qInfo() << "Save as:" << saved.toString();
                 if (saved.toString().isEmpty() || saved.toString().startsWith(QStringLiteral("保存失败"))) return QCoreApplication::exit(1);
             }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_REVIEW")) {
+                if (history) QMetaObject::invokeMethod(window,"seekTime",
+                    Q_ARG(QVariant,QVariant(recording.archiveEnd()*0.9)));
+                QTimer::singleShot(180,window,[window,&recording,history] {
+                    QVariant result;
+                    QMetaObject::invokeMethod(window,"reviewTestPoint",Q_RETURN_ARG(QVariant,result));
+                    const auto point=result.value<QJSValue>().toVariant().toList();
+                    if (point.size()!=2) return QCoreApplication::exit(1);
+                    const QPointF pos(point[0].toDouble(),point[1].toDouble());
+                    for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+                        QMouseEvent event(type,pos,window->mapToGlobal(pos),Qt::LeftButton,
+                            type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,Qt::AltModifier);
+                        QCoreApplication::sendEvent(window,&event);
+                    }
+                    const double pinned=window->property("reviewTime").toDouble();
+                    const double start=recording.duration();
+                    if (pinned<0 || pinned>=start || (history && pinned>recording.archiveEnd()))
+                        return QCoreApplication::exit(1);
+                    QTimer::singleShot(600,window,[window,&recording,pinned,start] {
+                        const double end=recording.duration();
+                        const double cursor=recording.start()+end*window->property("fraction").toDouble();
+                        qInfo() << "Live duration" << start << end << "Review" << pinned << cursor;
+                        if (end<=start || qAbs(cursor-pinned)>1e-8 || !window->property("collecting").toBool())
+                            return QCoreApplication::exit(1);
+                        QMetaObject::invokeMethod(window,"followLatest");
+                        QCoreApplication::exit(!window->property("reviewing").toBool()
+                            && window->property("fraction").toDouble()==1. ? 0 : 1);
+                    });
+                });
+                return;
+            }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_TRAIL")) {
                 window->setProperty("fraction",1.0);
                 QTimer::singleShot(400,window,[window] {
