@@ -186,6 +186,23 @@ ApplicationWindow {
         }
         onAccepted: stage.addWave(selected,paneCount.value)
     }
+    function exerciseArrange(mode) {
+        tabs.currentIndex=2
+        if (!panels.count) return false
+        arrangeMenu.popup()
+        arrangeMenu.close()
+        const first=root.allWindows.findIndex((_,i)=>!stage.closed.includes(i))
+        if (first<0) return false
+        const chip=chips.itemAt(first)
+        chip.testSnap()
+        if (chip.panel.zone!=="br") return false
+        const hasOther=root.allWindows.some((_,i)=>i!==first && !stage.closed.includes(i) && !panels.itemAt(i).hidden)
+        chip.clicked()
+        if (chip.panel.hidden!==hasOther) return false
+        stage.minimize(first)
+        arrangeMenu.itemAt(["h","grid","cascade"].indexOf(mode)).triggered()
+        return stage.snapshot().every(w=>w.closed || !w.minimized)
+    }
     function exerciseCloseWindow(i) {
         tabs.currentIndex=2
         if (i<0 || i>=panels.count) return false
@@ -626,18 +643,80 @@ ApplicationWindow {
                 Button { text: "＋ XY"; visible: root.live; onClicked: stage.addXY() }
                 Button { text: "＋ FFT"; visible: root.live; onClicked: stage.addSpectrum() }
                 Button { text: "还原布局"; onClicked: stage.restore() }
-                Repeater {
-                    model: panels.count
-                    Button {
-                        required property int index
-                        readonly property var panel: panels.itemAt(index)
-                        text: (panel?.hidden ? "＋ " : "") + (root.allWindows[index]?.short_tag || String(index+1))
-                        visible: !stage.closed.includes(index)
-                        highlighted: stage.focused === index
-                        onClicked: stage.activate(index)
+                Button {
+                    id: arrangeButton
+                    text: "分屏整理 ▾"
+                    enabled: panels.count > stage.closed.length
+                    onClicked: arrangeMenu.popup()
+                    Menu {
+                        id: arrangeMenu
+                        MenuItem { text: "左右并排"; onTriggered: stage.arrange("h") }
+                        MenuItem { text: "四分网格"; onTriggered: stage.arrange("grid") }
+                        MenuItem { text: "层叠浮动"; onTriggered: stage.arrange("cascade") }
                     }
                 }
-                Label { text: "拖动标题吸附到边缘 · 双击切换全屏"; color: "#acbdd5"; elide: Text.ElideRight; Layout.fillWidth: true }
+                Flickable {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: chipRow.implicitHeight+6
+                    contentWidth: chipRow.implicitWidth
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.horizontal: ScrollBar {}
+                    Row {
+                        id: chipRow
+                        spacing: 4
+                        Repeater {
+                            id: chips
+                            model: panels.count
+                            Button {
+                                id: chip
+                                required property int index
+                                readonly property var panel: panels.itemAt(index)
+                                text: (panel?.hidden ? "▁ " : highlighted ? "● " : "") + (root.allWindows[index]?.short_tag || String(index+1))
+                                visible: !stage.closed.includes(index)
+                                highlighted: stage.focused === index
+                                ToolTip.visible: hovered
+                                ToolTip.text: (root.allWindows[index]?.title || "")+"（左键置顶/最小化，右键分屏/关闭）"
+                                onClicked: stage.toggle(index)
+                                function testSnap() {
+                                    chipMenu.popup()
+                                    snapMenu.itemAt(8).triggered()
+                                    chipMenu.close()
+                                }
+                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: chipMenu.popup() }
+                                Menu {
+                                    id: chipMenu
+                                    MenuItem { text: "置于顶层"; onTriggered: stage.activate(chip.index) }
+                                    MenuItem {
+                                        text: chip.panel?.zone==="full" ? "还原窗口" : "最大化"
+                                        onTriggered: stage.snap(chip.index,chip.panel.zone==="full" ? "" : "full")
+                                    }
+                                    MenuItem { text: "最小化"; onTriggered: stage.minimize(chip.index) }
+                                    Menu {
+                                        id: snapMenu
+                                        title: "贴靠分屏"
+                                        Instantiator {
+                                            model: stage.zoneLabels
+                                            delegate: MenuItem {
+                                                required property int index
+                                                required property string modelData
+                                                text: modelData
+                                                checkable: true
+                                                checked: chip.panel?.zone===stage.zones[index]
+                                                onTriggered: stage.snap(chip.index,stage.zones[index])
+                                            }
+                                            onObjectAdded: (i,item)=>snapMenu.insertItem(i,item)
+                                            onObjectRemoved: (i,item)=>snapMenu.removeItem(item)
+                                        }
+                                    }
+                                    MenuSeparator {}
+                                    MenuItem { text: "关闭窗口"; onTriggered: stage.closeWindow(chip.index) }
+                                }
+                            }
+                        }
+                    }
+                }
+                Label { text: "拖动标题吸附到边缘 · 双击切换全屏"; color: "#acbdd5"; elide: Text.ElideRight; visible: workspace.width>1150 }
             }
             Rectangle {
                 id: stage
@@ -657,7 +736,7 @@ ApplicationWindow {
                         return Qt.rect(r ? x+2 : 0, b ? y+2 : 0,
                                        l ? x-2 : r ? width-x-2 : width,
                                        t ? y-2 : b ? height-y-2 : height)
-                    const w = Math.min(width, Math.max(320,saved[2]))
+                    const w = Math.min(width, Math.max(240,saved[2]))
                     const h = Math.min(height, Math.max(220,saved[3]))
                     return Qt.rect(Math.max(0,Math.min(saved[0],width-w)),
                                    Math.max(0,Math.min(saved[1],height-h)),w,h)
@@ -667,6 +746,43 @@ ApplicationWindow {
                     const h = p.x < 28 ? "l" : p.x > width-28 ? "r" : ""
                     if (v && h) return v+h
                     return ({t:"top",b:"bottom",l:"left",r:"right"})[v+h] || ""
+                }
+                readonly property var zoneLabels: ["全屏","左半屏","右半屏","上半屏","下半屏","左上 1/4","右上 1/4","左下 1/4","右下 1/4"]
+                function snap(i,zone) {
+                    activate(i)
+                    panels.itemAt(i).zone=zone
+                }
+                function minimize(i) {
+                    panels.itemAt(i).hidden=true
+                    dirty=true
+                    if (focused===i) selectNext()
+                }
+                function toggle(i) {
+                    if (focused===i && root.allWindows.some((_,j)=>j!==i && !closed.includes(j) && !panels.itemAt(j).hidden))
+                        minimize(i)
+                    else activate(i)
+                }
+                function arrange(mode) {
+                    const slots=[]
+                    for (let i=0;i<panels.count;i++) if (!closed.includes(i)) slots.push(i)
+                    const n=slots.length
+                    if (!n) return
+                    const grid=n===1 ? ["full"] : n===2 ? ["left","right"] :
+                        n===3 ? ["tl","bl","right"] : ["tl","tr","bl","br"]
+                    slots.forEach((slot,i)=>{
+                        const p=panels.itemAt(slot)
+                        p.hidden=false
+                        if (mode==="cascade") {
+                            const off=(i%6)*28
+                            p.zone=""
+                            p.saved=[36+off,32+off,Math.max(460,Math.floor(width*0.64)),Math.max(340,Math.floor(height*0.68))]
+                        } else if (mode==="h" && n>2) {
+                            const x=Math.floor(i*width/n)
+                            p.zone=""
+                            p.saved=[x,0,Math.max(1,Math.floor((i+1)*width/n)-x),Math.max(1,Math.floor(height))]
+                        } else p.zone=grid[i%grid.length]
+                    })
+                    activate(slots[n-1])
                 }
                 function activate(i) {
                     focused = i
@@ -679,7 +795,9 @@ ApplicationWindow {
                     if (closed.includes(i)) return
                     closed = closed.concat([i])
                     dirty = true
-                    if (focused !== i) return
+                    if (focused === i) selectNext()
+                }
+                function selectNext() {
                     focused = -1
                     for (let j=panels.count-1;j>=0;j--) {
                         if (!closed.includes(j) && !panels.itemAt(j).hidden) {
@@ -869,16 +987,12 @@ ApplicationWindow {
                                 Layout.preferredWidth: 90
                                 model: ["浮动","全屏","左半","右半","上半","下半","左上","右上","左下","右下"]
                                 currentIndex: stage.zones.indexOf(panel.zone)+1
-                                onActivated: i => { stage.activate(panel.index); panel.zone = stage.zones[i-1] || "" }
+                                onActivated: i => stage.snap(panel.index,stage.zones[i-1] || "")
                             }
                             Button {
                                 text: "－"
                                 Layout.preferredWidth: 32
-                                onClicked: {
-                                    panel.hidden = true
-                                    stage.dirty = true
-                                    if (stage.focused === panel.index) stage.focused = -1
-                                }
+                                onClicked: stage.minimize(panel.index)
                             }
                             Button {
                                 text: "×"

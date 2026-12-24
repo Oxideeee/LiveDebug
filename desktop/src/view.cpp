@@ -414,6 +414,12 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     Q_ARG(QVariant,QVariant(qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_CLOSE_WINDOW"))));
                 if (!closed.toBool()) return QCoreApplication::exit(1);
             }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_ARRANGE")) {
+                QVariant arranged;
+                QMetaObject::invokeMethod(window,"exerciseArrange",Q_RETURN_ARG(QVariant,arranged),
+                    Q_ARG(QVariant,QVariant(qEnvironmentVariable("LIVEDEBUG_SMOKE_ARRANGE"))));
+                if (!arranged.toBool()) return QCoreApplication::exit(1);
+            }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_NEW_WAVE")) {
                 QVariant created;
                 QMetaObject::invokeMethod(window,"exerciseNewWave",Q_RETURN_ARG(QVariant,created));

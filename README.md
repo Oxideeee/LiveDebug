@@ -413,3 +413,5 @@ In an offline Rust project window, click **采集…** to start monitoring in a 
 In the Rust project workspace, click **＋ 波形** to select channels and one to four subplots. Channels are assigned in turn. Save the project to restore the windows and channel assignments next time. You can configure them before connecting a probe.
 
 Use **－** to minimize a panel and click its tag to reopen it. **×** closes the panel and removes it from the saved layout on the next save. Before saving, **还原布局** restores the original layout and discards all pending layout changes.
+
+In the Rust workspace, **分屏整理** arranges open panels side by side, in a grid or in a cascade. This restores minimized panels. Left-click a tab to bring it forward, or click the active tab to minimize it when another panel is visible. Right-click for snapping, maximize, restore, minimize and close.
