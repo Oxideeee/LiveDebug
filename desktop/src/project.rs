@@ -275,7 +275,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
         let layout = patch["layout"].as_array().ok_or("invalid layout")?;
         let windows = profile["windows"].as_array_mut().ok_or("missing windows")?;
         for entry in layout.iter().skip(windows.len()) {
-            let (kind, key, tag, title) = if entry["newWave"].is_string() {
+            let (kind, key, tag, title) = if entry["newPose"].is_string() {
+                ("pose", "newPose", "3D", "3D 姿态")
+            } else if entry["newWave"].is_string() {
                 ("wave", "newWave", "波", "波形")
             } else if entry["newXY"].is_string() {
                 ("xy", "newXY", "XY", "XY 相图")
@@ -463,6 +465,19 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 if seconds > 0. {
                     window["state"]["win_secs"] = json!(seconds);
                 }
+            }
+            if !entry["poseObjects"].is_null() {
+                let objects = entry["poseObjects"]
+                    .as_array()
+                    .ok_or("invalid pose objects")?;
+                if window["kind"] != "pose"
+                    || !window["state"].is_object()
+                    || !(1..=10).contains(&objects.len())
+                    || objects.iter().any(|o| !o.is_object())
+                {
+                    return Err("invalid pose objects".into());
+                }
+                window["state"]["pose_objects"] = entry["poseObjects"].clone();
             }
             let camera = &entry["camera"];
             if !camera.is_null() {
@@ -758,6 +773,24 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(fft["windows"][1]["kind"], "fft");
     assert_eq!(fft["windows"][1]["state"]["window_fn"], "Hamming");
     assert_eq!(fft["windows"][1]["state"]["vars"], json!(["old"]));
+    let pose_copy = |objects: Value| {
+        let pose = json!({"newPose":"pose-2","float_rect":[1,2,500,300],"active":true,"minimized":false,
+            "poseObjects":objects});
+        edited(
+            &snapshot,
+            &json!({"watch":[],"layout":[{"closed":true},pose]}).to_string(),
+        )
+    };
+    let object = json!({"mode":"欧拉角 (R·Y·P)","yaw":"q","custom":42});
+    assert!(pose_copy(json!([])).is_err());
+    assert!(pose_copy(json!([null])).is_err());
+    assert!(pose_copy(json!(vec![object.clone(); 11])).is_err());
+    let (_, pose_profile) = pose_copy(json!(vec![object.clone(); 10])).unwrap();
+    assert_eq!(pose_profile["windows"][0]["kind"], "pose");
+    assert_eq!(
+        pose_profile["windows"][0]["state"]["pose_objects"][9],
+        object
+    );
     let wave = json!({"newWave":"wave-2","float_rect":[1,2,500,300],"active":true,"minimized":false,
         "plots":{"vars":["xyz[0]","q"],"subplot_count":2,"channel_subplot":{"xyz[0]":0,"q":1}}});
     let existing = json!({"float_rect":[0,0,640,300],"active":false,"minimized":false});

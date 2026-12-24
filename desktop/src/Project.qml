@@ -142,6 +142,137 @@ ApplicationWindow {
     readonly property var waveChoices: live ? availableWaves.filter(n=>waveOwners.some(w=>w.name===n && w.visible!==false))
                                              : watches.filter(w=>!w.is_struct && w.visible!==false).map(w=>w.name)
     Dialog {
+        id: poseDialog
+        title: target ? "3D 对象配置" : "新建 3D 姿态窗口"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(root.width-32,510)
+        height: Math.min(root.height-32,620)
+        property var target: null
+        property var objects: []
+        property int slot: 0
+        readonly property var obj: objects[slot] || {}
+        readonly property var modes: ["四元数 (wxyz)","四元数 (W·X·Y·Z)","欧拉角 (RYP)","欧拉角 (R·Y·P)","旋转矩阵 (3×3)","齐次矩阵 (4×4)"]
+        readonly property var fields: [["q"],["qw","qx","qy","qz"],["e"],["roll","yaw","pitch"],["r9"],["m4"]]
+        readonly property var labels: ({q:"WXYZ 数组",qw:"W",qx:"X",qy:"Y",qz:"Z",e:"RYP 数组",roll:"Roll",yaw:"Yaw",pitch:"Pitch",r9:"3×3 数组",m4:"4×4 数组",px:"位置 X",py:"位置 Y",pz:"位置 Z"})
+        readonly property var scalars: {
+            if (root.live) return root.names
+            const result=[]
+            for (const w of root.watches) {
+                if (w.is_struct) continue
+                if (w.count>1) {
+                    for (let i=0;i<Math.min(w.count,4096);i++) result.push(w.name+"["+i+"]")
+                } else result.push(w.name)
+            }
+            return result
+        }
+        function choices(key) {
+            const n=({q:4,e:3,r9:9,m4:16})[key]
+            if (!n) return scalars
+            const names=new Set(scalars)
+            return scalars.filter(x=>x.endsWith("[0]")).map(x=>x.slice(0,-3))
+                .filter(x=>Array.from({length:n},(_,i)=>names.has(x+"["+i+"]")).every(Boolean))
+        }
+        function begin(panel) {
+            target=panel
+            slot=0
+            objects=panel ? (panel.poseEdits ?? panel.modelData.state?.pose_objects ?? []).slice() : []
+            if (!objects.length) appendObject()
+            open()
+        }
+        function appendObject() {
+            objects=objects.concat([{mode:modes[0],model:"正方体",fill:"实心",size:"0.5",trail:"1"}])
+            slot=objects.length-1
+        }
+        function edit(key,value) {
+            const copy=objects.slice()
+            const next=Object.assign({},obj)
+            next[key]=value
+            copy[slot]=next
+            objects=copy
+        }
+        contentItem: ColumnLayout {
+            RowLayout {
+                ComboBox {
+                    Layout.fillWidth: true
+                    model: poseDialog.objects.map((_,i)=>"对象 "+(i+1))
+                    currentIndex: poseDialog.slot
+                    onActivated: i=>poseDialog.slot=i
+                }
+                Button { text: "＋ 对象"; enabled: poseDialog.objects.length<10; onClicked: poseDialog.appendObject() }
+                Button {
+                    text: "移除末项"
+                    enabled: poseDialog.objects.length>1
+                    onClicked: {
+                        poseDialog.slot=Math.min(poseDialog.slot,poseDialog.objects.length-2)
+                        poseDialog.objects=poseDialog.objects.slice(0,-1)
+                    }
+                }
+            }
+            ComboBox {
+                id: poseMode
+                Layout.fillWidth: true
+                model: poseDialog.modes
+                currentIndex: Math.max(0,model.indexOf(({
+                    "四元数 (单变量 wxyz)":model[0],"四元数 (WXYZ 分量)":model[1],
+                    "欧拉角 (单变量 RYP)":model[2],"欧拉角 (ROLL·YAW·PITCH)":model[3],
+                    "旋转矩阵 (9 个 f32)":model[4],"4×4 齐次矩阵 HTM (16 个 f32)":model[5]
+                })[poseDialog.obj.mode] || poseDialog.obj.mode))
+                onActivated: i=>poseDialog.edit("mode",model[i])
+            }
+            ScrollView {
+                id: poseScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    width: poseScroll.availableWidth
+                    Repeater {
+                        id: poseFields
+                        model: (poseDialog.fields[poseMode.currentIndex] || []).concat(["px","py","pz"])
+                        RowLayout {
+                            required property string modelData
+                            function selectChannel(name) { channel.activated(channel.model.indexOf(name)) }
+                            Label { text: poseDialog.labels[modelData]; Layout.preferredWidth: 108 }
+                            ComboBox {
+                                id: channel
+                                Layout.fillWidth: true
+                                model: [...new Set(["",poseDialog.obj[modelData] || ""].concat(poseDialog.choices(modelData)))]
+                                currentIndex: model.indexOf(poseDialog.obj[modelData] || "")
+                                displayText: currentText || "未绑定"
+                                onActivated: i=>poseDialog.edit(modelData,model[i])
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Label { text: "外观" }
+                        ComboBox {
+                            model: ["实心","边框"]
+                            currentIndex: poseDialog.obj.fill==="边框" ? 1 : 0
+                            onActivated: i=>poseDialog.edit("fill",model[i])
+                        }
+                        Label { text: "轨迹 (秒)" }
+                        SpinBox {
+                            from: 1; to: 600
+                            editable: true
+                            value: Math.round(Number(poseDialog.obj.trail ?? 1)*10)
+                            textFromValue: (v,locale)=>(v/10).toLocaleString(locale,"f",1)
+                            valueFromText: (t,locale)=>Math.round(Number.fromLocaleString(locale,t)*10)
+                            validator: DoubleValidator { bottom: 0.1; top: 60; decimals: 1 }
+                            onValueModified: poseDialog.edit("trail",String(value/10))
+                        }
+                    }
+                }
+            }
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            if (!target) stage.addPose(objects)
+            else target.updatePose(objects)
+        }
+    }
+    Dialog {
         id: waveDialog
         title: "新建波形窗口"
         modal: true
@@ -185,6 +316,29 @@ ApplicationWindow {
             }
         }
         onAccepted: stage.addWave(selected,paneCount.value)
+    }
+    function poseDrawCount() {
+        return panels.itemAt(panels.count-1)?.renderedObjects || 0
+    }
+    function exercisePose() {
+        tabs.currentIndex=2
+        poseDialog.begin(null)
+        for (let i=0;i<6;i++) {
+            poseMode.activated(i)
+            if (poseFields.count!==poseDialog.fields[i].length+3) return false
+        }
+        poseMode.activated(3)
+        poseFields.itemAt(1).selectChannel(poseDialog.scalars[0])
+        poseDialog.accept()
+        const p=panels.itemAt(panels.count-1)
+        poseDialog.begin(p)
+        poseDialog.appendObject()
+        poseFields.itemAt(1).selectChannel(poseDialog.scalars[1])
+        poseDialog.accept()
+        poseDialog.begin(p)
+        poseDialog.edit("yaw","")
+        poseDialog.reject()
+        return p.poseEdits.length===2 && !!p.poseEdits[0].yaw && !!p.poseEdits[1].px
     }
     function exerciseArrange(mode) {
         tabs.currentIndex=2
@@ -640,6 +794,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             RowLayout {
                 Button { text: "＋ 波形"; enabled: root.waveChoices.length>0; onClicked: waveDialog.begin() }
+                Button { text: "＋ 3D"; onClicked: poseDialog.begin(null) }
                 Button { text: "＋ XY"; visible: root.live; onClicked: stage.addXY() }
                 Button { text: "＋ FFT"; visible: root.live; onClicked: stage.addSpectrum() }
                 Button { text: "还原布局"; onClicked: stage.restore() }
@@ -806,6 +961,15 @@ ApplicationWindow {
                         }
                     }
                 }
+                function addPose(objects) {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some(w=>w.win_id==="pose-"+n)) ++n
+                    root.extraWindows=root.extraWindows.concat([{kind:"pose",win_id:"pose-"+n,short_tag:"3D"+n,
+                        title:"3D 姿态 "+n,state:{pose_objects:objects},float_rect:[48,32,680,480]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                }
                 function addWave(vars,count) {
                     const i=root.allWindows.length
                     let n=1
@@ -851,6 +1015,8 @@ ApplicationWindow {
                     return root.allWindows.map((w,i) => {
                         const p = panels.itemAt(i)
                         return {closed:closed.includes(i), snap_zone:p.zone || null, float_rect:p.saved.map(Math.round),
+                                newPose:i>=root.profile.windows.length && w.kind==="pose" ? w.win_id : null,
+                                poseObjects:p.poseEdits ?? (i>=root.profile.windows.length && w.kind==="pose" ? w.state.pose_objects : null),
                                 newWave:i>=root.profile.windows.length && w.kind==="wave" ? w.win_id : null,
                                 newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
                                 xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
@@ -903,6 +1069,17 @@ ApplicationWindow {
                             return true
                         }
                         function checkWave() { return !body.wave || (timeline.testView() && body.checkPanes()) }
+                        property var poseEdits: null
+                        readonly property int renderedObjects: scene.drawn
+                        function updatePose(objects) {
+                            poseEdits=objects
+                            if (scene.follow>=objects.length) {
+                                scene.follow=-1
+                                scene.rotateWith=false
+                                storeCamera()
+                            }
+                            stage.activate(index)
+                        }
                         property var camera: null
                         function storeCamera() {
                             camera = {az:scene.az, el:scene.el, follow_idx:scene.follow, follow_rot:scene.rotateWith}
@@ -921,6 +1098,7 @@ ApplicationWindow {
                             waveSeconds = null
                             timeline.seconds = timeline.initialSeconds
                             timeline.pan = 1
+                            poseEdits = null
                             camera = null
                             scene.follow = body.stateData.follow_idx ?? -1
                             scene.rotateWith = !!body.stateData.follow_rot
@@ -971,6 +1149,7 @@ ApplicationWindow {
                                     onDoubleClicked: panel.zone = panel.zone === "full" ? "" : "full"
                                 }
                             }
+                            Button { visible: panel.modelData.kind==="pose"; text: "对象配置"; onClicked: poseDialog.begin(panel) }
                             Button { visible: body.xy; text: "XY 配置"; onClicked: xySettings.visible ? xySettings.close() : xySettings.open() }
                             Button { visible: body.spectrum; text: "频谱配置"; onClicked: fftSettings.open() }
                             Button {
@@ -1994,8 +2173,9 @@ ApplicationWindow {
                                     }
                                     return {obj, mode, indices, pos:["px","py","pz"].map(k => scalar(obj[k]))}
                                 }
-                                readonly property var bindings: (body.stateData.pose_objects || []).slice(0,10).map(o => bindObject(o))
-                                Component.onCompleted: {
+                                readonly property var bindings: (panel.poseEdits ?? body.stateData.pose_objects ?? []).slice(0,10).map(o => bindObject(o))
+                                onBindingsChanged: {
+                                    requestPaint()
                                     for (const b of bindings) {
                                         if (b.mode==="m4" || b.pos.some(i=>i>=0))
                                             root.recording.retainTrail(Number(b.obj.trail || 1))

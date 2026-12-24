@@ -420,6 +420,11 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     Q_ARG(QVariant,QVariant(qEnvironmentVariable("LIVEDEBUG_SMOKE_ARRANGE"))));
                 if (!arranged.toBool()) return QCoreApplication::exit(1);
             }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_NEW_POSE")) {
+                QVariant created;
+                QMetaObject::invokeMethod(window,"exercisePose",Q_RETURN_ARG(QVariant,created));
+                if (!created.toBool()) return QCoreApplication::exit(1);
+            }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_NEW_WAVE")) {
                 QVariant created;
                 QMetaObject::invokeMethod(window,"exerciseNewWave",Q_RETURN_ARG(QVariant,created));
@@ -431,6 +436,16 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 QMetaObject::invokeMethod(window, "saveCopy", Q_RETURN_ARG(QVariant, saved), Q_ARG(QVariant, QVariant(url)));
                 qInfo() << "Save as:" << saved.toString();
                 if (saved.toString().isEmpty() || saved.toString().startsWith(QStringLiteral("保存失败"))) return QCoreApplication::exit(1);
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_POSE_COUNT")) {
+                QTimer::singleShot(500,window,[window] {
+                    QVariant count;
+                    QMetaObject::invokeMethod(window,"poseDrawCount",Q_RETURN_ARG(QVariant,count));
+                    qInfo() << "Rendered pose objects:" << count.toInt();
+                    QCoreApplication::exit(count.toInt()==qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_POSE_COUNT")
+                        && !window->grabWindow().isNull() ? 0 : 1);
+                });
+                return;
             }
             QVariant result;
             QMetaObject::invokeMethod(window, "exercise", Q_RETURN_ARG(QVariant, result));

@@ -775,3 +775,8 @@ Project.qml 用 closed 记录已关闭的窗口下标，隐藏面板和标签，
 
 Project.qml 的 stage.arrange 跳过已关闭窗口，展开最小化窗口。三窗口网格为左上、左下、右半，超过四个按原版循环使用四个位置。并排超过两窗采用浮动矩形，显示最小宽度为 240 像素，空间不足时可能重叠。标签左键保留最后一个可见窗口，右键菜单可显式最小化。
 离屏 --smoke 可设 LIVEDEBUG_SMOKE_ARRANGE 为 h、grid 或 cascade，触发标签菜单和整理操作，结合 LIVEDEBUG_SMOKE_SAVE_AS 检查布局。已用模拟采集验证 1 至 4 窗口、关闭中间窗口后整理、另存及重开。测试直接触发 QML 菜单信号，未验证物理鼠标操作。
+
+## Rust 迁移进度补充 · 3D 姿态窗口与对象绑定
+
+Project.qml 的 poseDialog 按原版六种模式编辑对象，支持新增和移除末项，保持已有文件模型的网格索引。取消丢弃草稿，还原布局撤销绑定编辑。project.rs 校验窗口类型与 1 至 10 个对象的数量，保留对象其他字段。离线数组候选最多展开前 4096 项。文件模型选择、颜色和尺寸编辑尚需补齐。
+LIVEDEBUG_SMOKE_NEW_POSE=1 配合 --smoke 和 LIVEDEBUG_SMOKE_SAVE_AS 验证模式切换、选通道、添加对象及取消修改。LIVEDEBUG_SMOKE_POSE_COUNT 指定最后一个窗口的预期绘制对象数。离线新建后模拟采集重开绘制 2 个对象，Python norm_pose_obj 复核绑定。合成 CSV 回放六种模式同时绘制 6 个对象。未测真机。

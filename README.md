@@ -415,3 +415,5 @@ In the Rust project workspace, click **＋ 波形** to select channels and one t
 Use **－** to minimize a panel and click its tag to reopen it. **×** closes the panel and removes it from the saved layout on the next save. Before saving, **还原布局** restores the original layout and discards all pending layout changes.
 
 In the Rust workspace, **分屏整理** arranges open panels side by side, in a grid or in a cascade. This restores minimized panels. Left-click a tab to bring it forward, or click the active tab to minimize it when another panel is visible. Right-click for snapping, maximize, restore, minimize and close.
+
+Choose **＋ 3D** in the Rust workspace to create a pose window. Use **对象配置** to bind up to ten objects to quaternion, Euler (roll/yaw/pitch in degrees), rotation matrix or homogeneous matrix channels and optional XYZ positions. You can configure bindings offline, adjust solid/wireframe display and trail duration, then save the project.
