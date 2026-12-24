@@ -233,6 +233,18 @@ fn load(path: &Path, limit: usize) -> Result<Vec<Face>> {
     normalize(faces, limit)
 }
 
+pub fn load_meshes(source: &str, windows: &str) -> String {
+    let Ok(rows) = serde_json::from_str::<Vec<Value>>(windows) else {
+        return "{}".to_owned();
+    };
+    let mut input = json!({"profile":{"windows":rows}});
+    attach(
+        &mut input,
+        Path::new(source).parent().unwrap_or(Path::new(".")),
+    );
+    input["meshes"].to_string()
+}
+
 pub fn attach(input: &mut Value, base: &Path) {
     let mut meshes = json!({});
     let mut remaining = 100_000usize;
@@ -278,6 +290,25 @@ pub fn attach(input: &mut Value, base: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reload_preserves_window_and_object_slots() {
+        let dir = std::env::temp_dir().join(format!("ld-mesh-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("零件.stl"),"solid\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 4 0 0\nvertex 0 2 0\nendloop\nendfacet\nendsolid").unwrap();
+        let windows = json!([null,{"kind":"pose","state":{"pose_objects":[
+            {"model":"球"},{"model":"文件","file":"零件.stl"},{"model":"文件","file":"missing.3mf"}
+        ]}}]);
+        let result = load_meshes(
+            dir.join("test.livedebug").to_str().unwrap(),
+            &windows.to_string(),
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        let meshes: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(meshes.as_object().unwrap().len(), 2);
+        assert_eq!(meshes["1/1"]["faces"].as_array().unwrap().len(), 1);
+        assert!(meshes["1/2"]["error"].is_string());
+    }
+
     #[test]
     fn binary_and_ascii_stl_match() {
         let mut bytes = vec![0; 134];

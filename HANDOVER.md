@@ -780,3 +780,8 @@ Project.qml 的 stage.arrange 跳过已关闭窗口，展开最小化窗口。�
 
 Project.qml 的 poseDialog 按原版六种模式编辑对象，支持新增和移除末项，保持已有文件模型的网格索引。取消丢弃草稿，还原布局撤销绑定编辑。project.rs 校验窗口类型与 1 至 10 个对象的数量，保留对象其他字段。离线数组候选最多展开前 4096 项。文件模型选择、颜色和尺寸编辑尚需补齐。
 LIVEDEBUG_SMOKE_NEW_POSE=1 配合 --smoke 和 LIVEDEBUG_SMOKE_SAVE_AS 验证模式切换、选通道、添加对象及取消修改。LIVEDEBUG_SMOKE_POSE_COUNT 指定最后一个窗口的预期绘制对象数。离线新建后模拟采集重开绘制 2 个对象，Python norm_pose_obj 复核绑定。合成 CSV 回放六种模式同时绘制 6 个对象。未测真机。
+
+## Rust 迁移进度补充 · 3D 外观与文件模型
+
+已补齐上一节的模型选择、尺寸、颜色和轨迹颜色编辑。球体使用经纬面片绘制，与 Python 原版的大圆画法有差异。选择“无”跳过实体绘制。修改文件或面数后，采集和回放工作区通过 QtConcurrent 调用 Rust load_meshes，沿用 attach 的整体面数预算，按原窗口和对象下标取网格。还原布局或再次切换时用版本号丢弃旧结果。重载期间文件模型会短暂隐藏，离线编辑需在采集或回放时查看效果。
+离屏模拟采集用 LIVEDEBUG_SMOKE_MODEL 指向模型文件，最后一个姿态窗口需有两个已绑定对象。先提交缺失路径，再切换有效模型与球体，配合 LIVEDEBUG_SMOKE_POSE_COUNT=2 和 LIVEDEBUG_SMOKE_SAVE_AS 验证绘制与保存。中文名 STL 和 3MF 均已重开验证。测试通过信号模拟选择，未操作系统文件对话框。

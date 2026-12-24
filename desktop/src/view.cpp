@@ -36,6 +36,17 @@ public:
     Q_SIGNAL void historyError(const QString &message);
     Q_INVOKABLE QUrl localFile(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_INVOKABLE QString localPath(const QUrl &url) const { return url.toLocalFile(); }
+    Q_SIGNAL void meshesLoaded(int revision, const QString &json);
+    Q_INVOKABLE void reloadMeshes(int revision, const QString &source, const QString &windows) {
+        auto *watcher = new QFutureWatcher<QString>(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, revision] {
+            emit meshesLoaded(revision, watcher->result());
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([source, windows] {
+            return text(load_meshes(source.toStdString(), windows.toStdString()));
+        }));
+    }
     Q_SIGNAL void openFinished(const QString &error);
     Q_INVOKABLE void launchSession(const QString &snapshot, const QString &edits, const QString &mode) {
         const bool smoke = property("smokeOpen").toBool();
@@ -419,6 +430,12 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 QMetaObject::invokeMethod(window,"exerciseArrange",Q_RETURN_ARG(QVariant,arranged),
                     Q_ARG(QVariant,QVariant(qEnvironmentVariable("LIVEDEBUG_SMOKE_ARRANGE"))));
                 if (!arranged.toBool()) return QCoreApplication::exit(1);
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MODEL")) {
+                QVariant changed;
+                QMetaObject::invokeMethod(window,"exerciseAppearance",Q_RETURN_ARG(QVariant,changed),
+                    Q_ARG(QVariant,QVariant(qEnvironmentVariable("LIVEDEBUG_SMOKE_MODEL"))));
+                if (!changed.toBool()) return QCoreApplication::exit(1);
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_NEW_POSE")) {
                 QVariant created;

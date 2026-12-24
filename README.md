@@ -417,3 +417,5 @@ Use **－** to minimize a panel and click its tag to reopen it. **×** closes th
 In the Rust workspace, **分屏整理** arranges open panels side by side, in a grid or in a cascade. This restores minimized panels. Left-click a tab to bring it forward, or click the active tab to minimize it when another panel is visible. Right-click for snapping, maximize, restore, minimize and close.
 
 Choose **＋ 3D** in the Rust workspace to create a pose window. Use **对象配置** to bind up to ten objects to quaternion, Euler (roll/yaw/pitch in degrees), rotation matrix or homogeneous matrix channels and optional XYZ positions. You can configure bindings offline, adjust solid/wireframe display and trail duration, then save the project.
+
+In **对象配置**, choose a cube, sphere, no body (for trails only), or **文件** for an STL or 3MF file. Set size, model and trail colors, and the triangle limit. Live and replay workspaces reload changed models in the background. Keep model files alongside the project when moving it.

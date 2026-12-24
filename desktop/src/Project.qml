@@ -141,6 +141,24 @@ ApplicationWindow {
     readonly property var availableWaves: [...new Set(waveOwners.filter(w=>!w.is_struct).map(w=>w.name))]
     readonly property var waveChoices: live ? availableWaves.filter(n=>waveOwners.some(w=>w.name===n && w.visible!==false))
                                              : watches.filter(w=>!w.is_struct && w.visible!==false).map(w=>w.name)
+    property int meshRevision: 0
+    property var currentMeshes: data.meshes || ({})
+    Connections {
+        target: root.recording
+        function onMeshesLoaded(revision,json) {
+            if (revision===root.meshRevision) root.currentMeshes=JSON.parse(json)
+        }
+    }
+    Dialogs.FileDialog {
+        id: meshPicker
+        nameFilters: ["3D 模型 (*.stl *.STL *.3mf *.3MF)"]
+        onAccepted: poseDialog.edit("file",root.recording.localPath(selectedFile))
+    }
+    Dialogs.ColorDialog {
+        id: poseColor
+        property string key
+        onAccepted: poseDialog.edit(key,selectedColor.toString())
+    }
     Dialog {
         id: poseDialog
         title: target ? "3D 对象配置" : "新建 3D 姿态窗口"
@@ -246,6 +264,68 @@ ApplicationWindow {
                         }
                     }
                     RowLayout {
+                        Label { text: "模型" }
+                        ComboBox {
+                            id: modelChoice
+                            model: ["正方体","球","无","文件"]
+                            currentIndex: Math.max(0,model.indexOf(poseDialog.obj.model))
+                            onActivated: i=>poseDialog.edit("model",model[i])
+                        }
+                        Label { text: "尺寸" }
+                        SpinBox {
+                            id: modelSize
+                            from: 2; to: 10000
+                            editable: true
+                            value: Math.round(Number(poseDialog.obj.size ?? 0.5)*100)
+                            textFromValue: (v,locale)=>(v/100).toLocaleString(locale,"f",2)
+                            valueFromText: (t,locale)=>Math.round(Number.fromLocaleString(locale,t)*100)
+                            validator: DoubleValidator { bottom: 0.02; top: 100; decimals: 2 }
+                            onValueModified: poseDialog.edit("size",String(value/100))
+                        }
+                    }
+                    RowLayout {
+                        visible: poseDialog.obj.model==="文件"
+                        Button { text: "选择模型…"; onClicked: meshPicker.open() }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 40
+                            elide: Text.ElideMiddle
+                            text: poseDialog.obj.file || "未选择"
+                            ToolTip.visible: pathHover.hovered
+                            ToolTip.text: text
+                            HoverHandler { id: pathHover }
+                        }
+                        Label { text: "面数上限" }
+                        SpinBox {
+                            from: 500; to: 30000; stepSize: 500
+                            editable: true
+                            value: Number(poseDialog.obj.max_tris || 8000)
+                            onValueModified: poseDialog.edit("max_tris",String(value))
+                        }
+                    }
+                    RowLayout {
+                        Repeater {
+                            model: ["color","trail_color"]
+                            RowLayout {
+                                required property string modelData
+                                Rectangle {
+                                    width: 18; height: 18; radius: 4
+                                    border.color: "#94a3b8"
+                                    color: poseDialog.obj[modelData] || "transparent"
+                                }
+                                Button {
+                                    text: modelData==="color" ? "模型颜色" : "轨迹颜色"
+                                    onClicked: {
+                                        poseColor.key=modelData
+                                        poseColor.selectedColor=poseDialog.obj[modelData] || "#81c6f5"
+                                        poseColor.open()
+                                    }
+                                }
+                                Button { text: "默认"; onClicked: poseDialog.edit(modelData,"") }
+                            }
+                        }
+                    }
+                    RowLayout {
                         Label { text: "外观" }
                         ComboBox {
                             model: ["实心","边框"]
@@ -267,9 +347,18 @@ ApplicationWindow {
             }
         }
         standardButtons: Dialog.Ok | Dialog.Cancel
+        property bool missingFile: objects.some(o=>o.model==="文件" && !o.file)
+        onMissingFileChanged: if (visible) standardButton(Dialog.Ok).enabled=!missingFile
+        onOpened: standardButton(Dialog.Ok).enabled=!missingFile
+        function meshKeys(rows) {
+            return JSON.stringify(rows.map(o=>o.model==="文件" ? [o.file,o.max_tris] : null))
+        }
         onAccepted: {
+            const old=target ? (target.poseEdits ?? target.modelData.state?.pose_objects ?? []) : []
+            const reload=meshKeys(old)!==meshKeys(objects) && old.concat(objects).some(o=>o.model==="文件")
             if (!target) stage.addPose(objects)
             else target.updatePose(objects)
+            if (root.live && reload) stage.reloadMeshes()
         }
     }
     Dialog {
@@ -319,6 +408,31 @@ ApplicationWindow {
     }
     function poseDrawCount() {
         return panels.itemAt(panels.count-1)?.renderedObjects || 0
+    }
+    function exerciseAppearance(path) {
+        tabs.currentIndex=2
+        const panel=panels.itemAt(panels.count-1)
+        if (panel?.modelData.kind!=="pose") return false
+        poseDialog.begin(panel)
+        if (poseDialog.objects.length<2) return false
+        modelChoice.activated(3)
+        poseDialog.edit("file",path+".missing")
+        poseDialog.accept()
+        poseDialog.begin(panel)
+        meshPicker.selectedFile=root.recording.localFile(path)
+        meshPicker.accepted()
+        poseColor.key="color"
+        poseColor.selectedColor="#33ccaa"
+        poseColor.accepted()
+        modelSize.value=125
+        modelSize.valueModified()
+        poseDialog.slot=1
+        modelChoice.activated(1)
+        poseColor.key="trail_color"
+        poseColor.selectedColor="#ff8800"
+        poseColor.accepted()
+        poseDialog.accept()
+        return panel.poseEdits[0].file===path && panel.poseEdits[1].model==="球"
     }
     function exercisePose() {
         tabs.currentIndex=2
@@ -961,6 +1075,17 @@ ApplicationWindow {
                         }
                     }
                 }
+                function reloadMeshes() {
+                    const windows=root.allWindows.map((w,i)=>{
+                        if (w.kind!=="pose" || closed.includes(i)) return null
+                        const objects=panels.itemAt(i).poseEdits ?? w.state?.pose_objects ?? []
+                        return {kind:"pose",state:{pose_objects:objects}}
+                    })
+                    ++root.meshRevision
+                    root.currentMeshes=({})
+                    if (windows.some(w=>w?.state.pose_objects.some(o=>o.model==="文件")))
+                        root.recording.reloadMeshes(root.meshRevision,root.projectSource,JSON.stringify(windows))
+                }
                 function addPose(objects) {
                     const i=root.allWindows.length
                     let n=1
@@ -1006,6 +1131,8 @@ ApplicationWindow {
                     if (root.extraWindows.length) panelRows.remove(root.profile.windows.length,root.extraWindows.length)
                     root.extraWindows=[]
                     closed=[]
+                    ++root.meshRevision
+                    root.currentMeshes=root.data.meshes || ({})
                     for (let i=0;i<panels.count;i++) panels.itemAt(i).restore()
                     focused = root.profile.windows.findIndex(w => w.active && !w.minimized)
                     dirty = false
@@ -2140,7 +2267,8 @@ ApplicationWindow {
                                 property bool rotateWith: !!body.stateData.follow_rot
                                 onFollowChanged: requestPaint()
                                 onRotateWithChanged: requestPaint()
-                                readonly property var meshes: root.data.meshes || ({})
+                                readonly property var meshes: root.currentMeshes
+                                onMeshesChanged: requestPaint()
                                 readonly property string meshError: bindings.map((_,i) =>
                                     meshes[panel.index+"/"+i]?.error || "").filter(Boolean).join("\n")
                                 property real az: body.stateData.az ?? 0
@@ -2290,7 +2418,20 @@ ApplicationWindow {
                                                 const light=0.42+0.58*Math.abs(nz)/norm
                                                 emitFace(pts,Qt.darker(obj.color||"#81c6f5",1/light))
                                             }
-                                        } else {
+                                        } else if (obj.model==="球") {
+                                            const point=(a,b)=>project(size*0.5*Math.cos(a)*Math.cos(b),
+                                                size*0.5*Math.cos(a)*Math.sin(b),size*0.5*Math.sin(a))
+                                            const step=Math.PI/10
+                                            for (let row=-5;row<5;row++) {
+                                                const a=row*step
+                                                for (let col=0;col<20;col++) {
+                                                    const b=col*step
+                                                    const pts=[point(a,b),point(a,b+step),point(a+step,b+step),point(a+step,b)]
+                                                    const shade=0.65+0.35*Math.sin(a+step/2)
+                                                    emitFace(pts,Qt.darker(obj.color||"#81c6f5",1/shade))
+                                                }
+                                            }
+                                        } else if (obj.model!=="无") {
                                             const vertices=[]
                                             const h=size/2
                                             for (let i=0;i<8;i++)

@@ -8,6 +8,7 @@ mod jlink;
 mod layout;
 mod mcp;
 mod mesh;
+use mesh::load_meshes;
 mod pose;
 use pose::transform;
 mod project;
@@ -31,6 +32,7 @@ mod ffi {
     }
     extern "Rust" {
         fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
+        fn load_meshes(source: &str, windows: &str) -> String;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;
