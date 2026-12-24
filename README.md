@@ -419,3 +419,5 @@ In the Rust workspace, **分屏整理** arranges open panels side by side, in a 
 Choose **＋ 3D** in the Rust workspace to create a pose window. Use **对象配置** to bind up to ten objects to quaternion, Euler (roll/yaw/pitch in degrees), rotation matrix or homogeneous matrix channels and optional XYZ positions. You can configure bindings offline, adjust solid/wireframe display and trail duration, then save the project.
 
 In **对象配置**, choose a cube, sphere, no body (for trails only), or **文件** for an STL or 3MF file. Set size, model and trail colors, and the triangle limit. Live and replay workspaces reload changed models in the background. Keep model files alongside the project when moving it.
+
+During CSV replay or after stopping acquisition, hover over a 3D trail to inspect time and XYZ coordinates. Click or drag along the trail to move the shared cursor and bring it into view on zoomed waveforms. Hold Alt for a wider hit area. During acquisition, Alt-hover inspects points without stopping capture. Right-drag to pan, left-drag away from a trail to rotate, and scroll to zoom.

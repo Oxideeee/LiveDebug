@@ -202,6 +202,35 @@ impl Recording {
             self.trail_history = self.trail_history.max(seconds.clamp(0., 60.));
         }
     }
+    // Preserve actual timestamps for picking, bounding work even on long recordings.
+    pub fn trail_samples(&self, index: usize, from: f64, to: f64) -> Vec<f64> {
+        let Some(c) = self.channel(index) else {
+            return vec![];
+        };
+        let span = self.duration();
+        if span <= 0. || !from.is_finite() || !to.is_finite() || from > to {
+            return vec![];
+        }
+        let a = c.t.partition_point(|&t| t < self.start + span * from);
+        let b =
+            c.t.partition_point(|&t| t <= self.start + span * to.min(1.));
+        if a >= b {
+            return vec![];
+        }
+        let count = (b - a).min(241);
+        (0..count)
+            .map(|i| {
+                let t = c.t[a + i * (b - a - 1) / (count - 1).max(1)];
+                let f = (t - self.start) / span;
+                // A round trip through the cursor must not select the preceding sample.
+                if self.start + span * f < t {
+                    f.next_up()
+                } else {
+                    f
+                }
+            })
+            .collect()
+    }
     pub fn at(&self, index: usize, fraction: f64) -> f64 {
         let Some(c) = self.channel(index) else {
             return f64::NAN;
@@ -697,6 +726,25 @@ fn synchronized_workspace_uses_latest_sample_at_or_before_cursor() {
     assert_eq!(r.at(0, 0.3), 3.);
     assert_eq!(r.at(0, 1.), 10.);
     assert!(r.at(9, 1.).is_nan());
+}
+
+#[test]
+fn trail_samples_use_original_times_and_keep_endpoints() {
+    let mut r = Recording::demo();
+    r.start = 10.;
+    r.end = 20.;
+    r.channels[0].t = vec![10., 10.1, 11.4, 13., 20.];
+    r.channels[0].y = vec![0., 1., 2., 3., 4.];
+    let samples = r.trail_samples(0, 0.005, 0.3);
+    assert_eq!(
+        samples.iter().map(|&f| r.at(0, f)).collect::<Vec<_>>(),
+        vec![1., 2., 3.]
+    );
+    assert!(r.trail_samples(0, 0.4, 0.5).is_empty());
+    r.channels[0].t = (0..=1000).map(|i| 10. + i as f64 / 100.).collect();
+    let points = r.trail_samples(0, 0., 1.);
+    assert_eq!(points.len(), 241);
+    assert_eq!((points[0], points[240]), (0., 1.));
 }
 
 #[test]

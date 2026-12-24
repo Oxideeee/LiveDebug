@@ -406,6 +406,13 @@ ApplicationWindow {
         }
         onAccepted: stage.addWave(selected,paneCount.value)
     }
+    function trailTestPoints() {
+        return panels.itemAt(panels.count-1).testPoints()
+    }
+    function trailTestVisible() {
+        for (let i=0;i<panels.count;i++) if (!panels.itemAt(i).cursorVisible()) return false
+        return true
+    }
     function poseDrawCount() {
         return panels.itemAt(panels.count-1)?.renderedObjects || 0
     }
@@ -830,6 +837,7 @@ ApplicationWindow {
                 text: root.collecting ? "停止" : "运行"
                 onClicked: {
                     root.collecting = !root.collecting
+                    if (root.collecting) root.fraction=1
                     root.recording.run(root.collecting)
                     ++root.tick
                 }
@@ -1086,6 +1094,11 @@ ApplicationWindow {
                     if (windows.some(w=>w?.state.pose_objects.some(o=>o.model==="文件")))
                         root.recording.reloadMeshes(root.meshRevision,root.projectSource,JSON.stringify(windows))
                 }
+                function seekPose(f) {
+                    root.playing=false
+                    root.fraction=Math.max(0,Math.min(1,f))
+                    for (let i=0;i<panels.count;i++) panels.itemAt(i).revealTime()
+                }
                 function addPose(objects) {
                     const i=root.allWindows.length
                     let n=1
@@ -1197,6 +1210,19 @@ ApplicationWindow {
                         }
                         function checkWave() { return !body.wave || (timeline.testView() && body.checkPanes()) }
                         property var poseEdits: null
+                        function testPoints() {
+                            return scene.points.map(p=>{
+                                const q=scene.mapToItem(null,p.x,p.y)
+                                return [q.x,q.y,p.f]
+                            })
+                        }
+                        function cursorVisible() {
+                            return !body.wave || (timeline.pointer>=0 && timeline.pointer<=1)
+                        }
+                        function revealTime() {
+                            if (body.wave && (timeline.pointer<0 || timeline.pointer>1) && timeline.duration>timeline.span)
+                                timeline.pan=timeline.clamp((root.fraction*timeline.duration-timeline.span/2)/(timeline.duration-timeline.span))
+                        }
                         readonly property int renderedObjects: scene.drawn
                         function updatePose(objects) {
                             poseEdits=objects
@@ -1232,6 +1258,9 @@ ApplicationWindow {
                             scene.az = body.stateData.az ?? 0
                             scene.el = body.stateData.el ?? 0
                             scene.zoom = 1
+                            scene.panX=0
+                            scene.panY=0
+                            scene.releasePick()
                             hidden = !!modelData.minimized
                             zone = modelData.snap_zone || ""
                             saved = modelData.float_rect || [40,30,760,500]
@@ -2325,16 +2354,67 @@ ApplicationWindow {
                                     function onFractionChanged() { if (scene.visible) scene.requestPaint() }
                                 }
                                 onVisibleChanged: if (visible) requestPaint()
+                                property real panX: 0
+                                property real panY: 0
+                                property var points: []
+                                property var picked: null
+                                property var dragPath: null
+                                function nearest(path,x,y,radius) {
+                                    let hit=null, best=radius*radius
+                                    for (const point of path) {
+                                        const d=(x-point.x)**2+(y-point.y)**2
+                                        if (d<=best) { best=d; hit=point }
+                                    }
+                                    return hit
+                                }
+                                function pickAt(x,y,alt) {
+                                    if (!root.replay && root.collecting) return false
+                                    picked=nearest(points,x,y,alt ? 24 : 10)
+                                    if (!picked) return false
+                                    dragPath=points
+                                    stage.seekPose(picked.f)
+                                    return true
+                                }
+                                function scrub(x,y) {
+                                    const hit=nearest(dragPath,x,y,120)
+                                    if (hit) {
+                                        picked=hit
+                                        stage.seekPose(hit.f)
+                                    }
+                                }
+                                function releasePick() { dragPath=null; picked=null }
                                 MouseArea {
                                     anchors.fill: parent
+                                    hoverEnabled: true
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    cursorShape: scene.picked ? Qt.PointingHandCursor : pressedButtons & Qt.RightButton ? Qt.SizeAllCursor : pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
                                     property point last
-                                    onPressed: last = Qt.point(mouseX,mouseY)
-                                    onPositionChanged: {
-                                        if (!pressed) return
-                                        scene.az += (mouseX-last.x)*0.5
-                                        scene.el = Math.max(-90,Math.min(90,scene.el+(mouseY-last.y)*0.5))
-                                        last = Qt.point(mouseX,mouseY)
-                                        panel.storeCamera()
+                                    onPressed: event=>{
+                                        last=Qt.point(event.x,event.y)
+                                        scene.releasePick()
+                                        if (event.button===Qt.LeftButton)
+                                            scene.pickAt(event.x,event.y,event.modifiers & Qt.AltModifier)
+                                    }
+                                    onReleased: scene.releasePick()
+                                    onCanceled: scene.releasePick()
+                                    onExited: if (!pressed) scene.releasePick()
+                                    onPositionChanged: event=>{
+                                        if (!pressed) {
+                                            scene.picked=root.replay || !root.collecting || (event.modifiers & Qt.AltModifier)
+                                                ? scene.nearest(scene.points,event.x,event.y,10) : null
+                                            return
+                                        }
+                                        if (scene.dragPath) { scene.scrub(event.x,event.y); return }
+                                        const dx=event.x-last.x, dy=event.y-last.y
+                                        if (pressedButtons & Qt.RightButton) {
+                                            scene.panX+=dx
+                                            scene.panY+=dy
+                                        } else {
+                                            scene.az+=dx*0.5
+                                            scene.el=Math.max(-90,Math.min(90,scene.el+dy*0.5))
+                                            panel.storeCamera()
+                                        }
+                                        last=Qt.point(event.x,event.y)
                                         scene.requestPaint()
                                     }
                                     onWheel: event => {
@@ -2362,8 +2442,9 @@ ApplicationWindow {
                                             }
                                         }
                                         const d=sa*x+ca*y
-                                        return [width/2+scale*(ca*x-sa*y),height/2-scale*(se*d+ce*z),ce*d-se*z]
+                                        return [width/2+panX+scale*(ca*x-sa*y),height/2+panY-scale*(se*d+ce*z),ce*d-se*z]
                                     }
+                                    const pathPoints=[]
                                     const polygons=[]
                                     let count=0
                                     for (let j=0;j<bindings.length;j++) {
@@ -2375,18 +2456,22 @@ ApplicationWindow {
                                             binding.mode==="m4" ? binding.indices[3+4*k] : -1)
                                         if (axes.some(id=>id>=0)) {
                                             const seconds=Math.max(0.1,Math.min(60,Number(obj.trail || 1)))
-                                            const span=root.recording.duration()
+                                            const span=Math.max(1e-12,root.recording.duration())
                                             const start=Math.max(-root.recording.start()/span,root.fraction-seconds/span)
-                                            const steps=Math.min(240,Math.ceil((root.fraction-start)*span*60))
+                                            const samples=new Set()
+                                            for (const id of axes) if (id>=0)
+                                                for (const f of root.recording.trailSamples(id,start,root.fraction)) samples.add(f)
+                                            const times=Array.from(samples).sort((a,b)=>a-b)
+                                            let started=false
                                             ctx.beginPath()
                                             ctx.strokeStyle=obj.trail_color || palette[j%palette.length]
                                             ctx.lineWidth=1.5
-                                            for (let n=0;n<=steps;n++) {
-                                                const f=start+(root.fraction-start)*n/Math.max(steps,1)
+                                            for (const f of times) {
                                                 const v=axes.map(id=>id>=0 ? root.recording.at(id,f) : 0)
                                                 if (!v.every(isFinite)) continue
                                                 const pt=projectWorld(v[0],v[1],v[2])
-                                                if (n===0) ctx.moveTo(pt[0],pt[1])
+                                                if (f>=0) pathPoints.push({x:pt[0],y:pt[1],f,t:root.recording.start()+span*f,v,index:j})
+                                                if (!started) { ctx.moveTo(pt[0],pt[1]); started=true }
                                                 else ctx.lineTo(pt[0],pt[1])
                                             }
                                             ctx.stroke()
@@ -2440,6 +2525,7 @@ ApplicationWindow {
                                         }
                                         ++count
                                     }
+                                    points=pathPoints
                                     drawn=count
                                     polygons.sort((a,b)=>a.depth-b.depth)
                                     for (const poly of polygons) {
@@ -2453,6 +2539,21 @@ ApplicationWindow {
                                         if (poly.solid) {ctx.fillStyle=poly.color;ctx.fill()}
                                         ctx.stroke()
                                     }
+                                }
+                            }
+                            Rectangle {
+                                visible: body.pose && !!scene.picked
+                                width: 12; height: 12; radius: 6
+                                x: (scene.picked?.x ?? 0)-6
+                                y: (scene.picked?.y ?? 0)-6
+                                color: "#c084fc"; border.color: "white"
+                                Label {
+                                    padding: 5
+                                    background: Rectangle { color: "#e61a2332"; radius: 5 }
+                                    color: "white"
+                                    x: Math.max(-parent.x,Math.min(16,scene.width-parent.x-width))
+                                    y: parent.y>height+6 ? -height-5 : 14
+                                    text: scene.picked ? "对象 "+(scene.picked.index+1)+"   "+scene.picked.t.toFixed(3)+" s\nXYZ  "+scene.picked.v.map(v=>v.toFixed(3)).join("  ") : ""
                                 }
                             }
                             Row {

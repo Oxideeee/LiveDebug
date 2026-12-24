@@ -10,6 +10,8 @@
 #include <QQuickWindow>
 #include <QPainter>
 #include <QTimer>
+#include <QMouseEvent>
+#include <QJSValue>
 #include <QSGGeometryNode>
 #include <QSGFlatColorMaterial>
 
@@ -123,6 +125,11 @@ public:
         QVariantList result;
         for (double x : transform(mode.toStdString(), rust::Slice<const double>(input.data(), input.size())))
             result.append(x);
+        return result;
+    }
+    Q_INVOKABLE QVariantList trailSamples(int channel, double from, double to) const {
+        QVariantList result;
+        for (double f : data.trail_samples(channel,from,to)) result.append(f);
         return result;
     }
     Q_INVOKABLE void retainTrail(double seconds) { data.retain_trail(seconds); }
@@ -453,6 +460,53 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 QMetaObject::invokeMethod(window, "saveCopy", Q_RETURN_ARG(QVariant, saved), Q_ARG(QVariant, QVariant(url)));
                 qInfo() << "Save as:" << saved.toString();
                 if (saved.toString().isEmpty() || saved.toString().startsWith(QStringLiteral("保存失败"))) return QCoreApplication::exit(1);
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_TRAIL")) {
+                window->setProperty("fraction",1.0);
+                QTimer::singleShot(400,window,[window] {
+                    QVariant result;
+                    QMetaObject::invokeMethod(window,"trailTestPoints",Q_RETURN_ARG(QVariant,result));
+                    const auto points=result.value<QJSValue>().toVariant().toList();
+                    qInfo() << "Trail samples" << points.size();
+                    if (points.size()<4) return QCoreApplication::exit(1);
+                    auto send=[&](QEvent::Type type,int index) {
+                        const auto row=points.at(index).toList();
+                        const QPointF pos(row.at(0).toDouble(),row.at(1).toDouble());
+                        QMouseEvent event(type,pos,window->mapToGlobal(pos),
+                            type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                            type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,Qt::NoModifier);
+                        QCoreApplication::sendEvent(window,&event);
+                        QVariant visible;
+                        QMetaObject::invokeMethod(window,"trailTestVisible",Q_RETURN_ARG(QVariant,visible));
+                        const double actual=window->property("fraction").toDouble();
+                        qInfo() << "Trail cursor" << actual << "expected" << row.at(2).toDouble();
+                        return visible.toBool() && qAbs(actual-row.at(2).toDouble())<1e-8;
+                    };
+                    const bool ok=send(QEvent::MouseButtonPress,1) && send(QEvent::MouseMove,3)
+                        && send(QEvent::MouseMove,2) && send(QEvent::MouseButtonRelease,2);
+                    if (!ok) return QCoreApplication::exit(1);
+                    const auto anchor=points.at(2).toList();
+                    const QPointF center(anchor.at(0).toDouble(),anchor.at(1).toDouble());
+                    const QPointF shift(24,17);
+                    for (auto type : {QEvent::MouseButtonPress,QEvent::MouseMove,QEvent::MouseButtonRelease}) {
+                        const QPointF pos=type==QEvent::MouseButtonPress ? center : center+shift;
+                        QMouseEvent event(type,pos,window->mapToGlobal(pos),
+                            type==QEvent::MouseMove ? Qt::NoButton : Qt::RightButton,
+                            type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::RightButton,Qt::NoModifier);
+                        QCoreApplication::sendEvent(window,&event);
+                    }
+                    QTimer::singleShot(150,window,[window,center,shift] {
+                        QVariant updated;
+                        QMetaObject::invokeMethod(window,"trailTestPoints",Q_RETURN_ARG(QVariant,updated));
+                        const auto path=updated.value<QJSValue>().toVariant().toList();
+                        if (path.empty()) return QCoreApplication::exit(1);
+                        const auto end=path.last().toList();
+                        const QPointF delta=QPointF(end.at(0).toDouble(),end.at(1).toDouble())-center;
+                        qInfo() << "Trail pan" << delta;
+                        QCoreApplication::exit((delta-shift).manhattanLength()<0.1 ? 0 : 1);
+                    });
+                });
+                return;
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_POSE_COUNT")) {
                 QTimer::singleShot(500,window,[window] {
