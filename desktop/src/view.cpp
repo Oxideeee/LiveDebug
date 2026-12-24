@@ -264,6 +264,13 @@ class ProjectWriter : public QObject {
     Q_OBJECT
 public:
     explicit ProjectWriter(rust::Str input) : snapshot(input) {}
+    Q_INVOKABLE QString saveAs(const QString &edits, const QUrl &url) {
+        try {
+            return text(save_as(snapshot, edits.toStdString(), url.toLocalFile().toStdString()));
+        } catch (const std::exception &e) {
+            return QStringLiteral("保存失败 · ") + QString::fromUtf8(e.what());
+        }
+    }
     Q_INVOKABLE QString save(const QString &edits) {
         try {
             return text(save_copy(snapshot, edits.toStdString()));
@@ -307,6 +314,13 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     qWarning() << (error.isEmpty() ? QStringLiteral("No live samples received") : error);
                     return QCoreApplication::exit(1);
                 }
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_SAVE_AS")) {
+                const auto url = QUrl::fromLocalFile(qEnvironmentVariable("LIVEDEBUG_SMOKE_SAVE_AS"));
+                QVariant saved;
+                QMetaObject::invokeMethod(window, "saveCopy", Q_RETURN_ARG(QVariant, saved), Q_ARG(QVariant, QVariant(url)));
+                qInfo() << "Save as:" << saved.toString();
+                if (saved.toString().isEmpty() || saved.toString().startsWith(QStringLiteral("保存失败"))) return QCoreApplication::exit(1);
             }
             QVariant result;
             QMetaObject::invokeMethod(window, "exercise", Q_RETURN_ARG(QVariant, result));

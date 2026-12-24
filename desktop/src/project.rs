@@ -177,6 +177,79 @@ pub fn is_elf(path: &Path) -> bool {
 // Only indices and explicitly chosen types cross the JS boundary. Keep the
 // original Rust JSON values for unknown fields and large integer addresses.
 pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
+    save_to(snapshot, edits, None)
+}
+
+pub fn save_as(snapshot: &str, edits: &str, path: &str) -> Result<String> {
+    let mut dest = PathBuf::from(path);
+    if !dest.is_absolute() || dest.file_name().is_none() {
+        return Err("请选择本地文件".into());
+    }
+    if dest.extension().is_none() {
+        dest.set_extension("livedebug");
+    }
+    if !dest
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("livedebug"))
+    {
+        return Err("文件名应以 .livedebug 结尾".into());
+    }
+    save_to(snapshot, edits, Some(dest))
+}
+
+fn rebase(profile: &mut Value, old: &Path, new: &Path) -> Result<()> {
+    let base = new.canonicalize()?;
+    let rewrite = |field: &mut Value| {
+        let Some(raw) = field.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let original = resolve(old, raw);
+        // Keep unresolved references intact even when a build artifact is absent.
+        let target = original.canonicalize().unwrap_or(original);
+        let mut ancestor = base.as_path();
+        let mut prefix = PathBuf::new();
+        for _ in 0..=3 {
+            if let Ok(rest) = target.strip_prefix(ancestor) {
+                *field = json!(prefix.join(rest));
+                return;
+            }
+            let Some(parent) = ancestor.parent() else {
+                break;
+            };
+            ancestor = parent;
+            prefix.push("..");
+        }
+        *field = json!(target);
+    };
+    if let Some(elf) = profile.pointer_mut("/target/elf") {
+        rewrite(elf);
+    }
+    for window in profile["windows"].as_array_mut().into_iter().flatten() {
+        match window["kind"].as_str() {
+            Some("svd") => {
+                if let Some(path) = window.pointer_mut("/state/svd_path") {
+                    rewrite(path);
+                }
+            }
+            Some("pose") => {
+                for obj in window
+                    .pointer_mut("/state/pose_objects")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(path) = obj.get_mut("file") {
+                        rewrite(path);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn save_to(snapshot: &str, edits: &str, dest: Option<PathBuf>) -> Result<String> {
     use std::io::Write;
     let mut input: Value = serde_json::from_str(snapshot)?;
     let patch: Value = serde_json::from_str(edits)?;
@@ -462,12 +535,30 @@ pub fn save_copy(snapshot: &str, edits: &str) -> Result<String> {
         .file_stem()
         .ok_or("invalid filename")?
         .to_string_lossy();
+    if let Some(path) = &dest {
+        rebase(
+            &mut profile,
+            source.parent().ok_or("missing source directory")?,
+            path.parent().ok_or("missing destination directory")?,
+        )?;
+        profile["name"] = json!(path
+            .file_stem()
+            .ok_or("invalid filename")?
+            .to_string_lossy());
+    }
     let bytes = serde_json::to_vec_pretty(&profile)?;
     for n in 1..=9999 {
-        let path = source.with_file_name(format!("{stem}-copy-{n}.livedebug"));
+        let path = dest
+            .clone()
+            .unwrap_or_else(|| source.with_file_name(format!("{stem}-copy-{n}.livedebug")));
         let mut file = match std::fs::File::create_new(&path) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if dest.is_some() {
+                    return Err("文件已存在，请选择新文件名".into());
+                }
+                continue;
+            }
             Err(e) => return Err(e.into()),
         };
         if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
@@ -710,4 +801,45 @@ fn repeated_basenames_use_distinct_suffixes_and_reject_identical_sites() {
         assert_eq!(row["ambiguous"], true);
         assert!(row["watch_name"].is_null());
     }
+}
+
+#[test]
+fn save_as_rebases_known_assets_and_refuses_overwrites() {
+    let dir = std::env::temp_dir().join(format!("ld-rebase-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let old = dir.join("old");
+    let new = dir.join("新 工程");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    let profile = json!({"watch":[],"target":{"elf":"missing.elf"},"windows":[
+        {"kind":"svd","state":{"svd_path":"device.svd"}},
+        {"kind":"pose","state":{"pose_objects":[{"file":"model.stl"},{"file":""}]}},
+        {"kind":"wave","state":{"file":"unknown"}}
+    ]});
+    let source = old.join("test.livedebug");
+    std::fs::write(&source, profile.to_string()).unwrap();
+    std::fs::write(old.join("device.svd"), "asset").unwrap();
+    let snapshot = load(&source).unwrap();
+    let output = new.join("云台");
+    let save = |path: &Path| save_as(&snapshot, "[]", path.to_str().unwrap());
+    let path = save(&output).unwrap();
+    assert!(save(&output).is_err());
+    assert!(save(&source).is_err());
+    assert!(save(&new.join("bad.elf")).is_err());
+    let v: Value = serde_json::from_str(&load(Path::new(&path)).unwrap()).unwrap();
+    let p = &v["profile"];
+    assert_eq!(p["name"], "云台");
+    assert_eq!(p["target"]["elf"], "../old/missing.elf");
+    assert_eq!(p["windows"][0]["state"]["svd_path"], "../old/device.svd");
+    assert_eq!(
+        p["windows"][1]["state"]["pose_objects"][0]["file"],
+        "../old/model.stl"
+    );
+    assert_eq!(p["windows"][1]["state"]["pose_objects"][1]["file"], "");
+    assert_eq!(p["windows"][2], profile["windows"][2]);
+    assert_eq!(
+        std::fs::read_to_string(source).unwrap(),
+        profile.to_string()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

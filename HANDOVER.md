@@ -710,3 +710,7 @@ ld_probe_control 仅在 --mcp --monitor 模式提供 status、stop_polling 和 s
 ### Rust 桌面文件入口
 
 OpenProject.qml 由 rcc 嵌入，波形和工程窗口共用 Qt Quick Dialogs 文件选择器。Qt Concurrent 在后台调用 Rust 校验绝对路径、普通文件、扩展名和工程内容，通过后 QProcess 以独立参数启动当前程序，只传文件路径。新窗口重新加载文件，超大 ELF 会解析两次，校验和载入之间若文件被替换，以子进程读到的为准。LIVEDEBUG_SMOKE_OPEN 指定绝对路径并配合 --smoke 可直接调用选择后的处理函数，子进程也执行冒烟测试。离屏验证中文空格路径、工程到 ELF、错误 JSON 和子窗口符号数量，未手动操作系统原生选择器。
+
+### Rust 工程另存为
+
+Project.qml 的另存为和自动编号副本共用 save_to，前者按新文件名设置工程名，重写 target.elf、svd 窗口 state.svd_path 和 pose 窗口 state.pose_objects[].file，使用 create_new 拒绝覆盖。另存后当前窗口仍关联原工程。LIVEDEBUG_SMOKE_SAVE_AS 传入新文件绝对路径配合 --smoke 可调用文件选择后的保存逻辑。Gimbal 临时工程跨目录保存到含中文与空格的路径，Python 与 Rust 重载均识别两个监视项，Rust 读取 3122 条符号及成员，模拟 XY 与声明预览通过。已有文件重复保存失败且内容校验值不变。路径单测覆盖缺失资源、SVD、模型和未知字段。未手动验证原生保存对话框。

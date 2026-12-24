@@ -2,6 +2,7 @@ import QtQuick
 import LiveDebug 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs as Dialogs
 
 ApplicationWindow {
     id: root
@@ -120,8 +121,20 @@ ApplicationWindow {
         watches = watches.concat([entry])
         notice = "已添加 " + entry.name
     }
-    function saveCopy() {
-        notice = writer.save(JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()}))
+    Shortcut { sequence: StandardKey.SaveAs; onActivated: saveDialog.open() }
+    Dialogs.FileDialog {
+        id: saveDialog
+        title: "另存为新工程"
+        fileMode: Dialogs.FileDialog.SaveFile
+        options: Dialogs.FileDialog.DontConfirmOverwrite
+        defaultSuffix: "livedebug"
+        nameFilters: ["LiveDebug (*.livedebug)"]
+        onAccepted: root.saveCopy(selectedFile)
+    }
+    function saveCopy(url) {
+        const edits = JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+        notice = url ? writer.saveAs(edits, url) : writer.save(edits)
+        return notice
     }
     readonly property var filtered: {
         const key = search.text.trim().toLowerCase()
@@ -392,7 +405,13 @@ ApplicationWindow {
                 }
             }
             OpenProject { objectName: "openProject"; backend: root.recording }
-            Button { text: "另存副本"; onClicked: root.saveCopy() }
+            Button { text: "另存为…"; onClicked: saveDialog.open() }
+            ToolButton {
+                text: "副本"
+                ToolTip.visible: hovered
+                ToolTip.text: "在原目录创建自动编号的工程副本"
+                onClicked: root.saveCopy()
+            }
         }
         Label {
             Layout.fillWidth: true
