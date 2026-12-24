@@ -1,3 +1,5 @@
+mod location;
+pub use location::Code;
 mod live;
 pub use live::Live;
 // Only the startup project is accessible to requests.
@@ -6,6 +8,9 @@ use std::io::{self, BufRead, Read, Write};
 
 fn tools(active: bool) -> Value {
     let mut specs = json!({"tools":[
+        {"name":"ld_get_code_location","description":"按 Thumb 指令地址、函数名或变量名查询启动 ELF 的源码位置","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "addr":{"type":["integer","string"]},"address":{"type":["integer","string"]},"func_name":{"type":"string"},"var_name":{"type":"string"}
+        }}},
         {"name":"ld_get_state","description":"查询启动时载入的工程、监视项和窗口","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"ld_search_symbols","description":"检索 ELF 变量及成员，支持 * 和 ?，数组下标按字面匹配","inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "query":{"type":"string","maxLength":256},"offset":{"type":"integer","minimum":0},
@@ -156,7 +161,7 @@ fn search(data: &Value, a: &Value) -> Result<Value, &'static str> {
     )
 }
 
-fn call(data: &Value, live: Option<&Live>, p: &Value) -> Result<Value, &'static str> {
+fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Value, &'static str> {
     let specs = tools(live.is_some());
     let spec = specs["tools"]
         .as_array()
@@ -184,11 +189,15 @@ fn call(data: &Value, live: Option<&Live>, p: &Value) -> Result<Value, &'static 
                     && n <= field["maximum"].as_u64().unwrap_or(u64::MAX)
             }),
             Some("number") => v.as_f64().is_some_and(|x| (0.05..=60.).contains(&x)),
+            None if field["type"].is_array() => v.is_string() || v.is_u64(),
             _ => false,
         };
         if !valid {
             return Err("invalid tool argument");
         }
+    }
+    if p["name"] == "ld_get_code_location" {
+        return code.query(data, a);
     }
     if p["name"] == "ld_get_state" {
         Ok(live.map_or_else(|| state(data), |l| l.state(state(data))))
@@ -204,7 +213,7 @@ fn call(data: &Value, live: Option<&Live>, p: &Value) -> Result<Value, &'static 
 fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
-fn reply(data: &Value, live: Option<&Live>, req: Value) -> Option<Value> {
+fn reply(data: &Value, code: &Code, live: Option<&Live>, req: Value) -> Option<Value> {
     let id = &req["id"];
     if req["jsonrpc"] != "2.0"
         || !req["method"].is_string()
@@ -219,7 +228,7 @@ fn reply(data: &Value, live: Option<&Live>, req: Value) -> Option<Value> {
         }
         "ping" => json!({}),
         "tools/list" => tools(live.is_some()),
-        "tools/call" => match call(data, live, &req["params"]) {
+        "tools/call" => match call(data, code, live, &req["params"]) {
             Ok(value) => {
                 json!({"content":[{"type":"text","text":value.to_string()}],"isError":value["ok"]==false})
             }
@@ -232,6 +241,7 @@ fn reply(data: &Value, live: Option<&Live>, req: Value) -> Option<Value> {
 
 pub fn serve(
     data: &Value,
+    code: &Code,
     live: Option<&Live>,
     mut input: impl BufRead,
     mut out: impl Write,
@@ -250,7 +260,7 @@ pub fn serve(
             Some(error(&Value::Null, -32600, "Request too large"))
         } else {
             match serde_json::from_slice(&line) {
-                Ok(req) => reply(data, live, req),
+                Ok(req) => reply(data, code, live, req),
                 Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
             }
         };
@@ -276,7 +286,14 @@ bad
 "#,
         );
         let mut out = Vec::new();
-        serve(&json!({}), None, input.as_slice(), &mut out).unwrap();
+        serve(
+            &json!({}),
+            &Code::default(),
+            None,
+            input.as_slice(),
+            &mut out,
+        )
+        .unwrap();
         let replies: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -326,6 +343,7 @@ bad
         ] {
             assert!(call(
                 &data,
+                &Code::default(),
                 None,
                 &json!({"name":"ld_search_symbols","arguments":args})
             )

@@ -698,3 +698,7 @@ ld_analyze_wave 复用桌面频谱计算，默认 Hann 窗、去直流。采集�
 ### Rust MCP 显示格式与数组模长
 
 mcp/live/display.rs 依据工程 fmt 格式化快照，values 始终为原始样本。整数 Q1 至 Q62 在统计和 FFT 前缩放，浮点值不缩放。ld_analyze_wave 使用数组名时默认与 Python 的 _display_y 一致，返回欧氏模长。此前的逐元素展开改用 elements=true，下标名仍可单选。Gimbal 临时工程使用模拟采集对照 Python format_var_values，两个 u32 监视项、八种格式、每种五帧共 80 个显示结果一致。单测另覆盖负数补码、浮点位模式、ASCII、数组模长及分量缩放。仍受 Plan::project 支持的采集类型限制。
+
+### Rust MCP 代码定位
+
+native/src/code.rs 从原 Python 扩展提取 ELF 函数表和 DWARF 行表解析，供两个 Rust 入口共享。MCP 通过 project::load_indexed 在同一份 ELF 字节上建立变量及代码索引，普通 QML 加载跳过行表。ld_get_code_location 支持 addr、address、func_name、var_name，按 Cortex-M Thumb 地址规则查找，区分同名局部对象并保留行表序列边界。Gimbal ELF 的 445 个函数中每隔 8 项取一个，对照 Python CodeResolver 验证 168 个地址，函数、偏移、行号及显示文本一致。外部调试文件和可重定位目标仍不支持。未访问探针。

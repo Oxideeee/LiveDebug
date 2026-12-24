@@ -69,11 +69,14 @@ pub fn matches_watch(symbol: &Value, watch: &Value) -> bool {
     }
 }
 
-fn variables(path: &Path) -> Result<Vec<Value>> {
+fn variables(path: &Path, code: Option<&mut crate::mcp::Code>) -> Result<Vec<Value>> {
     let bytes = std::fs::read(path)?;
     let file = object::File::parse(bytes.as_slice())?;
     if file.format() != object::BinaryFormat::Elf {
         return Err("expected ELF".into());
+    }
+    if let Some(index) = code {
+        index.load(&file);
     }
     let mut rows = symbols::parse(&file, true)?;
     rows.sort_by(|a, b| (a.3 == "STB_LOCAL", &a.0, a.1).cmp(&(b.3 == "STB_LOCAL", &b.0, b.1)));
@@ -100,6 +103,9 @@ pub fn resolve(base: &Path, raw: &str) -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Result<String> {
+    load_indexed(path, None)
+}
+pub fn load_indexed(path: &Path, code: Option<&mut crate::mcp::Code>) -> Result<String> {
     let mut data: Value = if is_elf(path) {
         json!({"target":{"elf":std::fs::canonicalize(path)?}})
     } else {
@@ -129,7 +135,7 @@ pub fn load(path: &Path) -> Result<String> {
         vec![]
     } else {
         let elf = resolve(path.parent().unwrap_or(Path::new(".")), raw);
-        match variables(&elf) {
+        match variables(&elf, code) {
             Ok(rows) => rows,
             Err(e) => {
                 warning = format!("{} · {e}", elf.display());
@@ -614,7 +620,7 @@ fn local_objects_use_address_specific_types_and_declarations() {
         .status()
         .unwrap()
         .success());
-    let rows = variables(&elf).unwrap();
+    let rows = variables(&elf, None).unwrap();
     let locals: Vec<_> = rows.iter().filter(|r| r["name"] == "same").collect();
     assert_eq!(locals.len(), 2);
     for (file, dtype) in [("a.c", "f32"), ("b.c", "u32")] {
@@ -647,7 +653,7 @@ fn local_objects_use_address_specific_types_and_declarations() {
     let second = crate::watch::Plan::project(&reloaded).unwrap();
     assert_eq!(first.names, second.names);
     assert_ne!(first.regions[0].address, second.regions[0].address);
-    let current = variables(&elf).unwrap();
+    let current = variables(&elf, None).unwrap();
     for (label, region) in second.names.iter().zip(&second.regions) {
         let matched = current.iter().find(|r| r["watch_name"] == *label).unwrap();
         assert_eq!(matched["addr"], format!("0x{:08X}", region.address));

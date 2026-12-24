@@ -1,3 +1,5 @@
+#[path = "../../native/src/code.rs"]
+mod code;
 #[path = "../../native/src/dwarf.rs"]
 mod dwarf;
 #[path = "../../native/src/envelope.rs"]
@@ -75,7 +77,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if path.to_string_lossy().starts_with("--") {
             return Err("missing project".into());
         }
-        let data = project::load(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+        let mut code = mcp::Code::default();
+        let data = project::load_indexed(std::path::Path::new(path), Some(&mut code))
+            .map_err(|e| e.to_string())?;
         let mut input: serde_json::Value = serde_json::from_str(&data)?;
         let live = if let Some(mode) = mode {
             let plan = watch::Plan::project(&data)?;
@@ -98,6 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         return Ok(mcp::serve(
             &input,
+            &code,
             live.as_ref(),
             std::io::stdin().lock(),
             std::io::stdout().lock(),

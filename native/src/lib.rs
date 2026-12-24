@@ -1,6 +1,7 @@
 //! Optional LiveDebug kernels. Keep the ABI in sync with live_debug/native.py.
 use pyo3::prelude::*;
 
+mod code;
 mod dwarf;
 mod elf;
 mod envelope;
