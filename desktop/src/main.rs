@@ -7,6 +7,7 @@ mod dwarf;
 mod envelope;
 mod fault;
 use fault::diagnose_demo;
+mod http_bridge;
 mod jlink;
 use jlink::discover_probes;
 mod layout;
@@ -28,6 +29,8 @@ use rtt::{demo_rtt_poll, demo_rtt_send};
 mod stream;
 mod svd;
 use svd::{demo_registers, discover_svds, load_svd};
+mod updater;
+use updater::version_summary_json;
 #[path = "../../native/src/symbols.rs"]
 mod symbols;
 mod watch;
@@ -60,6 +63,7 @@ mod ffi {
         fn demo_rtt_send(text: &str, hex_mode: bool) -> String;
         fn diagnose_demo(source: &str, elf_raw: &str, device: &str, scenario: &str) -> String;
         fn discover_probes() -> String;
+        fn version_summary_json() -> String;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;
@@ -137,6 +141,62 @@ mod ffi {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(http_pos) = args
+        .iter()
+        .position(|a| a.to_string_lossy().starts_with("--http="))
+    {
+        let port: u16 = args[http_pos]
+            .to_string_lossy()
+            .strip_prefix("--http=")
+            .unwrap()
+            .parse()
+            .map_err(|_| "invalid --http=PORT")?;
+        let mut mode = None;
+        let mut path = None;
+        for (i, a) in args.iter().enumerate() {
+            if i == http_pos {
+                continue;
+            }
+            let s = a.to_string_lossy();
+            if let Some(m) = s.strip_prefix("--monitor=") {
+                mode = Some(m.to_owned());
+            } else if !s.starts_with("--") {
+                path = Some(a.clone());
+            }
+        }
+        let path = path.ok_or("usage: livedebug-quick --http=PORT [--monitor=demo|jlink:SERIAL] project.livedebug|image.elf")?;
+        let mut code = mcp::Code::default();
+        let data = project::load_indexed(std::path::Path::new(&path), Some(&mut code))
+            .map_err(|e| e.to_string())?;
+        let mut input: serde_json::Value = serde_json::from_str(&data)?;
+        let live = if let Some(mode) = mode {
+            let plan = watch::Plan::project(&data)?;
+            for (w, r) in input["profile"]["watch"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(&plan.regions)
+            {
+                w["addr"] = serde_json::json!(format!("0x{:08X}", r.address));
+            }
+            let recording = match mode.as_str() {
+                "demo" => plan.demo(),
+                s if s.starts_with("jlink:") => jlink::monitor(plan, &s[6..])?,
+                _ => return Err("expected demo or jlink:SERIAL".into()),
+            };
+            Some(mcp::Live::start(recording.into_stream(), mode == "demo"))
+        } else {
+            None
+        };
+        return Ok(http_bridge::serve_http(
+            port,
+            http_bridge::BridgeState {
+                data: input,
+                code,
+                live,
+            },
+        )?);
+    }
     if args.iter().any(|a| a == "--mcp") {
         let (mode,path)=match args.as_slice(){
             [flag,path] if flag=="--mcp" => (None,path),

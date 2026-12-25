@@ -32,6 +32,12 @@ fn tools(active: bool) -> Value {
         }}},
         {"name":"ld_eval_shadow","description":"安全影子计算引擎：求值信号发生器(const/sine/square/triangle/step/chirp)、LQR 矩阵控制律或 MLP 策略，带硬限幅，不写入目标内存","inputSchema":{"type":"object","additionalProperties":true,"properties":{
             "mode":{"type":"string","enum":["signal","lqr","mlp"],"default":"signal"}
+        }}},
+        {"name":"ld_discover_probes","description":"扫描本机已连接的 USB 调试探针（SEGGER J-Link 及可选 probe-rs 探针，只读不占用）","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}},
+        {"name":"ld_read_memory","description":"只读查看指定地址段的内存十六进制与 ASCII 转储（模拟模式，支持 8/16/32-bit LE）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "base_addr":{"type":["integer","string"],"default":536870912},
+            "page_size":{"type":"integer","minimum":16,"maximum":4096,"default":256},
+            "unit_bytes":{"type":"integer","enum":[1,2,4],"default":4}
         }}}
     ]});
     if active {
@@ -275,6 +281,34 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
         }))
     } else if p["name"] == "ld_eval_shadow" {
         Ok(crate::ai_engine::eval_shadow(a))
+    } else if p["name"] == "ld_discover_probes" {
+        let probes: Value =
+            serde_json::from_str(&crate::jlink::discover_probes()).unwrap_or_else(|_| json!([]));
+        Ok(json!({
+            "ok": true,
+            "count": probes.as_array().map_or(0, Vec::len),
+            "probes": probes,
+        }))
+    } else if p["name"] == "ld_read_memory" {
+        let base_addr = if let Some(n) = a["base_addr"].as_u64() {
+            n as u32
+        } else if let Some(s) = a["base_addr"].as_str() {
+            let t = s.trim();
+            if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                u32::from_str_radix(h, 16).unwrap_or(0x2000_0000)
+            } else {
+                t.parse::<u32>().unwrap_or(0x2000_0000)
+            }
+        } else {
+            0x2000_0000
+        };
+        let page_size = a["page_size"].as_u64().unwrap_or(256).clamp(16, 4096) as u32;
+        let unit_bytes = a["unit_bytes"].as_u64().unwrap_or(4) as u32;
+        let res: Value = serde_json::from_str(&crate::memory::read_demo_memory(
+            base_addr, page_size, unit_bytes, 0.5, "",
+        ))
+        .unwrap_or_else(|_| json!({"ok": false}));
+        Ok(res)
     } else if p["name"] == "ld_fit_curve" {
         Ok(live.ok_or("offline")?.fit(data, a))
     } else if p["name"] == "ld_probe_control" {
@@ -441,7 +475,7 @@ fn svd_read(data: &Value, a: &Value) -> Value {
 fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
-fn reply(data: &Value, code: &Code, live: Option<&Live>, req: Value) -> Option<Value> {
+pub(crate) fn reply(data: &Value, code: &Code, live: Option<&Live>, req: Value) -> Option<Value> {
     let id = &req["id"];
     if req["jsonrpc"] != "2.0"
         || !req["method"].is_string()

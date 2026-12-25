@@ -101,6 +101,9 @@ public:
     Q_INVOKABLE QString discoverProbes() const {
         return text(discover_probes());
     }
+    Q_INVOKABLE QString appVersionInfo() const {
+        return text(version_summary_json());
+    }
     Q_INVOKABLE bool isHardware() const { return data.is_hardware(); }
     Q_INVOKABLE bool isPaused() const { return data.paused(); }
     Q_INVOKABLE QString setPaused(bool paused) {
