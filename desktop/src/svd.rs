@@ -616,6 +616,104 @@ pub fn load_svd(source: &str, path: &str) -> String {
     }
 }
 
+/// Discover local CMSIS-SVD files in the project directory and common toolchain folders.
+pub fn discover_svds(source: &str, device_hint: &str) -> String {
+    let hint = device_hint.trim().to_ascii_uppercase();
+    let mut dirs: Vec<(String, std::path::PathBuf)> = Vec::new();
+    if let Some(parent) = Path::new(source).parent().filter(|p| p.is_dir()) {
+        dirs.push(("工程目录".into(), parent.to_path_buf()));
+    }
+    // Scan SEGGER Ozone & STM32CubeIDE & /usr/share
+    if let Ok(entries) = std::fs::read_dir("/opt/SEGGER") {
+        for e in entries.flatten() {
+            let p = e.path().join("Config/Peripherals");
+            if p.is_dir() {
+                dirs.push(("Ozone".into(), p));
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/opt/st") {
+        for e in entries.flatten() {
+            let plugins = e.path().join("plugins");
+            if let Ok(pe) = std::fs::read_dir(plugins) {
+                for p in pe.flatten() {
+                    let cand = p.path().join("resources/cmsis/STMicroelectronics_CMSIS_SVD");
+                    if cand.is_dir() {
+                        dirs.push(("CubeIDE".into(), cand));
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/usr/share") {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("cmsis-svd") && e.path().is_dir() {
+                dirs.push(("系统".into(), e.path()));
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut found: Vec<(u8, String, String)> = Vec::new();
+    for (tag, dir) in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !ext.eq_ignore_ascii_case("svd") && !ext.eq_ignore_ascii_case("xml") {
+                continue;
+            }
+            if entry.metadata().is_err_and(|_| true)
+                || entry.metadata().is_ok_and(|m| m.len() < 256)
+            {
+                continue;
+            }
+            let canon = path.canonicalize().unwrap_or(path);
+            let key = canon.display().to_string();
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let stem = canon
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_uppercase();
+            let score = if hint.is_empty() || stem.is_empty() {
+                0
+            } else if stem == hint {
+                3
+            } else if stem.len() >= 7 && hint.starts_with(&stem) {
+                2
+            } else if hint.len() >= 7 && stem.starts_with(&hint[..hint.len().min(9)]) {
+                1
+            } else {
+                0
+            };
+            let fname = canon.file_name().unwrap_or_default().to_string_lossy();
+            let label = if score > 0 {
+                format!("匹配 · {fname} ({tag})")
+            } else {
+                format!("{fname} ({tag})")
+            };
+            found.push((score, label, key));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let items: Vec<Value> = found
+        .into_iter()
+        .take(200)
+        .map(|(_, label, path)| json!({"label": label, "path": path}))
+        .collect();
+    json!(items).to_string()
+}
+
 /// Read-only simulated STM32 peripheral values matching `live_debug/backend.py::_seed_demo_peripherals`.
 pub fn demo_registers(elapsed_s: f64) -> String {
     let t = if elapsed_s.is_finite() && elapsed_s >= 0. {

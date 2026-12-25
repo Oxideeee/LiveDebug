@@ -23,11 +23,11 @@ mod rtt;
 use rtt::{demo_rtt_poll, demo_rtt_send};
 mod stream;
 mod svd;
-use svd::{demo_registers, load_svd};
+use svd::{demo_registers, discover_svds, load_svd};
 #[path = "../../native/src/symbols.rs"]
 mod symbols;
 mod watch;
-use project::{launch_session, save_as, save_copy, validate_project};
+use project::{elf_signature, launch_session, reload_symbols, save_as, save_copy, validate_project};
 use recording::Recording;
 
 #[cxx::bridge]
@@ -40,6 +40,9 @@ mod ffi {
         fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
         fn load_meshes(source: &str, windows: &str) -> String;
         fn load_svd(source: &str, path: &str) -> String;
+        fn discover_svds(source: &str, device_hint: &str) -> String;
+        fn elf_signature(source: &str, elf_raw: &str) -> String;
+        fn reload_symbols(snapshot: &str) -> Result<String>;
         fn demo_registers(elapsed_s: f64) -> String;
         fn read_demo_memory(
             base_addr: u32,

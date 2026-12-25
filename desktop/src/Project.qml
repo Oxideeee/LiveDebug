@@ -82,19 +82,62 @@ ApplicationWindow {
     readonly property string projectSource: data.source
     readonly property var profile: data.profile
     required property QtObject writer
+    property var liveSymbols: data.symbols
+    property string lastElfSig: ""
+    property bool autoReloadElf: profile.target?.auto_reload_elf !== false
+    function reloadElfNow() {
+        const res = JSON.parse(root.recording.reloadSymbols(root.snapshot))
+        if (res.error) {
+            root.notice = "ELF 重载失败 · " + res.error
+            return false
+        }
+        liveSymbols = res.symbols || []
+        watches = watches.map(w => {
+            if (w.manual) return w
+            const key = w.elf_declaration
+            const matches = liveSymbols.filter(s => key ? s.declaration?.file===key.file &&
+                s.declaration?.line===key.line && s.declaration?.symbol===key.symbol : s.name===w.name)
+            const match = matches.length===1 ? matches[0] : null
+            const changed = match && !match.ambiguous && !match.is_dynamic_ptr && Number(match.addr) !== Number(w.addr)
+            return Object.assign({}, w, {
+                currentAddress: changed ? match.addr : "",
+                ambiguous: matches.length>1,
+                missingDecl: !!key && !matches.length,
+                enum_map: match?.enum_map || w.enum_map,
+                bit_offset: match?.bit_offset ?? w.bit_offset,
+                bit_size: match?.bit_size ?? w.bit_size ?? 0
+            })
+        })
+        root.notice = "ELF 已热重载 (" + liveSymbols.length + " 符号)"
+        return true
+    }
+    Timer {
+        interval: 1500
+        repeat: true
+        running: root.autoReloadElf && !!(root.profile.target?.elf || "").trim()
+        onTriggered: {
+            const sig = root.recording.elfSignature(root.projectSource, root.profile.target?.elf || "")
+            if (!sig) return
+            if (!root.lastElfSig) { root.lastElfSig = sig; return }
+            if (sig !== root.lastElfSig) {
+                root.lastElfSig = sig
+                root.reloadElfNow()
+            }
+        }
+    }
     property var watches: profile.watch.map((w,i) => {
         const key=w.elf_declaration
         const matches=data.symbols.filter(s=>key ? s.declaration?.file===key.file &&
             s.declaration?.line===key.line && s.declaration?.symbol===key.symbol : s.name===w.name)
         const match=matches.length===1 ? matches[0] : null
-        const changed = match && !match.ambiguous && !w.manual && Number(match.addr) !== Number(w.addr)
+        const changed = match && !match.ambiguous && !w.manual && !w.is_dynamic_ptr && Number(match.addr) !== Number(w.addr)
         return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, binding:match?.binding, ambiguous:matches.length>1, missingDecl:!!key && !matches.length, decl_file:match?.decl_file || key?.file, decl_line:match?.decl_line || key?.line, currentAddress: changed ? match.addr : "", enum_map: w.enum_map || match?.enum_map, bit_offset: w.bit_offset ?? match?.bit_offset, bit_size: w.bit_size ?? match?.bit_size ?? 0})
     })
     property string notice: ""
-    readonly property var roots: data.symbols.filter(row => !row.member)
+    readonly property var roots: liveSymbols.filter(row => !row.member)
     property var extraWindows: []
     readonly property var allWindows: profile.windows.concat(extraWindows)
-    readonly property var groups: [watches, members.checked ? data.symbols : roots, allWindows]
+    readonly property var groups: [watches, members.checked ? liveSymbols : roots, allWindows]
     readonly property var formats: ["auto","dec","hex","bin","ascii","q15","q24","q31"]
     function channelIds(w) {
         const n = Number(w.count || 1)
@@ -175,6 +218,51 @@ ApplicationWindow {
         const entry = Object.assign({}, row, {name:row.watch_name || row.name, dtype: type, count: isBitfield ? 1 : row.size/(Number(type.slice(1))/8), ref: [data.symbols.indexOf(row), type]})
         watches = watches.concat([entry])
         notice = "已添加 " + entry.name
+    }
+    function addManualWatch(addrVal, type, countVal) {
+        const width = Number(type.slice(1)) / 8
+        const cnt = Math.max(1, Math.min(64, Math.trunc(Number(countVal) || 1)))
+        const addr = (addrVal >>> 0)
+        const hex = "0x" + addr.toString(16).toUpperCase().padStart(8, "0")
+        const spec = "@" + hex + ":" + type + ":" + cnt
+        const entry = {
+            name: "@" + hex,
+            addr: addr,
+            size: width * cnt,
+            dtype: type,
+            count: cnt,
+            manual: true,
+            fmt: "auto",
+            ref: [0, spec],
+            editedDisplayFormat: null
+        }
+        watches = watches.concat([entry])
+        notice = "已添加手动地址 " + entry.name
+    }
+    Dialog {
+        id: manualWatchDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        title: "添加手动地址监视"
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            const raw = manualAddrEdit.text.trim().replace(/_/g, "")
+            const v = /^0x/i.test(raw) ? parseInt(raw, 16) : parseInt(raw, 16)
+            if (isFinite(v) && v >= 0 && v <= 0xFFFFFFFF)
+                root.addManualWatch(v, manualTypeBox.currentText, manualCountSpin.value)
+            else
+                root.notice = "无效十六进制地址: " + manualAddrEdit.text
+        }
+        GridLayout {
+            columns: 2
+            Label { text: "地址 (Hex)" }
+            TextField { id: manualAddrEdit; text: "0x20000000"; selectByMouse: true }
+            Label { text: "数据类型" }
+            ComboBox { id: manualTypeBox; model: ["u8","i8","u16","i16","u32","i32","f32","f64"]; currentIndex: 4 }
+            Label { text: "元素数量" }
+            SpinBox { id: manualCountSpin; from: 1; to: 64; value: 1 }
+        }
     }
     Shortcut { sequence: StandardKey.SaveAs; onActivated: saveDialog.open() }
     Dialogs.FileDialog {
@@ -1073,6 +1161,19 @@ ApplicationWindow {
                 TabButton { text: "窗口  " + root.allWindows.length }
             }
             CheckBox {
+                id: autoReloadBox
+                visible: tabs.currentIndex === 1 && !!(root.profile.target?.elf || "").trim()
+                checked: root.autoReloadElf
+                text: "监听ELF"
+                palette.windowText: "#acbdd5"
+                onToggled: root.autoReloadElf = checked
+            }
+            Button {
+                visible: tabs.currentIndex === 0
+                text: "＋ 手动地址"
+                onClicked: manualWatchDialog.open()
+            }
+            CheckBox {
                 id: localOnly
                 visible: tabs.currentIndex===1
                 text: "仅静态"
@@ -1787,6 +1888,7 @@ ApplicationWindow {
                                     projectSource: root.projectSource
                                     initialState: body.stateData
                                     panelIndex: panel.index
+                                    deviceHint: root.profile.target?.device || ""
                                     demoMode: root.live && !root.replay && root.channels.length > 0 && root.channels[0].startsWith("[模拟]")
                                     collecting: root.collecting
                                     onEdited: patch => { panel.svdEdits = patch; stage.dirty = true }

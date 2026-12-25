@@ -198,6 +198,189 @@ impl Types {
         }
         Some(row)
     }
+    #[allow(clippy::too_many_arguments)]
+    fn expand_dynamic(
+        &self,
+        id: usize,
+        parent_name: &str,
+        ptr_root: u64,
+        prefix_offsets: &[u64],
+        depth: u8,
+        seen: &mut std::collections::HashSet<usize>,
+        rows: &mut Vec<Value>,
+    ) {
+        if depth > 4 || rows.len() >= 512 || !seen.insert(id) {
+            return;
+        }
+        let Some(node) = self.resolve(id) else {
+            seen.remove(&id);
+            return;
+        };
+        let Some(size) = self.size(id, 8).filter(|&n| n > 0) else {
+            seen.remove(&id);
+            return;
+        };
+        let root_hex = format!("0x{ptr_root:08X}");
+        match node.0 {
+            "DW_TAG_base_type" | "DW_TAG_enumeration_type" => {
+                let (dtype, enum_map) = if node.0 == "DW_TAG_base_type" {
+                    (self.base_dtype(node, size), None)
+                } else {
+                    self.enum_info(node, size)
+                };
+                if matches!(
+                    dtype.as_str(),
+                    "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "f32" | "f64"
+                ) {
+                    let mut offsets = prefix_offsets.to_vec();
+                    offsets.push(0);
+                    let mut row = json!({
+                        "name": format!("*{parent_name}"),
+                        "addr": "0x00000000",
+                        "size": size,
+                        "dtype": dtype,
+                        "member": true,
+                        "is_dynamic_ptr": true,
+                        "ptr_root": root_hex,
+                        "deref_offsets": offsets,
+                    });
+                    if let Some(map) = enum_map {
+                        row["enum_map"] = map;
+                    }
+                    rows.push(row);
+                }
+            }
+            "DW_TAG_pointer_type" if matches!(size, 4 | 8) => {
+                let mut offsets = prefix_offsets.to_vec();
+                offsets.push(0);
+                let deref_name = format!("*{parent_name}");
+                rows.push(json!({
+                    "name": deref_name,
+                    "addr": "0x00000000",
+                    "size": size,
+                    "dtype": "ptr",
+                    "is_ptr": true,
+                    "member": true,
+                    "is_dynamic_ptr": true,
+                    "ptr_root": root_hex,
+                    "deref_offsets": offsets,
+                }));
+                if let Some(inner) = target(node) {
+                    self.expand_dynamic(
+                        inner,
+                        &deref_name,
+                        ptr_root,
+                        &offsets,
+                        depth + 1,
+                        seen,
+                        rows,
+                    );
+                }
+            }
+            "DW_TAG_structure_type" | "DW_TAG_class_type" | "DW_TAG_union_type" => {
+                let is_union = node.0 == "DW_TAG_union_type";
+                for key in &node.3 {
+                    if rows.len() >= 512 {
+                        break;
+                    }
+                    let Some(member) = self.0 .0.get(key) else {
+                        continue;
+                    };
+                    if member.1.is_empty() {
+                        continue;
+                    }
+                    let mname = format!("{parent_name}->{}", member.1);
+                    if let Some(bit_size) = attr(member, "DW_AT_bit_size").filter(|&b| b > 0) {
+                        if let Some(mut row) =
+                            self.bitfield_row(member, parent_name, 0, size, is_union, bit_size)
+                        {
+                            let byte_off = u64::from_str_radix(
+                                row["addr"].as_str().unwrap_or("0").trim_start_matches("0x"),
+                                16,
+                            )
+                            .unwrap_or(0);
+                            let mut offsets = prefix_offsets.to_vec();
+                            offsets.push(byte_off);
+                            row["name"] = json!(mname);
+                            row["addr"] = json!("0x00000000");
+                            row["is_dynamic_ptr"] = json!(true);
+                            row["ptr_root"] = json!(root_hex);
+                            row["deref_offsets"] = json!(offsets);
+                            rows.push(row);
+                        }
+                        continue;
+                    }
+                    let Some(offset) =
+                        attr(member, "DW_AT_data_member_location").or(is_union.then_some(0))
+                    else {
+                        continue;
+                    };
+                    let Some(child_id) = target(member) else {
+                        continue;
+                    };
+                    let Some(cnode) = self.resolve(child_id) else {
+                        continue;
+                    };
+                    let Some(csize) = self.size(child_id, 8).filter(|&n| n > 0 && offset + n <= size)
+                    else {
+                        continue;
+                    };
+                    let mut offsets = prefix_offsets.to_vec();
+                    offsets.push(offset);
+                    match cnode.0 {
+                        "DW_TAG_base_type" | "DW_TAG_enumeration_type" => {
+                            let (cdtype, enum_map) = if cnode.0 == "DW_TAG_base_type" {
+                                (self.base_dtype(cnode, csize), None)
+                            } else {
+                                self.enum_info(cnode, csize)
+                            };
+                            let mut row = json!({
+                                "name": mname,
+                                "addr": "0x00000000",
+                                "size": csize,
+                                "dtype": cdtype,
+                                "member": true,
+                                "is_dynamic_ptr": true,
+                                "ptr_root": root_hex,
+                                "deref_offsets": offsets,
+                            });
+                            if let Some(map) = enum_map {
+                                row["enum_map"] = map;
+                            }
+                            rows.push(row);
+                        }
+                        "DW_TAG_pointer_type" if matches!(csize, 4 | 8) => {
+                            rows.push(json!({
+                                "name": mname,
+                                "addr": "0x00000000",
+                                "size": csize,
+                                "dtype": "ptr",
+                                "is_ptr": true,
+                                "member": true,
+                                "is_dynamic_ptr": true,
+                                "ptr_root": root_hex,
+                                "deref_offsets": offsets,
+                            }));
+                            if let Some(inner) = target(cnode) {
+                                self.expand_dynamic(
+                                    inner,
+                                    &mname,
+                                    ptr_root,
+                                    &offsets,
+                                    depth + 1,
+                                    seen,
+                                    rows,
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        seen.remove(&id);
+    }
     fn expand(&self, id: usize, name: &str, addr: u64, depth: u8, rows: &mut Vec<Value>) {
         if depth > 8 || rows.len() >= 512 {
             return;
@@ -220,10 +403,22 @@ impl Types {
         };
         let index = rows.len();
         let mut row = json!({"name":name,"addr":format!("0x{addr:08X}"),"size":size,"dtype":dtype,"member":depth>0});
+        if dtype == "ptr" {
+            row["is_ptr"] = json!(true);
+        }
         if let Some(map) = enum_map {
             row["enum_map"] = map;
         }
         rows.push(row);
+        if dtype == "ptr" {
+            if matches!(size, 4 | 8) && depth < 3 {
+                if let Some(pointee) = target(node) {
+                    let mut seen = std::collections::HashSet::new();
+                    self.expand_dynamic(pointee, name, addr, &[], depth + 1, &mut seen, rows);
+                }
+            }
+            return;
+        }
         if dtype == "array" {
             let Some(elem) = target(node) else { return };
             let Some(stride) = self.size(elem, 8).filter(|n| *n > 0) else {

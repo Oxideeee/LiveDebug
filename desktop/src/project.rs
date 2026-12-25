@@ -184,6 +184,59 @@ pub fn load_profile(
     Ok(json!({"source":std::path::absolute(path)?,"profile":data,"symbols":rows,"warning":warning}).to_string())
 }
 
+pub fn elf_signature(source: &str, elf_raw: &str) -> String {
+    let raw = elf_raw.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    let base = Path::new(source).parent().unwrap_or_else(|| Path::new("."));
+    let path = resolve(base, raw);
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return String::new();
+    };
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| format!("{}.{}", d.as_secs(), d.subsec_nanos()))
+        .unwrap_or_default();
+    format!("{mtime}:{}", meta.len())
+}
+
+pub fn reload_symbols(snapshot: &str) -> Result<String> {
+    let input: Value = serde_json::from_str(snapshot)?;
+    let source = PathBuf::from(input["source"].as_str().ok_or("missing source")?);
+    let raw = input["profile"]["target"]["elf"]
+        .as_str()
+        .unwrap_or("")
+        .trim();
+    let mut warning = String::new();
+    let mut rows = if raw.is_empty() {
+        vec![]
+    } else {
+        let elf = resolve(source.parent().unwrap_or(Path::new(".")), raw);
+        match variables(&elf, None) {
+            Ok(rows) => rows,
+            Err(e) => {
+                warning = format!("{} · {e}", elf.display());
+                vec![]
+            }
+        }
+    };
+    for w in input["profile"]["watch"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if w.get("elf_declaration").is_some() {
+            for row in rows.iter_mut().filter(|row| matches_watch(row, w)) {
+                row["watch_name"] = w["name"].clone();
+            }
+        }
+    }
+    Ok(json!({"symbols": rows, "warning": warning}).to_string())
+}
+
 pub fn is_elf(path: &Path) -> bool {
     path.extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("elf") || s.eq_ignore_ascii_case("axf"))
@@ -572,6 +625,52 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
             watches.push(profile["watch"].get(index).ok_or("invalid watch")?.clone());
             continue;
         }
+        if let Some(spec) = kind.strip_prefix('@') {
+            let parts: Vec<&str> = spec.split(':').collect();
+            if parts.len() != 3 {
+                return Err("invalid manual watch spec".into());
+            }
+            let addr_raw = parts[0].trim();
+            let addr = u32::from_str_radix(
+                addr_raw
+                    .strip_prefix("0x")
+                    .or_else(|| addr_raw.strip_prefix("0X"))
+                    .unwrap_or(addr_raw),
+                16,
+            )?;
+            let dtype = parts[1];
+            let width: u64 = match dtype {
+                "u8" | "i8" => 1,
+                "u16" | "i16" => 2,
+                "u32" | "i32" | "f32" => 4,
+                "f64" => 8,
+                _ => return Err("invalid manual type".into()),
+            };
+            let count: u64 = parts[2].parse()?;
+            if !(1..=64).contains(&count) {
+                return Err("invalid manual count".into());
+            }
+            let size = count * width;
+            if addr.checked_add((size - 1) as u32).is_none() {
+                return Err("manual address overflow".into());
+            }
+            watches.push(json!({
+                "name": format!("@0x{addr:08X}"),
+                "addr": addr,
+                "size": size,
+                "dtype": dtype,
+                "count": count,
+                "is_struct": false,
+                "visible": true,
+                "manual": true,
+                "color": "#62dfce",
+                "fmt": "auto",
+                "normalized": false,
+                "subplot_idx": 0,
+                "is_sub": false
+            }));
+            continue;
+        }
         let width = match kind.as_str() {
             "u8" | "i8" => 1,
             "u16" | "i16" => 2,
@@ -584,18 +683,23 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
             return Err("ambiguous symbol".into());
         }
         let size = symbol["size"].as_u64().ok_or("invalid symbol")?;
-        let addr = u32::from_str_radix(
-            symbol["addr"]
-                .as_str()
-                .ok_or("missing address")?
-                .trim_start_matches("0x"),
-            16,
-        )?;
+        let is_dyn = symbol["is_dynamic_ptr"] == true;
+        let addr = if is_dyn {
+            0u32
+        } else {
+            u32::from_str_radix(
+                symbol["addr"]
+                    .as_str()
+                    .ok_or("missing address")?
+                    .trim_start_matches("0x"),
+                16,
+            )?
+        };
         let bit_size = symbol["bit_size"].as_u64().unwrap_or(0);
         if size == 0
             || size > 65536
             || size % width != 0
-            || addr.checked_add((size - 1) as u32).is_none()
+            || (!is_dyn && addr.checked_add((size - 1) as u32).is_none())
             || (bit_size > 0 && (matches!(kind.as_str(), "f32" | "f64") || size != width))
         {
             return Err("invalid symbol size or address".into());
@@ -604,6 +708,21 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
         let mut watch = json!({"name":label,"addr":addr,"size":size,"dtype":kind,
             "count":if bit_size > 0 { 1 } else { size/width },"is_struct":false,"visible":true,"manual":false,
             "color":"#62dfce","fmt":"auto","normalized":false,"subplot_idx":0,"is_sub":false});
+        if symbol["is_ptr"] == true {
+            watch["is_ptr"] = json!(true);
+        }
+        if is_dyn {
+            watch["is_dynamic_ptr"] = json!(true);
+            let root = u32::from_str_radix(
+                symbol["ptr_root"]
+                    .as_str()
+                    .ok_or("missing ptr_root")?
+                    .trim_start_matches("0x"),
+                16,
+            )?;
+            watch["ptr_root"] = json!(root);
+            watch["deref_offsets"] = symbol["deref_offsets"].clone();
+        }
         if bit_size > 0 {
             watch["bit_offset"] = symbol["bit_offset"].clone();
             watch["bit_size"] = json!(bit_size);
@@ -1212,5 +1331,64 @@ int main(void) { return (int)g_state + (int)g_err + (int)g_ctrl.trim; }
         })
         .unwrap();
     assert_eq!(values, [2., -1., 1., 2., -3.]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn pointer_chasing_manual_watch_and_elf_hot_reload() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("ld-ptr-hot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("p.c"),
+        r#"
+#include <stdint.h>
+typedef struct Node { int32_t val; struct Node *next; } Node;
+Node g_node = { 99, 0 };
+Node * volatile g_ptr = &g_node;
+int main(void) { return g_ptr->val; }
+"#,
+    )
+    .unwrap();
+    let elf = dir.join("p.elf");
+    assert!(Command::new("cc")
+        .current_dir(&dir)
+        .args(["-g", "-O0", "p.c", "-o", "p.elf"])
+        .status()
+        .unwrap()
+        .success());
+    let snap = load(&elf).unwrap();
+    let v: Value = serde_json::from_str(&snap).unwrap();
+    let syms = v["symbols"].as_array().unwrap();
+    let (idx, row) = syms
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s["name"] == "g_ptr->val")
+        .expect("pointer member g_ptr->val expanded");
+    assert_eq!(row["is_dynamic_ptr"], true);
+    assert_eq!(row["deref_offsets"], json!([0]));
+    // Cycle-safe: g_ptr->next is expanded, and stops cleanly
+    assert!(syms.iter().any(|s| s["name"] == "g_ptr->next"));
+    // Save both pointer watch and manual address watch
+    let copy = save_copy(
+        &snap,
+        &json!([[idx, "i32"], [0, "@0x20000100:f32:2"]]).to_string(),
+    )
+    .unwrap();
+    let saved: Value = serde_json::from_reader(std::fs::File::open(&copy).unwrap()).unwrap();
+    assert_eq!(saved["watch"][0]["is_dynamic_ptr"], true);
+    assert_eq!(saved["watch"][1]["name"], "@0x20000100");
+    assert_eq!(saved["watch"][1]["manual"], true);
+    assert_eq!(saved["watch"][1]["count"], 2);
+    // ELF signature & hot reload
+    let sig1 = elf_signature(copy.as_str(), saved["target"]["elf"].as_str().unwrap());
+    assert!(!sig1.is_empty());
+    let reloaded: Value = serde_json::from_str(&reload_symbols(&load(Path::new(&copy)).unwrap()).unwrap()).unwrap();
+    assert!(reloaded["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["name"] == "g_ptr->val"));
     std::fs::remove_dir_all(dir).unwrap();
 }

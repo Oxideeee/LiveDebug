@@ -63,6 +63,19 @@ public:
     Q_INVOKABLE QString demoRegisters(double elapsedSeconds) const {
         return text(demo_registers(elapsedSeconds));
     }
+    Q_INVOKABLE QString discoverSvds(const QString &source, const QString &deviceHint) const {
+        return text(discover_svds(source.toStdString(), deviceHint.toStdString()));
+    }
+    Q_INVOKABLE QString elfSignature(const QString &source, const QString &elfRaw) const {
+        return text(elf_signature(source.toStdString(), elfRaw.toStdString()));
+    }
+    Q_INVOKABLE QString reloadSymbols(const QString &snapshot) const {
+        try {
+            return text(reload_symbols(snapshot.toStdString()));
+        } catch (const std::exception &e) {
+            return QStringLiteral("{\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
+        }
+    }
     Q_INVOKABLE QString readDemoMemory(double baseAddr, int pageSize, int unitBytes, double elapsedSeconds, const QString &prevHex) const {
         return text(read_demo_memory(quint32(baseAddr), quint32(pageSize), quint32(unitBytes), elapsedSeconds, prevHex.toStdString()));
     }

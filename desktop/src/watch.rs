@@ -7,6 +7,8 @@ pub struct Region {
     pub bit_offset: u8,
     pub bit_size: u8,
     pub enum_map: Option<Value>,
+    pub ptr_root: u32,
+    pub deref_offsets: Vec<u32>,
     name: String,
     dtype: String,
     width: usize,
@@ -15,6 +17,18 @@ pub struct Plan {
     pub device: String,
     pub regions: Vec<Region>,
     pub names: Vec<String>,
+}
+
+pub fn is_valid_pointer_addr(addr: u32) -> bool {
+    matches!(
+        addr,
+        0x0800_0000..=0x0FFF_FFFF
+            | 0x1000_0000..=0x1003_FFFF
+            | 0x2000_0000..=0x240F_FFFF
+            | 0x3000_0000..=0x3803_FFFF
+            | 0x6000_0000..=0x9FFF_FFFF
+            | 0xC000_0000..=0xDFFF_FFFF
+    )
 }
 
 impl Plan {
@@ -33,6 +47,24 @@ impl Plan {
         let symbols = data["symbols"].as_array().ok_or("missing ELF symbols")?;
         for w in profile["watch"].as_array().ok_or("missing watch list")? {
             let name = w["name"].as_str().ok_or("missing watch name")?;
+            let is_manual = w["manual"] == true || name.starts_with('@');
+            if is_manual {
+                let addr = w["addr"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| format!("{name}: invalid manual address"))?;
+                let dtype = w["dtype"].as_str().ok_or("missing type")?;
+                let count = w["count"].as_u64().unwrap_or(1);
+                let width = match dtype {
+                    "u8" | "i8" => 1,
+                    "u16" | "i16" => 2,
+                    "u32" | "i32" | "f32" => 4,
+                    "f64" => 8,
+                    _ => return Err(format!("{name}: unsupported type")),
+                };
+                plan.push_region(name, addr, dtype, count, count * width, 0, 0, None, 0, vec![])?;
+                continue;
+            }
             let mut matches = symbols
                 .iter()
                 .filter(|s| crate::project::matches_watch(s, w));
@@ -43,17 +75,39 @@ impl Plan {
                     format!("{name}: missing from current ELF")
                 }
             })?;
-            if matches.next().is_some() || w["manual"] == true || w["is_struct"] == true {
+            if matches.next().is_some() || w["is_struct"] == true {
                 return Err(format!("{name}: ambiguous or unsupported watch"));
             }
-            let addr = u32::from_str_radix(
-                s["addr"]
+            let is_dyn = s["is_dynamic_ptr"] == true || w["is_dynamic_ptr"] == true;
+            let (addr, ptr_root, deref_offsets) = if is_dyn {
+                let root_val = s["ptr_root"]
                     .as_str()
-                    .ok_or("invalid address")?
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .map_err(|e| e.to_string())?;
+                    .and_then(|raw| u32::from_str_radix(raw.trim_start_matches("0x"), 16).ok())
+                    .or_else(|| w["ptr_root"].as_u64().and_then(|v| u32::try_from(v).ok()))
+                    .ok_or_else(|| format!("{name}: invalid pointer root"))?;
+                let offs: Vec<u32> = s["deref_offsets"]
+                    .as_array()
+                    .or_else(|| w["deref_offsets"].as_array())
+                    .ok_or_else(|| format!("{name}: missing pointer offsets"))?
+                    .iter()
+                    .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| format!("{name}: invalid pointer offset"))?;
+                if offs.is_empty() {
+                    return Err(format!("{name}: empty pointer chain"));
+                }
+                (root_val, root_val, offs)
+            } else {
+                let a = u32::from_str_radix(
+                    s["addr"]
+                        .as_str()
+                        .ok_or("invalid address")?
+                        .trim_start_matches("0x"),
+                    16,
+                )
+                .map_err(|e| e.to_string())?;
+                (a, 0, vec![])
+            };
             let dtype = w["dtype"].as_str().ok_or("missing type")?;
             let count = w["count"].as_u64().unwrap_or(1);
             let s_bit_size = s["bit_size"].as_u64().unwrap_or(0);
@@ -67,13 +121,13 @@ impl Plan {
                     .and_then(Value::as_u64)
                     .is_some_and(|o| o != s_bit_offset);
             if w["size"] != s["size"]
-                || (!s["dtype"].is_null() && s["dtype"] != dtype)
+                || (!s["dtype"].is_null() && s["dtype"] != "ptr" && s["dtype"] != dtype)
                 || w_bit_size_mismatch
                 || w_bit_offset_mismatch
             {
                 return Err(format!("{name}: saved layout differs from current ELF"));
             }
-            if w["addr"].as_u64() != Some(addr as u64) {
+            if !is_dyn && w["addr"].as_u64() != Some(addr as u64) {
                 eprintln!(
                     "{name}: using current ELF address 0x{addr:08X} instead of saved address"
                 );
@@ -92,6 +146,8 @@ impl Plan {
                 s_bit_offset,
                 s_bit_size,
                 enum_map,
+                ptr_root,
+                deref_offsets,
             )?;
         }
         if plan.names.is_empty() {
@@ -108,7 +164,7 @@ impl Plan {
         count: u64,
         size: u64,
     ) -> Result<(), String> {
-        self.push_region(name, address, dtype, count, size, 0, 0, None)
+        self.push_region(name, address, dtype, count, size, 0, 0, None, 0, vec![])
     }
     #[allow(clippy::too_many_arguments)]
     fn push_region(
@@ -121,6 +177,8 @@ impl Plan {
         bit_offset: u64,
         bit_size: u64,
         enum_map: Option<Value>,
+        ptr_root: u32,
+        deref_offsets: Vec<u32>,
     ) -> Result<(), String> {
         let width = match dtype {
             "u8" | "i8" => 1,
@@ -163,6 +221,8 @@ impl Plan {
             bit_offset: bit_offset as u8,
             bit_size: bit_size as u8,
             enum_map,
+            ptr_root,
+            deref_offsets,
             name: name.into(),
             dtype: dtype.into(),
             width: width as usize,
@@ -175,7 +235,42 @@ impl Plan {
     ) -> Result<Vec<f64>, String> {
         let mut frame = Vec::with_capacity(self.names.len());
         for region in &mut self.regions {
-            read(region.address, &mut region.bytes)?;
+            let target_addr = if !region.deref_offsets.is_empty() {
+                let mut cur = region.ptr_root;
+                let mut valid = true;
+                for &off in &region.deref_offsets {
+                    let mut pbuf = [0u8; 4];
+                    if read(cur, &mut pbuf).is_err() {
+                        valid = false;
+                        break;
+                    }
+                    let ptr = u32::from_le_bytes(pbuf);
+                    if !is_valid_pointer_addr(ptr) {
+                        valid = false;
+                        break;
+                    }
+                    let Some(next) = ptr.checked_add(off) else {
+                        valid = false;
+                        break;
+                    };
+                    cur = next;
+                }
+                if !valid {
+                    let n_ch = if region.bit_size > 0 {
+                        1
+                    } else {
+                        region.bytes.len() / region.width
+                    };
+                    for _ in 0..n_ch {
+                        frame.push(f64::NAN);
+                    }
+                    continue;
+                }
+                cur
+            } else {
+                region.address
+            };
+            read(target_addr, &mut region.bytes)?;
             if region.bit_size > 0 {
                 let raw: u64 = match region.width {
                     1 => region.bytes[0] as u64,
@@ -227,7 +322,15 @@ impl Plan {
         let types: Vec<_> = self
             .regions
             .iter()
-            .map(|r| (r.width, r.dtype.clone(), r.bit_offset, r.bit_size))
+            .map(|r| {
+                (
+                    r.width,
+                    r.dtype.clone(),
+                    r.bit_offset,
+                    r.bit_size,
+                    r.deref_offsets.len(),
+                )
+            })
             .collect();
         let names = self.names.iter().map(|n| format!("[模拟] {n}")).collect();
         Recording::streaming(
@@ -235,8 +338,25 @@ impl Plan {
             Stream::spawn(move |t| {
                 let mut formats = types.iter();
                 let mut index = 0;
+                let mut pending_hops = 0usize;
+                let mut reading_leaf = false;
+                let mut cur_meta: Option<&(usize, String, u8, u8, usize)> = None;
                 self.sample(|_, bytes| {
-                    let (width, dtype, bit_offset, bit_size) = formats.next().unwrap();
+                    if !reading_leaf && pending_hops == 0 {
+                        let meta = formats.next().unwrap();
+                        cur_meta = Some(meta);
+                        if meta.4 > 0 {
+                            pending_hops = meta.4;
+                            reading_leaf = true;
+                        }
+                    }
+                    if pending_hops > 0 {
+                        pending_hops -= 1;
+                        bytes.copy_from_slice(&0x2000_1000u32.to_le_bytes());
+                        return Ok(());
+                    }
+                    reading_leaf = false;
+                    let (width, dtype, bit_offset, bit_size, _) = cur_meta.unwrap();
                     if *bit_size > 0 {
                         let span = 1u64 << (*bit_size).min(5);
                         let raw = ((t * 2. + index as f64).floor() as u64) % span;
@@ -344,6 +464,50 @@ mod tests {
         // Saved bit_offset drift must fail preflight validation
         snapshot["profile"]["watch"][1]["bit_offset"] = json!(2);
         assert!(Plan::project(&snapshot.to_string()).is_err());
+    }
+
+    #[test]
+    fn manual_watch_and_pointer_chasing_handle_valid_and_null_chains() {
+        let snapshot = json!({
+            "profile": {
+                "target": {"device": "STM32F407IG"},
+                "watch": [
+                    {"name": "@0x20000100", "addr": 0x20000100u64, "size": 4, "count": 1, "dtype": "f32", "manual": true},
+                    {"name": "p_node->val", "addr": 0, "size": 4, "count": 1, "dtype": "i32", "is_dynamic_ptr": true, "ptr_root": 0x20000020u64, "deref_offsets": [4]}
+                ]
+            },
+            "symbols": [
+                {"name": "p_node->val", "addr": "0x00000000", "size": 4, "dtype": "i32", "is_dynamic_ptr": true, "ptr_root": "0x20000020", "deref_offsets": [4]}
+            ]
+        });
+        let mut plan = Plan::project(&snapshot.to_string()).unwrap();
+        assert!(plan.validate_swd().is_ok());
+        // Valid pointer chain: *(0x20000020) -> 0x20000200, then +4 -> 0x20000204 holds -42
+        let vals = plan
+            .sample(|addr, out| {
+                match addr {
+                    0x2000_0100 => out.copy_from_slice(&3.5f32.to_le_bytes()),
+                    0x2000_0020 => out.copy_from_slice(&0x2000_0200u32.to_le_bytes()),
+                    0x2000_0204 => out.copy_from_slice(&(-42i32).to_le_bytes()),
+                    _ => return Err(format!("bad addr 0x{addr:08X}")),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(vals, [3.5, -42.]);
+        // NULL pointer gracefully yields NaN instead of failing the whole frame
+        let vals_null = plan
+            .sample(|addr, out| {
+                match addr {
+                    0x2000_0100 => out.copy_from_slice(&1.25f32.to_le_bytes()),
+                    0x2000_0020 => out.copy_from_slice(&0u32.to_le_bytes()),
+                    _ => return Err(format!("should not deref 0x{addr:08X}")),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(vals_null[0], 1.25);
+        assert!(vals_null[1].is_nan());
     }
     #[cfg(feature = "probe-rs")]
     #[test]

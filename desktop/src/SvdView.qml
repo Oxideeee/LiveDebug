@@ -11,6 +11,8 @@ ColumnLayout {
     required property int panelIndex
     required property bool demoMode
     required property bool collecting
+    property string deviceHint: ""
+    property var discoveredSvds: []
     signal edited(var statePatch)
 
     property var device: null
@@ -145,7 +147,10 @@ ColumnLayout {
         onTriggered: view.refreshRegisters()
     }
 
-    Component.onCompleted: requestLoad(svdPath, useMock)
+    Component.onCompleted: {
+        discoveredSvds = JSON.parse(backend.discoverSvds(projectSource, deviceHint))
+        requestLoad(svdPath, useMock)
+    }
 
     readonly property var filteredPeripherals: {
         if (!device || !device.peripherals) return []
@@ -206,6 +211,19 @@ ColumnLayout {
             text: "内置示例"
             highlighted: view.useMock
             onClicked: { view.requestLoad("", true); view.emitEdit() }
+        }
+        ComboBox {
+            visible: view.discoveredSvds.length > 0
+            Layout.preferredWidth: 185
+            model: ["本机 SVD (" + view.discoveredSvds.length + ")…"].concat(view.discoveredSvds.map(x => x.label))
+            onActivated: i => {
+                if (i <= 0) return
+                const item = view.discoveredSvds[i - 1]
+                if (item?.path) {
+                    view.requestLoad(item.path, false)
+                    view.emitEdit()
+                }
+            }
         }
         Button {
             text: "导入 .svd…"

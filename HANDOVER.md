@@ -868,3 +868,8 @@ desktop/src/memory.rs 提供只读内存十六进制视图的 8/16/32 位小端�
 ## Rust 迁移进度补充 · SEGGER RTT 终端与二进制流
 
 desktop/src/rtt.rs 实现 32 位 _SEGGER_RTT 控制块解析与环形缓冲区回绕切片、ANSI 16/RGB SGR 彩色转安全 HTML、JustFloat（00 00 80 7F 帧尾）与 Fixed（可选帧头 + 多类型小端）二进制流解码器，以及模拟 RTT 终端日志与命令回显。desktop/src/RttView.qml 嵌入工作区（＋ RTT 新建 rtt-N 窗口），自动识别 ELF 中的 _SEGGER_RTT 地址，支持时间戳、自动滚底、关键字过滤、二进制流配置与预览、命令历史和 HEX 发送。project.rs 校验并保存完整 RTT 状态字段。已通过 61 项 Rust 单测、Clippy、probe-rs 检查，以及 LIVEDEBUG_SMOKE_RTT=1 离屏验证（另存、重开与 Python 回读）。当前仅接入模拟演示流，未接入真机探针 RTT 传输。
+
+## Rust 迁移进度补充 · 多级指针、手动地址监视、ELF 热重载与 SVD 自动发现
+
+desktop/src/layout.rs 补齐带环保护的指针目标展开（*p、p->member、多级指针与位域成员），输出 is_dynamic_ptr、ptr_root 与 deref_offsets。desktop/src/watch.rs 支持每周期按指针链安全解引用（Cortex-M 地址合法性校验，空指针或野指针优雅输出 NaN 而不中断采集）以及手动地址监视（@0x... 标量与数组），并均支持模拟采集。
+desktop/src/project.rs 与 Project.qml 支持保存动态指针监视、＋ 手动地址弹窗以及 1.5s 轮询 elf_signature 触发 ELF 符号热重载（保留监视列表、格式与窗口布局，更新重定位地址标记）。desktop/src/svd.rs 新增 discover_svds 自动扫描工程目录及本机 CubeIDE / Ozone / 系统目录，按芯片型号打分排序，SvdView.qml 提供下拉一键切换。已通过 63 项 Rust 单测（含 cc 编译自引用链表 ELF 的指针解引用、手动地址、热重载端到端测试）、Clippy、probe-rs 检查与离屏 QML 冒烟验证。
