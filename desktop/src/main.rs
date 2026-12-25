@@ -8,6 +8,7 @@ mod envelope;
 mod fault;
 use fault::diagnose_demo;
 mod jlink;
+use jlink::discover_probes;
 mod layout;
 mod mcp;
 mod memory;
@@ -58,6 +59,7 @@ mod ffi {
         fn demo_rtt_poll(seq: u32, elapsed_s: f64, proto: &str, channels: u32) -> String;
         fn demo_rtt_send(text: &str, hex_mode: bool) -> String;
         fn diagnose_demo(source: &str, elf_raw: &str, device: &str, scenario: &str) -> String;
+        fn discover_probes() -> String;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;
@@ -75,6 +77,34 @@ mod ffi {
         fn at(&self, index: usize, fraction: f64) -> f64;
         fn rate(&self) -> f64;
         fn live(&self) -> bool;
+        fn is_hardware(&self) -> bool;
+        fn paused(&self) -> bool;
+        fn set_paused(&mut self, paused: bool) -> Result<()>;
+        fn reset_target(&mut self, halt: bool) -> Result<()>;
+        fn read_svd_registers(&self, addrs_json: &str) -> String;
+        fn read_memory_page(
+            &self,
+            base_addr: u32,
+            page_size: u32,
+            unit_bytes: u32,
+            prev_hex: &str,
+        ) -> String;
+        fn write_variable(
+            &self,
+            addr: u32,
+            dtype: &str,
+            bit_offset: u8,
+            bit_size: u8,
+            value_text: &str,
+        ) -> Result<()>;
+        fn diagnose_live_fault(
+            &self,
+            source: &str,
+            elf_raw: &str,
+            device: &str,
+            scenario: &str,
+            allow_halt: bool,
+        ) -> String;
         fn record(&mut self, path: &str) -> Result<()>;
         fn end_capture(&mut self) -> Result<()>;
         fn capture_path(&self) -> String;

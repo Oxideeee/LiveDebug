@@ -15,6 +15,7 @@ Dialog {
     required property string deviceName
 
     property var report: null
+    readonly property bool hardwareConnected: !!backend && backend.isHardware()
     readonly property var scenarios: [
         {id: "bfsr_preciserr", label: "BusFault · 精确数据总线访问错误 (PRECISERR + BFAR)"},
         {id: "ufsr_divzero", label: "UsageFault · 整数除零异常 (DIVBYZERO)"},
@@ -26,7 +27,11 @@ Dialog {
 
     function runDiagnose(scenarioId) {
         const sc = scenarioId || scenarios[scenarioBox.currentIndex]?.id || "bfsr_preciserr"
-        report = JSON.parse(backend.diagnoseFault(projectSource, elfRaw, deviceName, sc))
+        if (hardwareConnected && !scenarioId) {
+            report = JSON.parse(backend.diagnoseLiveFault(projectSource, elfRaw, deviceName, sc, allowHaltBox.checked))
+        } else {
+            report = JSON.parse(backend.diagnoseFault(projectSource, elfRaw, deviceName, sc))
+        }
         return report
     }
 
@@ -36,12 +41,21 @@ Dialog {
         spacing: 8
         RowLayout {
             Layout.fillWidth: true
-            Label { text: "诊断场景" }
+            Label { text: dlg.hardwareConnected ? "真机模式" : "诊断场景" }
             ComboBox {
                 id: scenarioBox
+                visible: !dlg.hardwareConnected
                 Layout.fillWidth: true
                 model: dlg.scenarios.map(s => s.label)
                 onActivated: dlg.runDiagnose()
+            }
+            CheckBox {
+                id: allowHaltBox
+                visible: dlg.hardwareConnected
+                Layout.fillWidth: true
+                checked: false
+                text: "允许短暂暂停内核以读取 Stacked PC/LR（默认仅无侵入读取 SCB）"
+                palette.windowText: "#acbdd5"
             }
             Button { text: "诊断"; onClicked: dlg.runDiagnose() }
         }

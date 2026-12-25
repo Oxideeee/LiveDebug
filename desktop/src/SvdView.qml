@@ -94,11 +94,18 @@ ColumnLayout {
         includeSideEffects = !!initialState.include_side_effects
         requestLoad(svdPath, useMock)
     }
+    readonly property bool liveReadable: demoMode || (!!backend && backend.isHardware())
     function refreshRegisters() {
-        if (!device || !demoMode) return
-        const raw = JSON.parse(backend.demoRegisters(backend.start() + backend.duration()))
+        if (!device || !liveReadable) return
         const cur = currentPeripheral
         if (!cur) return
+        const addrs = []
+        for (const reg of cur.registers) {
+            if (isWriteOnly(reg)) continue
+            if (reg.read_action && !includeSideEffects) continue
+            addrs.push(reg.addr)
+        }
+        const raw = JSON.parse(backend.readSvdRegisters(JSON.stringify(addrs)))
         const next = Object.assign({}, regValues)
         const prev = Object.assign({}, regValues)
         for (const reg of cur.registers) {
@@ -136,14 +143,14 @@ ColumnLayout {
             const periphs = parsed.peripherals || []
             if (!periphs.some(p => p.name === view.selectedPeriph))
                 view.selectedPeriph = periphs.length ? periphs[0].name : ""
-            if (view.demoMode) view.refreshRegisters()
+            if (view.liveReadable) view.refreshRegisters()
         }
     }
 
     Timer {
         interval: 250
         repeat: true
-        running: view.visible && view.demoMode && view.collecting && view.autoRefresh
+        running: view.visible && view.liveReadable && view.collecting && view.autoRefresh
         onTriggered: view.refreshRegisters()
     }
 
@@ -265,11 +272,11 @@ ColumnLayout {
             onToggled: {
                 view.includeSideEffects = checked
                 view.emitEdit()
-                if (view.demoMode) view.refreshRegisters()
+                if (view.liveReadable) view.refreshRegisters()
             }
         }
         CheckBox {
-            visible: view.demoMode
+            visible: view.liveReadable
             text: "自动"
             checked: view.autoRefresh
             palette.windowText: "#acbdd5"
@@ -277,9 +284,9 @@ ColumnLayout {
         }
         Button {
             text: "刷新"
-            enabled: view.demoMode && !!view.device
+            enabled: view.liveReadable && !!view.device
             ToolTip.visible: hovered
-            ToolTip.text: view.demoMode ? "只读刷新模拟外设寄存器" : "当前为离线或只读硬件浏览模式"
+            ToolTip.text: view.liveReadable ? (view.backend.isHardware() ? "通过 SWD 只读刷新外设寄存器" : "只读刷新模拟外设寄存器") : "当前为离线浏览模式"
             onClicked: view.refreshRegisters()
         }
     }

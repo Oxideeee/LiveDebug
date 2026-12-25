@@ -95,6 +95,44 @@ public:
     Q_INVOKABLE QString diagnoseFault(const QString &source, const QString &elfRaw, const QString &device, const QString &scenario) const {
         return text(diagnose_demo(source.toStdString(), elfRaw.toStdString(), device.toStdString(), scenario.toStdString()));
     }
+    Q_INVOKABLE QString diagnoseLiveFault(const QString &source, const QString &elfRaw, const QString &device, const QString &scenario, bool allowHalt) const {
+        return text(data.diagnose_live_fault(source.toStdString(), elfRaw.toStdString(), device.toStdString(), scenario.toStdString(), allowHalt));
+    }
+    Q_INVOKABLE QString discoverProbes() const {
+        return text(discover_probes());
+    }
+    Q_INVOKABLE bool isHardware() const { return data.is_hardware(); }
+    Q_INVOKABLE bool isPaused() const { return data.paused(); }
+    Q_INVOKABLE QString setPaused(bool paused) {
+        try {
+            data.set_paused(paused);
+            return {};
+        } catch (const std::exception &e) {
+            return QString::fromUtf8(e.what());
+        }
+    }
+    Q_INVOKABLE QString resetTarget(bool halt) {
+        try {
+            data.reset_target(halt);
+            return {};
+        } catch (const std::exception &e) {
+            return QString::fromUtf8(e.what());
+        }
+    }
+    Q_INVOKABLE QString readSvdRegisters(const QString &addrsJson) const {
+        return text(data.read_svd_registers(addrsJson.toStdString()));
+    }
+    Q_INVOKABLE QString readMemoryPage(double baseAddr, int pageSize, int unitBytes, const QString &prevHex) const {
+        return text(data.read_memory_page(quint32(baseAddr), quint32(pageSize), quint32(unitBytes), prevHex.toStdString()));
+    }
+    Q_INVOKABLE QString writeVariable(double addr, const QString &dtype, int bitOffset, int bitSize, const QString &valueText) const {
+        try {
+            data.write_variable(quint32(addr), dtype.toStdString(), quint8(bitOffset), quint8(bitSize), valueText.toStdString());
+            return {};
+        } catch (const std::exception &e) {
+            return QString::fromUtf8(e.what());
+        }
+    }
     Q_SIGNAL void openFinished(const QString &error);
     Q_INVOKABLE void launchSession(const QString &snapshot, const QString &edits, const QString &mode) {
         const bool smoke = property("smokeOpen").toBool();

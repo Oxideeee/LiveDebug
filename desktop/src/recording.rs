@@ -278,6 +278,278 @@ impl Recording {
     pub fn live(&self) -> bool {
         self.stream.is_some()
     }
+    pub fn is_hardware(&self) -> bool {
+        self.stream.as_ref().is_some_and(|s| s.hardware)
+    }
+    pub fn paused(&self) -> bool {
+        self.stream.as_ref().is_some_and(|s| s.paused)
+    }
+    pub fn set_paused(&mut self, paused: bool) -> Result<(), String> {
+        let Some(stream) = self.stream.as_mut() else {
+            return Err("未在实时采集中".into());
+        };
+        stream.set_paused(paused)
+    }
+    pub fn reset_target(&mut self, halt: bool) -> Result<(), String> {
+        let Some(stream) = self.stream.as_ref() else {
+            return Err("未连接真机探针".into());
+        };
+        if !stream.hardware {
+            return Err("仅真机探针支持硬件复位".into());
+        }
+        stream.reset(halt)
+    }
+    pub fn read_svd_registers(&self, addrs_json: &str) -> String {
+        if !self.is_hardware() {
+            return crate::svd::demo_registers(self.start + self.duration());
+        }
+        let Some(stream) = self.stream.as_ref() else {
+            return "{}".into();
+        };
+        let addrs: Vec<u32> = serde_json::from_str(addrs_json).unwrap_or_default();
+        let mut out = serde_json::Map::new();
+        let mut seen = std::collections::HashSet::new();
+        for addr in addrs.into_iter().take(512) {
+            if !seen.insert(addr) {
+                continue;
+            }
+            if let Ok(bytes) = stream.read_mem(addr, 4) {
+                if bytes.len() == 4 {
+                    let val = u32::from_le_bytes(bytes.try_into().unwrap());
+                    out.insert(addr.to_string(), serde_json::json!(val));
+                }
+            }
+        }
+        serde_json::Value::Object(out).to_string()
+    }
+    pub fn read_memory_page(
+        &self,
+        base_addr: u32,
+        page_size: u32,
+        unit_bytes: u32,
+        prev_hex: &str,
+    ) -> String {
+        if !self.is_hardware() {
+            return crate::memory::read_demo_memory(
+                base_addr,
+                page_size,
+                unit_bytes,
+                self.start + self.duration(),
+                prev_hex,
+            );
+        }
+        let Some(stream) = self.stream.as_ref() else {
+            return serde_json::json!({"ok": false, "error": "未连接探针"}).to_string();
+        };
+        let size = (page_size as usize).clamp(16, 4096);
+        let unit = match unit_bytes {
+            2 | 4 => unit_bytes as usize,
+            _ => 1,
+        };
+        match stream.read_mem(base_addr, size) {
+            Ok(data) => {
+                let prev = crate::memory::parse_hex_bytes(prev_hex);
+                let rows = crate::memory::format_rows(base_addr, &data, &prev, unit);
+                serde_json::json!({
+                    "ok": true,
+                    "base_addr": base_addr,
+                    "page_size": data.len(),
+                    "unit_bytes": unit,
+                    "raw_hex": crate::memory::encode_hex_bytes(&data),
+                    "rows": rows,
+                })
+                .to_string()
+            }
+            Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+        }
+    }
+    pub fn write_variable(
+        &self,
+        addr: u32,
+        dtype: &str,
+        bit_offset: u8,
+        bit_size: u8,
+        value_text: &str,
+    ) -> Result<(), String> {
+        let Some(stream) = self.stream.as_ref() else {
+            return Err("离线模式无法写入变量".into());
+        };
+        if !stream.hardware {
+            return Err("模拟模式暂不支持写入目标内存".into());
+        }
+        if bit_size > 0 {
+            let width = dtype_width(dtype)?;
+            let mut raw = stream.read_mem(addr, width)?;
+            let patched = encode_bitfield_write(&raw, bit_offset, bit_size, value_text)?;
+            raw.copy_from_slice(&patched);
+            return stream.write_mem(addr, raw);
+        }
+        let bytes = encode_scalar_write(dtype, value_text)?;
+        stream.write_mem(addr, bytes)
+    }
+    pub fn diagnose_live_fault(
+        &self,
+        source: &str,
+        elf_raw: &str,
+        device: &str,
+        scenario: &str,
+        allow_halt: bool,
+    ) -> String {
+        if !self.is_hardware() {
+            return crate::fault::diagnose_demo(source, elf_raw, device, scenario);
+        }
+        let Some(stream) = self.stream.as_ref() else {
+            return serde_json::json!({"ok": false, "error": "未连接探针"}).to_string();
+        };
+        let mut scb = serde_json::Map::new();
+        let read_u32 = |a: u32| -> Option<u32> {
+            let b = stream.read_mem(a, 4).ok()?;
+            Some(u32::from_le_bytes(b.try_into().ok()?))
+        };
+        let icsr = read_u32(0xE000_ED04).unwrap_or(0);
+        let shcsr = read_u32(0xE000_ED24).unwrap_or(0);
+        let cfsr = read_u32(0xE000_ED28).unwrap_or(0);
+        let hfsr = read_u32(0xE000_ED2C).unwrap_or(0);
+        let dfsr = read_u32(0xE000_ED30).unwrap_or(0);
+        let mmfar = read_u32(0xE000_ED34).unwrap_or(0);
+        let bfar = read_u32(0xE000_ED38).unwrap_or(0);
+        let afsr = read_u32(0xE000_ED3C).unwrap_or(0);
+        for (k, v) in [
+            ("ICSR", icsr),
+            ("SHCSR", shcsr),
+            ("CFSR", cfsr),
+            ("HFSR", hfsr),
+            ("DFSR", dfsr),
+            ("MMFAR", mmfar),
+            ("BFAR", bfar),
+            ("AFSR", afsr),
+        ] {
+            scb.insert(k.into(), serde_json::json!(v));
+        }
+
+        let mut core_regs = serde_json::Map::new();
+        let mut stacked_frame = serde_json::Map::new();
+        let mut stack_source = "non-invasive".to_owned();
+        let mut stack_addr = None;
+        let mut fpu_extended = false;
+        // Extract VECTACTIVE from ICSR[8:0] even without halting
+        core_regs.insert("xPSR".into(), serde_json::json!(icsr & 0x1FF));
+
+        if allow_halt {
+            let was_paused = stream.paused;
+            let halted = if was_paused {
+                true
+            } else {
+                stream.halt().is_ok()
+            };
+            if halted {
+                if let Ok(regs) = stream.read_core_regs() {
+                    for (k, v) in regs {
+                        core_regs.insert(k, serde_json::json!(v));
+                    }
+                    let lr = core_regs.get("LR").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    let msp = core_regs.get("MSP").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    let psp = core_regs.get("PSP").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    if (lr & 0xF000_0000) == 0xF000_0000 {
+                        let use_psp = (lr & 0x4) != 0;
+                        fpu_extended = (lr & 0x10) == 0;
+                        let sp = if use_psp { psp } else { msp };
+                        stack_source = if use_psp { "PSP".into() } else { "MSP".into() };
+                        stack_addr = Some(sp);
+                        if let Ok(frame) = stream.read_mem(sp, 32) {
+                            if frame.len() == 32 {
+                                let names = ["R0", "R1", "R2", "R3", "R12", "LR", "PC", "xPSR"];
+                                for (i, name) in names.iter().enumerate() {
+                                    let val = u32::from_le_bytes(
+                                        frame[i * 4..i * 4 + 4].try_into().unwrap(),
+                                    );
+                                    stacked_frame.insert((*name).into(), serde_json::json!(val));
+                                }
+                            }
+                        }
+                    }
+                }
+                if !was_paused {
+                    let _ = stream.resume();
+                }
+            }
+        }
+
+        let code_idx = (!elf_raw.trim().is_empty())
+            .then(|| {
+                let base = std::path::Path::new(source)
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                let elf = crate::project::resolve(base, elf_raw.trim());
+                let bytes = std::fs::read(&elf).ok()?;
+                let file = object::File::parse(bytes.as_slice()).ok()?;
+                let mut idx = crate::mcp::Code::default();
+                idx.load(&file);
+                Some(idx)
+            })
+            .flatten();
+
+        let ctx = crate::fault::RawFaultContext {
+            device: if device.trim().is_empty() {
+                "STM32F407IG".into()
+            } else {
+                device.to_owned()
+            },
+            target_mode: if allow_halt {
+                "真机 SWD 深度诊断".into()
+            } else {
+                "真机 SWD 无侵入 SCB 只读".into()
+            },
+            core_regs,
+            scb_regs: scb,
+            stacked_frame,
+            stack_source,
+            stack_addr,
+            fpu_extended,
+        };
+        crate::fault::decode_context(&ctx, code_idx.as_ref()).to_string()
+    }
+    #[allow(dead_code)]
+    pub fn poll_hardware_rtt(&self, cb_addr: u32, up_idx: usize) -> String {
+        let Some(stream) = self.stream.as_ref() else {
+            return serde_json::json!({"ok": false, "error": "未连接探针"}).to_string();
+        };
+        if !stream.hardware {
+            return serde_json::json!({"ok": false, "error": "仅真机模式支持硬件 RTT 轮询"})
+                .to_string();
+        }
+        let mut reader = |addr: u32, len: usize| stream.read_mem(addr, len);
+        match crate::rtt::parse_rtt_cb(cb_addr, &mut reader, true) {
+            Ok(cb) => {
+                let Some(up) = cb.up_buffers.iter().find(|b| b.index == up_idx) else {
+                    return serde_json::json!({"ok": false, "error": format!("未找到 Up#{up_idx}")})
+                        .to_string();
+                };
+                let size = (up.size as usize).min(4096);
+                match stream.read_mem(up.buf_addr, size) {
+                    Ok(buf) => {
+                        let unread = crate::rtt::read_ring_slice(
+                            &buf,
+                            (up.rd_off as usize).min(size.saturating_sub(1)),
+                            (up.wr_off as usize).min(size.saturating_sub(1)),
+                        );
+                        let text = String::from_utf8_lossy(&unread).into_owned();
+                        serde_json::json!({
+                            "ok": true,
+                            "cb_addr": format!("0x{:08X}", cb.cb_addr),
+                            "channel": up.name,
+                            "bytes": unread.len(),
+                            "text": text,
+                            "html": crate::rtt::ansi_to_html(&text),
+                        })
+                        .to_string()
+                    }
+                    Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+                }
+            }
+            Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+        }
+    }
     pub fn run(&mut self, enabled: bool) {
         let Some(stream) = self.stream.as_mut() else {
             return;
@@ -876,6 +1148,132 @@ impl Recording {
             ))
         }
     }
+}
+
+fn dtype_width(dtype: &str) -> Result<usize, String> {
+    match dtype {
+        "u8" | "i8" => Ok(1),
+        "u16" | "i16" => Ok(2),
+        "u32" | "i32" | "f32" => Ok(4),
+        "u64" | "i64" | "f64" => Ok(8),
+        _ => Err(format!("不支持的写入类型: {dtype}")),
+    }
+}
+
+fn parse_int_literal(text: &str) -> Result<i128, String> {
+    let s = text.trim().replace('_', "");
+    if s.is_empty() {
+        return Err("请输入数值".into());
+    }
+    let (neg, body) = if let Some(rest) = s.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = s.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, s.as_str())
+    };
+    let mag = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        u128::from_str_radix(hex, 16).map_err(|_| format!("无效十六进制: {text}"))? as i128
+    } else if let Some(bin) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+        u128::from_str_radix(bin, 2).map_err(|_| format!("无效二进制: {text}"))? as i128
+    } else {
+        body.parse::<i128>()
+            .map_err(|_| format!("无效整数: {text}"))?
+    };
+    Ok(if neg { -mag } else { mag })
+}
+
+pub(crate) fn encode_scalar_write(dtype: &str, value_text: &str) -> Result<Vec<u8>, String> {
+    match dtype {
+        "f32" => {
+            let v: f32 = value_text
+                .trim()
+                .parse()
+                .map_err(|_| format!("无效浮点值: {value_text}"))?;
+            if !v.is_finite() {
+                return Err("拒绝写入 NaN/Inf".into());
+            }
+            Ok(v.to_le_bytes().to_vec())
+        }
+        "f64" => {
+            let v: f64 = value_text
+                .trim()
+                .parse()
+                .map_err(|_| format!("无效浮点值: {value_text}"))?;
+            if !v.is_finite() {
+                return Err("拒绝写入 NaN/Inf".into());
+            }
+            Ok(v.to_le_bytes().to_vec())
+        }
+        "u8" => Ok((u8::try_from(parse_int_literal(value_text)?)
+            .map_err(|_| "超出 u8 范围 (0..255)")?)
+        .to_le_bytes()
+        .to_vec()),
+        "i8" => Ok((i8::try_from(parse_int_literal(value_text)?)
+            .map_err(|_| "超出 i8 范围 (-128..127)")?)
+        .to_le_bytes()
+        .to_vec()),
+        "u16" => Ok((u16::try_from(parse_int_literal(value_text)?)
+            .map_err(|_| "超出 u16 范围")?)
+        .to_le_bytes()
+        .to_vec()),
+        "i16" => Ok((i16::try_from(parse_int_literal(value_text)?)
+            .map_err(|_| "超出 i16 范围")?)
+        .to_le_bytes()
+        .to_vec()),
+        "u32" => Ok((u32::try_from(parse_int_literal(value_text)?)
+            .map_err(|_| "超出 u32 范围")?)
+        .to_le_bytes()
+        .to_vec()),
+        "i32" => Ok((i32::try_from(parse_int_literal(value_text)?)
+            .map_err(|_| "超出 i32 范围")?)
+        .to_le_bytes()
+        .to_vec()),
+        "u64" => Ok((u64::try_from(parse_int_literal(value_text)?)
+            .map_err(|_| "超出 u64 范围")?)
+        .to_le_bytes()
+        .to_vec()),
+        "i64" => Ok((i64::try_from(parse_int_literal(value_text)?)
+            .map_err(|_| "超出 i64 范围")?)
+        .to_le_bytes()
+        .to_vec()),
+        _ => Err(format!("不支持的写入类型: {dtype}")),
+    }
+}
+
+pub(crate) fn encode_bitfield_write(
+    existing: &[u8],
+    bit_offset: u8,
+    bit_size: u8,
+    value_text: &str,
+) -> Result<Vec<u8>, String> {
+    if bit_size == 0 || (bit_offset as usize + bit_size as usize) > existing.len() * 8 {
+        return Err("位域偏移或宽度越界".into());
+    }
+    let val = parse_int_literal(value_text)?;
+    let mut word = 0u64;
+    for (i, &b) in existing.iter().enumerate() {
+        word |= (b as u64) << (i * 8);
+    }
+    let mask = if bit_size >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bit_size) - 1
+    };
+    let shifted = ((val as u64) & mask) << bit_offset;
+    let updated = (word & !(mask << bit_offset)) | shifted;
+    Ok(updated.to_le_bytes()[..existing.len()].to_vec())
+}
+
+#[test]
+fn write_encoders_handle_scalars_and_bitfields() {
+    assert_eq!(encode_scalar_write("u32", "0x12345678").unwrap(), [0x78, 0x56, 0x34, 0x12]);
+    assert_eq!(encode_scalar_write("i16", "-5").unwrap(), (-5i16).to_le_bytes());
+    assert_eq!(encode_scalar_write("f32", "1.5").unwrap(), 1.5f32.to_le_bytes());
+    assert!(encode_scalar_write("f32", "NaN").is_err());
+    assert!(encode_scalar_write("u8", "300").is_err());
+    // Bitfield RMW: bits [4..8) inside 0xAB -> replace nibble 0xA with 0x5 -> 0x5B
+    assert_eq!(encode_bitfield_write(&[0xAB], 4, 4, "0b0101").unwrap(), vec![0x5B]);
 }
 
 #[test]

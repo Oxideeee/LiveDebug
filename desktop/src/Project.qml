@@ -240,6 +240,44 @@ ApplicationWindow {
         notice = "已添加手动地址 " + entry.name
     }
     Dialog {
+        id: writeVarDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        title: "在线写入真机变量"
+        modal: true
+        property var targetWatch: null
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            const w = targetWatch
+            if (!w) return
+            const addr = typeof w.addr === "number" ? w.addr : parseInt(String(w.addr || "0"), 16)
+            const err = root.recording.writeVariable(
+                addr,
+                String(w.dtype || "u32"),
+                Number(w.bit_offset || 0),
+                Number(w.bit_size || 0),
+                writeVarValue.text
+            )
+            root.notice = err ? ("写入失败 · " + err) : ("已写入 " + (w.name || "") + " = " + writeVarValue.text)
+        }
+        ColumnLayout {
+            spacing: 8
+            Label {
+                text: writeVarDialog.targetWatch
+                    ? (writeVarDialog.targetWatch.name + "  (" + root.typeLabel(writeVarDialog.targetWatch) + ")")
+                    : ""
+                color: "#62dfce"
+            }
+            TextField {
+                id: writeVarValue
+                Layout.fillWidth: true
+                placeholderText: "支持十进制、0x十六进制、0b二进制或浮点数"
+                selectByMouse: true
+                onAccepted: writeVarDialog.accept()
+            }
+        }
+    }
+    Dialog {
         id: manualWatchDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -785,8 +823,15 @@ ApplicationWindow {
         id: monitorDialog
         anchors.centerIn: parent
         modal: true
-        width: Math.min(490, root.width-32)
+        width: Math.min(520, root.width-32)
         title: "启动采集"
+        property var detectedProbes: []
+        function refreshProbes() {
+            detectedProbes = JSON.parse(root.recording.discoverProbes())
+            if (detectedProbes.length > 0 && !probeSerial.text.trim()) {
+                probeSerial.text = detectedProbes[0].serial || ""
+            }
+        }
         contentItem: ColumnLayout {
             spacing: 12
             Label {
@@ -803,13 +848,33 @@ ApplicationWindow {
             ComboBox {
                 id: backendChoice
                 Layout.fillWidth: true
-                model: ["模拟采集", "J-Link · SWD 只读"]
+                model: ["模拟采集", "J-Link · SWD 连接"]
+            }
+            RowLayout {
+                visible: backendChoice.currentIndex === 1
+                Layout.fillWidth: true
+                ComboBox {
+                    id: detectedProbeBox
+                    Layout.fillWidth: true
+                    model: monitorDialog.detectedProbes.length > 0
+                        ? monitorDialog.detectedProbes.map(p => p.label)
+                        : ["未检测到 USB J-Link（可手动输入序列号）"]
+                    enabled: monitorDialog.detectedProbes.length > 0
+                    onActivated: i => {
+                        const p = monitorDialog.detectedProbes[i]
+                        if (p && p.serial) probeSerial.text = p.serial
+                    }
+                }
+                Button {
+                    text: "刷新探针"
+                    onClicked: monitorDialog.refreshProbes()
+                }
             }
             Label {
                 visible: backendChoice.currentIndex === 1
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "仅支持 STM32F407IG 主 SRAM。请确认目标板与 ELF 一致，且探针未被其他程序占用。"
+                text: "已支持自动发现 J-Link 并合并相邻 SRAM 块高速采样。请确认目标板与 ELF 一致，且探针未被其他程序占用。"
             }
             TextField {
                 id: probeSerial
@@ -822,12 +887,15 @@ ApplicationWindow {
         footer: DialogButtonBox {
             Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
             Button {
-                text: backendChoice.currentIndex === 0 ? "启动模拟" : "只读连接"
+                text: backendChoice.currentIndex === 0 ? "启动模拟" : "连接探针"
                 enabled: backendChoice.currentIndex === 0 || (probeSerial.acceptableInput && Number(probeSerial.text)>0 && Number(probeSerial.text)<=4294967295)
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
             }
         }
-        onOpened: backendChoice.currentIndex = 0
+        onOpened: {
+            backendChoice.currentIndex = 0
+            refreshProbes()
+        }
         onAccepted: root.launchMonitor(backendChoice.currentIndex === 0 ? "demo" : "jlink:"+probeSerial.text)
     }
     function currentEdits() {
@@ -1117,15 +1185,59 @@ ApplicationWindow {
                 }
                 color: "#acbdd5"
             }
+            property bool hardwarePaused: false
+            property bool writeUnlocked: false
             Button {
                 visible: root.live && !root.replay
                 enabled: !root.failure
                 text: root.collecting ? "停止" : "运行"
                 onClicked: {
                     root.collecting = !root.collecting
-                    if (root.collecting) root.followLatest()
+                    if (root.collecting) {
+                        parent.hardwarePaused = false
+                        root.followLatest()
+                    }
                     root.recording.run(root.collecting)
                     ++root.tick
+                }
+            }
+            Button {
+                visible: root.live && !root.replay && root.collecting
+                enabled: !root.failure
+                text: parent.hardwarePaused ? "继续" : "暂停"
+                ToolTip.visible: hovered
+                ToolTip.text: root.recording.isHardware() ? "暂停采集并暂停 MCU 内核（继续后无缝补偿时间轴）" : "暂停/继续采集"
+                onClicked: {
+                    const next = !parent.hardwarePaused
+                    const err = root.recording.setPaused(next)
+                    if (err) root.notice = "暂停切换失败 · " + err
+                    else {
+                        parent.hardwarePaused = next
+                        root.notice = next ? "已暂停采集" : "已恢复采集"
+                    }
+                }
+            }
+            Button {
+                visible: root.live && !root.replay && root.recording.isHardware()
+                enabled: !root.failure
+                text: "复位 ▾"
+                onClicked: resetMenu.popup()
+                Menu {
+                    id: resetMenu
+                    MenuItem {
+                        text: "运行复位 (Reset & Run)"
+                        onTriggered: {
+                            const err = root.recording.resetTarget(false)
+                            root.notice = err ? ("复位失败 · " + err) : "已执行目标板运行复位"
+                        }
+                    }
+                    MenuItem {
+                        text: "复位并暂停 (Reset & Halt)"
+                        onTriggered: {
+                            const err = root.recording.resetTarget(true)
+                            root.notice = err ? ("复位失败 · " + err) : "已执行目标板复位并暂停"
+                        }
+                    }
                 }
             }
             RecordButton {
@@ -1187,6 +1299,15 @@ ApplicationWindow {
                 text: "监听ELF"
                 palette.windowText: "#acbdd5"
                 onToggled: root.autoReloadElf = checked
+            }
+            CheckBox {
+                id: writeUnlockBox
+                visible: tabs.currentIndex === 0 && root.recording.isHardware()
+                checked: false
+                text: "允许写入"
+                palette.windowText: checked ? "#ffb46a" : "#acbdd5"
+                ToolTip.visible: hovered
+                ToolTip.text: "安全锁：勾选后才允许通过 SWD 在线修改真机变量"
             }
             Button {
                 visible: tabs.currentIndex === 0
@@ -3153,6 +3274,16 @@ ApplicationWindow {
                         HoverHandler { id: valueHover }
                         ToolTip.visible: valueHover.hovered
                         ToolTip.text: valueHover.hovered ? root.valueText(modelData,watchRow.samples,false) : ""
+                    }
+                    ToolButton {
+                        visible: tabs.currentIndex === 0 && root.recording.isHardware() && writeUnlockBox.checked &&
+                                 !modelData.is_struct && Number(modelData.count || 1) === 1
+                        text: "写入"
+                        onClicked: {
+                            writeVarDialog.targetWatch = modelData
+                            writeVarValue.text = watchRow.displayValue
+                            writeVarDialog.open()
+                        }
                     }
                     ToolButton {
                         visible: !!modelData.decl_file && modelData.decl_line > 0 && !modelData.missingDecl

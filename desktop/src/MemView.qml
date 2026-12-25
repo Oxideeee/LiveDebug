@@ -60,21 +60,22 @@ ColumnLayout {
         lastRawHex = ""
         refreshMemory()
     }
+    readonly property bool liveReadable: demoMode || (!!backend && backend.isHardware())
     function refreshMemory() {
-        if (!demoMode) {
+        if (!liveReadable) {
             rows = []
-            statusText = "离线或真机只读模式（真机任意内存页读取需另行接入）"
+            statusText = "离线浏览模式（连接模拟或真机探针后可读取内存页）"
             return
         }
-        const elapsed = backend.start() + backend.duration()
-        const res = JSON.parse(backend.readDemoMemory(baseAddr, pageSize, unitBytes, elapsed, lastRawHex))
+        const res = JSON.parse(backend.readMemoryPage(baseAddr, pageSize, unitBytes, lastRawHex))
         if (!res.ok) {
             statusText = res.error || "读取失败"
             return
         }
         lastRawHex = res.raw_hex || ""
         rows = res.rows || []
-        statusText = formatAddr(baseAddr) + " .. " + formatAddr((baseAddr + pageSize - 1) >>> 0) +
+        statusText = (backend.isHardware() ? "[SWD] " : "") +
+                     formatAddr(baseAddr) + " .. " + formatAddr((baseAddr + pageSize - 1) >>> 0) +
                      "  (" + pageSize + " B · " + (unitBytes * 8) + "-bit LE)"
     }
     function exportTo(url) {
@@ -86,7 +87,7 @@ ColumnLayout {
     Timer {
         interval: 250
         repeat: true
-        running: view.visible && view.demoMode && view.collecting && view.autoRefresh
+        running: view.visible && view.liveReadable && view.collecting && view.autoRefresh
         onTriggered: view.refreshMemory()
     }
 
@@ -174,7 +175,7 @@ ColumnLayout {
             }
         }
         CheckBox {
-            visible: view.demoMode
+            visible: view.liveReadable
             text: "自动"
             checked: view.autoRefresh
             palette.windowText: "#acbdd5"
@@ -182,7 +183,7 @@ ColumnLayout {
         }
         Button {
             text: "刷新"
-            enabled: view.demoMode
+            enabled: view.liveReadable
             onClicked: view.refreshMemory()
         }
         Button {

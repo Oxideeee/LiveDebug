@@ -1,13 +1,126 @@
-//! Single-session, read-only SEGGER backend. The worker owns all SDK calls.
-use crate::{recording::Recording, stream::Stream, watch::Plan};
+//! Single-session SEGGER J-Link backend with USB probe discovery, coalesced SWD polling,
+//! and side-channel memory/core operations (SVD, Memory Hex, HardFault, Write, Halt/Resume/Reset).
+use crate::{
+    recording::Recording,
+    stream::{ProbeOp, Stream},
+    watch::Plan,
+};
 use libloading::Library;
-use std::ffi::c_char;
+use serde_json::json;
+use std::ffi::{c_char, CString};
 
-type Read = unsafe extern "C" fn(u32, u32, *mut u8, u32) -> i32;
+type ReadFn = unsafe extern "C" fn(u32, u32, *mut u8, u32) -> i32;
+type WriteFn = unsafe extern "C" fn(u32, u32, *const u8) -> i32;
+type ReadRegFn = unsafe extern "C" fn(u32) -> u32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct JLinkConnectInfo {
+    serial_number: u32,
+    connection: u8,
+    usb_addr: u32,
+    ip_addr: [u8; 16],
+    time: i32,
+    time_us: u64,
+    hw_version: u32,
+    mac_addr: [u8; 6],
+    product: [u8; 32],
+    nickname: [u8; 32],
+    fw_string: [u8; 112],
+    is_dhcp: u8,
+    is_dhcp_valid: u8,
+    num_ip: u8,
+    num_ip_valid: u8,
+    padding: [u8; 34],
+}
+
+impl Default for JLinkConnectInfo {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+fn load_jlink_library() -> Result<Library, String> {
+    let candidates = [
+        "/opt/SEGGER/JLink/libjlinkarm.so",
+        "/usr/lib/libjlinkarm.so",
+        "libjlinkarm.so",
+    ];
+    let mut last_err = String::new();
+    for path in candidates {
+        match unsafe { Library::new(path) } {
+            Ok(lib) => return Ok(lib),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!("无法加载 SEGGER J-Link 动态库: {last_err}"))
+}
+
+/// Discover connected USB SEGGER J-Link probes without opening an exclusive debug session.
+pub fn discover_probes() -> String {
+    let mut probes = Vec::new();
+    if let Ok(lib) = load_jlink_library() {
+        unsafe {
+            if let Ok(get_list) = lib.get::<unsafe extern "C" fn(i32, *mut JLinkConnectInfo, i32) -> i32>(
+                b"JLINKARM_EMU_GetList",
+            ) {
+                let mut infos = [JLinkConnectInfo::default(); 16];
+                let count = get_list(1, infos.as_mut_ptr(), infos.len() as i32);
+                if count > 0 {
+                    for info in infos.iter().take((count as usize).min(infos.len())) {
+                        if info.serial_number == 0 {
+                            continue;
+                        }
+                        let prod_end = info
+                            .product
+                            .iter()
+                            .position(|&b| b == 0)
+                            .unwrap_or(info.product.len());
+                        let product = String::from_utf8_lossy(&info.product[..prod_end])
+                            .trim()
+                            .to_owned();
+                        let label = if product.is_empty() {
+                            format!("J-Link #{}", info.serial_number)
+                        } else {
+                            format!("{product} (#{})", info.serial_number)
+                        };
+                        probes.push(json!({
+                            "driver": "jlink",
+                            "serial": info.serial_number.to_string(),
+                            "mode": format!("jlink:{}", info.serial_number),
+                            "label": label,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(feature = "probe-rs")]
+    {
+        for p in probe_rs::probe::list::Lister::new().list_all() {
+            let serial = p.serial_number.unwrap_or_default();
+            let id = format!("{:04x}:{:04x}:{}", p.vendor_id, p.product_id, serial);
+            probes.push(json!({
+                "driver": "probe-rs",
+                "serial": serial,
+                "mode": id,
+                "label": format!("{} ({:04X}:{:04X})", p.identifier, p.vendor_id, p.product_id),
+            }));
+        }
+    }
+    json!(probes).to_string()
+}
+
 struct Link {
     _library: Library,
     close: unsafe extern "C" fn(),
-    read: Read,
+    read: ReadFn,
+    write: WriteFn,
+    halt: unsafe extern "C" fn() -> i8,
+    go: unsafe extern "C" fn(),
+    reset: unsafe extern "C" fn() -> i32,
+    reset_no_halt: Option<unsafe extern "C" fn()>,
+    read_reg: Option<ReadRegFn>,
 }
 impl Drop for Link {
     fn drop(&mut self) {
@@ -16,13 +129,25 @@ impl Drop for Link {
     }
 }
 
+fn sanitize_device(device: &str) -> String {
+    let clean: String = device
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .collect();
+    if clean.is_empty() {
+        "STM32F407IG".into()
+    } else {
+        clean
+    }
+}
+
 impl Link {
-    fn open(serial: u32) -> Result<Self, String> {
+    fn open(serial: u32, device: &str, speed_khz: u32) -> Result<Self, String> {
         // Signatures follow the SEGGER JLinkARM API used by the existing backend.
         // Load every entry point before opening, then use Drop on all error paths.
         unsafe {
-            let lib =
-                Library::new("/opt/SEGGER/JLink/libjlinkarm.so").map_err(|e| e.to_string())?;
+            let lib = load_jlink_library()?;
             macro_rules! api {
                 ($name:literal,$ty:ty) => {
                     *lib.get::<$ty>(concat!("JLINKARM_", $name).as_bytes())
@@ -39,7 +164,17 @@ impl Link {
                 unsafe extern "C" fn(*const c_char, *mut c_char, i32) -> i32
             );
             let connect = api!("Connect", unsafe extern "C" fn() -> i32);
-            let read = api!("ReadMemEx", Read);
+            let read = api!("ReadMemEx", ReadFn);
+            let write = api!("WriteMem", WriteFn);
+            let halt = api!("Halt", unsafe extern "C" fn() -> i8);
+            let go = api!("Go", unsafe extern "C" fn());
+            let reset = api!("Reset", unsafe extern "C" fn() -> i32);
+            let reset_no_halt = lib
+                .get::<unsafe extern "C" fn()>(b"JLINKARM_ResetNoHalt")
+                .ok()
+                .map(|s| *s);
+            let read_reg = lib.get::<ReadRegFn>(b"JLINKARM_ReadReg").ok().map(|s| *s);
+
             if select(serial) < 0 {
                 return Err("J-Link serial not found".into());
             }
@@ -48,6 +183,12 @@ impl Link {
                 _library: lib,
                 close,
                 read,
+                write,
+                halt,
+                go,
+                reset,
+                reset_no_halt,
+                read_reg,
             };
             if !error.is_null() {
                 return Err("J-Link open failed".into());
@@ -55,18 +196,25 @@ impl Link {
             if tif(1) != 0 {
                 return Err("SWD unavailable".into());
             }
+            let dev = sanitize_device(device);
+            let cmd = CString::new(format!("Device = {dev}")).map_err(|e| e.to_string())?;
             let mut msg = [0 as c_char; 512];
-            if command(c"Device = STM32F407IG".as_ptr(), msg.as_mut_ptr(), 512) < 0 || msg[0] != 0 {
-                return Err("J-Link rejected target selection".into());
+            if command(cmd.as_ptr(), msg.as_mut_ptr(), 512) < 0 || msg[0] != 0 {
+                return Err(format!("J-Link rejected target selection ({dev})"));
             }
-            speed(4000);
+            let khz = speed_khz.clamp(100, 12000);
+            speed(khz);
             if connect() < 0 {
                 return Err("J-Link attach failed".into());
             }
-            let mut id = [0; 4];
-            link.read_exact(0xe0042000, &mut id)?;
-            if u32::from_le_bytes(id) & 0xfff != 0x413 {
-                return Err("unexpected DBGMCU ID".into());
+            // Re-apply SWD speed after Connect (matching HANDOVER §3 #6 fix).
+            speed(khz);
+            if dev.eq_ignore_ascii_case("STM32F407IG") {
+                let mut id = [0; 4];
+                link.read_exact(0xe0042000, &mut id)?;
+                if u32::from_le_bytes(id) & 0xfff != 0x413 {
+                    return Err("unexpected DBGMCU ID".into());
+                }
             }
             Ok(link)
         }
@@ -85,6 +233,87 @@ impl Link {
         }
         Ok(())
     }
+    fn write_exact(&self, address: u32, data: &[u8]) -> Result<(), String> {
+        let len = u32::try_from(data.len()).map_err(|e| e.to_string())?;
+        let n = unsafe { (self.write)(address, len, data.as_ptr()) };
+        if n < 0 {
+            return Err(format!("J-Link write at {address:#x} failed ({n})"));
+        }
+        Ok(())
+    }
+    fn handle_op(&self, op: ProbeOp) {
+        match op {
+            ProbeOp::ReadMem { addr, len, reply } => {
+                let mut buf = vec![0u8; len.clamp(1, 4096)];
+                let res = self.read_exact(addr, &mut buf).map(|_| buf);
+                let _ = reply.send(res);
+            }
+            ProbeOp::WriteMem { addr, data, reply } => {
+                let _ = reply.send(self.write_exact(addr, &data));
+            }
+            ProbeOp::Halt { reply } => {
+                let rc = unsafe { (self.halt)() };
+                let _ = reply.send(if rc >= 0 {
+                    Ok(())
+                } else {
+                    Err(format!("J-Link halt failed ({rc})"))
+                });
+            }
+            ProbeOp::Resume { reply } => {
+                unsafe { (self.go)() };
+                let _ = reply.send(Ok(()));
+            }
+            ProbeOp::Reset { halt, reply } => {
+                let res = if !halt {
+                    if let Some(rnh) = self.reset_no_halt {
+                        unsafe { rnh() };
+                        Ok(())
+                    } else {
+                        let rc = unsafe { (self.reset)() };
+                        if rc >= 0 {
+                            unsafe { (self.go)() };
+                            Ok(())
+                        } else {
+                            Err(format!("J-Link reset failed ({rc})"))
+                        }
+                    }
+                } else {
+                    let rc = unsafe { (self.reset)() };
+                    if rc >= 0 {
+                        Ok(())
+                    } else {
+                        Err(format!("J-Link reset-halt failed ({rc})"))
+                    }
+                };
+                let _ = reply.send(res);
+            }
+            ProbeOp::ReadCoreRegs { reply } => {
+                let Some(read_reg) = self.read_reg else {
+                    let _ = reply.send(Err("JLINKARM_ReadReg unavailable".into()));
+                    return;
+                };
+                // ARM Cortex-M J-Link register indices: 0..12=R0..R12, 13=SP, 14=LR, 15=PC, 16=xPSR, 17=MSP, 18=PSP
+                let mapping = [
+                    (0u32, "R0"),
+                    (1, "R1"),
+                    (2, "R2"),
+                    (3, "R3"),
+                    (12, "R12"),
+                    (13, "SP"),
+                    (14, "LR"),
+                    (15, "PC"),
+                    (16, "xPSR"),
+                    (17, "MSP"),
+                    (18, "PSP"),
+                ];
+                let regs: Vec<(String, u32)> = mapping
+                    .iter()
+                    .map(|&(idx, name)| (name.to_owned(), unsafe { read_reg(idx) }))
+                    .collect();
+                let _ = reply.send(Ok(regs));
+            }
+        }
+    }
 }
 
 pub fn validate(plan: &Plan, serial: &str) -> Result<u32, String> {
@@ -98,15 +327,48 @@ pub fn validate(plan: &Plan, serial: &str) -> Result<u32, String> {
 
 pub fn monitor(mut plan: Plan, serial: &str) -> Result<Recording, String> {
     let serial = validate(&plan, serial)?;
-    let mut session = None;
+    let device = plan.device.clone();
     let names = plan.names.clone();
-    let stream = Stream::unpaced(move |_| {
-        if session.is_none() {
-            session = Some(Link::open(serial)?);
-        }
-        let link = session.as_ref().unwrap();
-        plan.sample_coalesced(|addr, out| link.read_exact(addr, out))
-    });
+    let session = std::sync::Arc::new(std::sync::Mutex::new(None::<Link>));
+    let sample_sess = session.clone();
+    let op_sess = session;
+    let op_device = device.clone();
+    let stream = Stream::hardware_unpaced(
+        move |_| {
+            let mut guard = sample_sess.lock().unwrap();
+            if guard.is_none() {
+                *guard = Some(Link::open(serial, &device, 4000)?);
+            }
+            let link = guard.as_ref().unwrap();
+            plan.sample_coalesced(|addr, out| link.read_exact(addr, out))
+        },
+        move |op| {
+            let mut guard = op_sess.lock().unwrap();
+            if guard.is_none() {
+                if let Ok(link) = Link::open(serial, &op_device, 4000) {
+                    *guard = Some(link);
+                }
+            }
+            if let Some(link) = guard.as_ref() {
+                link.handle_op(op);
+            } else {
+                match op {
+                    ProbeOp::ReadMem { reply, .. } => {
+                        let _ = reply.send(Err("J-Link 未连接".into()));
+                    }
+                    ProbeOp::WriteMem { reply, .. }
+                    | ProbeOp::Halt { reply }
+                    | ProbeOp::Resume { reply }
+                    | ProbeOp::Reset { reply, .. } => {
+                        let _ = reply.send(Err("J-Link 未连接".into()));
+                    }
+                    ProbeOp::ReadCoreRegs { reply } => {
+                        let _ = reply.send(Err("J-Link 未连接".into()));
+                    }
+                }
+            }
+        },
+    );
     Ok(Recording::streaming(names, stream))
 }
 
@@ -123,4 +385,93 @@ fn preflight_checks_serial_and_target_without_opening_usb() {
     plan.device = "STM32F407IG".into();
     plan.regions[0].address = 0x2001fffe;
     assert!(validate(&plan, "1234").is_err());
+}
+
+#[test]
+#[ignore = "requires connected SEGGER J-Link + STM32F407IG HeavyEngineer_Gimbal target"]
+fn real_hardware_readonly_smoke() {
+    let probes: serde_json::Value = serde_json::from_str(&discover_probes()).unwrap();
+    let arr = probes.as_array().expect("probes array");
+    assert!(!arr.is_empty(), "expected at least one connected J-Link");
+    let serial = arr[0]["serial"].as_str().unwrap().to_owned();
+    eprintln!("Discovered probe: {}", arr[0]);
+
+    let elf_path = std::env::var("LIVEDEBUG_TEST_ELF").unwrap_or_else(|_| {
+        "/home/oxide/桌面/DTS2027-HeavyEngineer/HeavyEngineer_Gimbal/Debug/HeavyEngineer_Gimbal.elf"
+            .into()
+    });
+    let loaded = crate::project::load(std::path::Path::new(&elf_path)).expect("load ELF");
+    let mut doc: serde_json::Value = serde_json::from_str(&loaded).unwrap();
+    let syms = doc["symbols"].as_array().unwrap().clone();
+    let wanted: Vec<_> = ["uwTick", "CYCCNT_LAST", "SysTick_Cnt"]
+        .into_iter()
+        .filter_map(|name| {
+            syms.iter().find(|s| {
+                s["name"].as_str() == Some(name) && !s["member"].as_bool().unwrap_or(false)
+            })
+        })
+        .cloned()
+        .collect();
+    assert!(!wanted.is_empty(), "expected uwTick or similar symbol in ELF");
+    doc["profile"]["target"]["device"] = serde_json::json!("STM32F407IG");
+    doc["profile"]["watch"] = serde_json::json!(wanted
+        .iter()
+        .map(|s| serde_json::json!({
+            "name": s["name"],
+            "addr": s["addr"],
+            "size": s["size"],
+            "dtype": s["dtype"],
+            "count": 1,
+        }))
+        .collect::<Vec<_>>());
+
+    let plan = Plan::project(&doc.to_string()).expect("build watch plan");
+    let mut rec = monitor(plan, &serial).expect("open J-Link monitor");
+    assert!(rec.is_hardware());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(450);
+    while std::time::Instant::now() < deadline {
+        let err = rec.pump();
+        assert!(err.is_empty(), "stream error: {err}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let hz = rec.rate();
+    let mid = rec.at(0, 0.6);
+    let last = rec.at(0, 1.0);
+    eprintln!(
+        "Hardware SWD rate={hz:.1} Hz, {} mid={mid} last={last}",
+        rec.names()[0]
+    );
+    assert!(hz > 10.0, "expected >10 Hz sampling, got {hz}");
+    assert!(
+        mid.is_finite() && last.is_finite() && last >= mid,
+        "expected monotonic tick: {mid} -> {last}"
+    );
+
+    // Non-invasive SVD read: RCC.CR (0x40023800), RCC.CFGR (0x40023808)
+    let svd_json = rec.read_svd_registers("[1073887232,1073887240]");
+    let svd_map: serde_json::Value = serde_json::from_str(&svd_json).unwrap();
+    let rcc_cr = svd_map["1073887232"].as_u64().expect("RCC.CR read") as u32;
+    let rcc_cfgr = svd_map["1073887240"].as_u64().expect("RCC.CFGR read") as u32;
+    eprintln!("Real RCC.CR=0x{rcc_cr:08X} RCC.CFGR=0x{rcc_cfgr:08X}");
+    assert_ne!(rcc_cr, 0, "RCC.CR should be non-zero on running STM32F407");
+
+    // Real SRAM Memory Hex Dump read (0x20000000, 256 B)
+    let mem: serde_json::Value =
+        serde_json::from_str(&rec.read_memory_page(0x2000_0000, 256, 4, "")).unwrap();
+    assert_eq!(mem["ok"], true);
+    assert_eq!(mem["page_size"], 256);
+    assert_eq!(mem["rows"].as_array().unwrap().len(), 16);
+
+    // Non-invasive SCB HardFault check (allow_halt = false -> never pauses target!)
+    let fault: serde_json::Value = serde_json::from_str(&rec.diagnose_live_fault(
+        &elf_path,
+        &elf_path,
+        "STM32F407IG",
+        "healthy",
+        false,
+    ))
+    .unwrap();
+    eprintln!("Real SCB Fault check: summary={}, vect={}", fault["summary"], fault["vect_name"]);
+    assert_eq!(fault["ok"], true);
+    assert_eq!(fault["in_fault"], false);
 }

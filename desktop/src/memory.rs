@@ -45,7 +45,7 @@ pub fn demo_bytes(base_addr: u32, size: usize, elapsed_s: f64) -> Vec<u8> {
     buf
 }
 
-fn format_rows(base_addr: u32, bytes: &[u8], prev: &[u8], unit_bytes: usize) -> Vec<Value> {
+pub(crate) fn format_rows(base_addr: u32, bytes: &[u8], prev: &[u8], unit_bytes: usize) -> Vec<Value> {
     let unit = match unit_bytes {
         2 => 2,
         4 => 4,
@@ -87,7 +87,7 @@ fn format_rows(base_addr: u32, bytes: &[u8], prev: &[u8], unit_bytes: usize) -> 
     rows
 }
 
-fn parse_hex_bytes(hex: &str) -> Vec<u8> {
+pub(crate) fn parse_hex_bytes(hex: &str) -> Vec<u8> {
     let bytes = hex.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
     for pair in bytes.as_chunks::<2>().0 {
@@ -100,7 +100,7 @@ fn parse_hex_bytes(hex: &str) -> Vec<u8> {
     out
 }
 
-fn encode_hex_bytes(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
         use std::fmt::Write as _;
