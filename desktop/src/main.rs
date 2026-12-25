@@ -8,8 +8,6 @@ use config::{
 mod code;
 #[path = "../../native/src/dwarf.rs"]
 mod dwarf;
-#[path = "../../native/src/envelope.rs"]
-mod envelope;
 mod fault;
 use fault::diagnose_demo;
 mod http_bridge;

@@ -122,8 +122,9 @@ impl Recording {
             let factor = item["scale"].as_f64().unwrap_or(1.);
             let left = a.min(b);
             let right = a.max(b);
-            let begin = c.t.partition_point(|&t| t < left);
-            let end = c.t.partition_point(|&t| t <= right);
+            let ts = c.times(&self.shared_t);
+            let begin = ts.partition_point(|&t| t < left);
+            let end = ts.partition_point(|&t| t <= right);
             let mut samples: Vec<_> = c
                 .archive
                 .range(left, right)
@@ -133,7 +134,7 @@ impl Recording {
                 .collect();
             let archived = !samples.is_empty();
             samples.extend(
-                c.t[begin..end]
+                ts[begin..end]
                     .iter()
                     .zip(&c.y[begin..end])
                     .filter(|(_, v)| v.is_finite())

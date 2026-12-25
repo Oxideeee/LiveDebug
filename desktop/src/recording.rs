@@ -1,27 +1,140 @@
 mod archive;
 pub(crate) mod fit;
 mod interval;
+mod mipmap;
 pub(crate) mod spectrum;
 mod xy;
-use crate::{envelope, ffi::Point};
+use crate::ffi::Point;
 
 #[derive(Default)]
 struct Channel {
     archive: archive::Archive,
     extrema: Option<(f64, f64)>,
     name: String,
-    t: Vec<f64>,
+    /// When true, timestamps live in `Recording::shared_t[t_offset..t_offset + y.len()]`.
+    synced: bool,
+    t_offset: usize,
+    t_own: Vec<f64>,
     y: Vec<f64>,
+    mip: mipmap::MipMap,
 }
 
 impl Channel {
-    fn push(&mut self, t: f64, value: f64) {
+    fn new_synced(name: String, t_offset: usize, shared_origin: usize) -> Self {
+        let head = (mipmap::MIP_STRIDE - ((shared_origin + t_offset) % mipmap::MIP_STRIDE))
+            % mipmap::MIP_STRIDE;
+        let mip = mipmap::MipMap {
+            head_offset: head,
+            ..Default::default()
+        };
+        Self {
+            archive: Default::default(),
+            extrema: None,
+            name,
+            synced: true,
+            t_offset,
+            t_own: Vec::new(),
+            y: Vec::new(),
+            mip,
+        }
+    }
+
+    #[inline]
+    fn times<'a>(&'a self, shared_t: &'a [f64]) -> &'a [f64] {
+        if self.synced {
+            let end = self.t_offset + self.y.len();
+            debug_assert!(end <= shared_t.len());
+            &shared_t[self.t_offset..end]
+        } else {
+            &self.t_own
+        }
+    }
+
+    #[inline]
+    fn push_synced(&mut self, value: f64) {
+        debug_assert!(self.synced);
         if value.is_finite() {
             let (lo, hi) = self.extrema.unwrap_or((value, value));
             self.extrema = Some((lo.min(value), hi.max(value)));
         }
-        self.t.push(t);
         self.y.push(value);
+        self.mip.on_push(&self.y);
+    }
+
+    #[inline]
+    fn push_owned(&mut self, t: f64, value: f64) {
+        debug_assert!(!self.synced);
+        if value.is_finite() {
+            let (lo, hi) = self.extrema.unwrap_or((value, value));
+            self.extrema = Some((lo.min(value), hi.max(value)));
+        }
+        self.t_own.push(t);
+        self.y.push(value);
+        self.mip.on_push(&self.y);
+    }
+
+    fn detach_times(&mut self, shared_t: &[f64]) {
+        if self.synced {
+            let end = self.t_offset + self.y.len();
+            self.t_own.clear();
+            self.t_own.extend_from_slice(&shared_t[self.t_offset..end]);
+            self.synced = false;
+            self.t_offset = 0;
+        }
+    }
+
+    #[inline]
+    fn push_at(
+        &mut self,
+        t: f64,
+        value: f64,
+        shared_t: &[f64],
+        shared_origin: usize,
+        shared_idx: usize,
+    ) {
+        if self.synced {
+            if self.y.is_empty() {
+                self.t_offset = shared_idx;
+                let head = (mipmap::MIP_STRIDE
+                    - ((shared_origin + shared_idx) % mipmap::MIP_STRIDE))
+                    % mipmap::MIP_STRIDE;
+                self.mip.clear_with_head(head);
+                self.push_synced(value);
+                return;
+            }
+            if self.t_offset + self.y.len() == shared_idx {
+                self.push_synced(value);
+                return;
+            }
+            self.detach_times(shared_t);
+        }
+        self.push_owned(t, value);
+    }
+
+    fn clear_data(&mut self) {
+        self.archive = Default::default();
+        self.extrema = None;
+        self.t_own.clear();
+        self.t_offset = 0;
+        self.synced = true;
+        self.y.clear();
+        self.mip.clear_with_head(0);
+    }
+
+    #[cfg(test)]
+    fn set_owned_samples(&mut self, t: Vec<f64>, y: Vec<f64>) {
+        self.synced = false;
+        self.t_offset = 0;
+        self.t_own = t;
+        self.y = y;
+        self.extrema = None;
+        for &v in &self.y {
+            if v.is_finite() {
+                let (lo, hi) = self.extrema.unwrap_or((v, v));
+                self.extrema = Some((lo.min(v), hi.max(v)));
+            }
+        }
+        self.mip.rebuild(0, &self.y);
     }
 }
 
@@ -31,7 +144,12 @@ struct Magnitude {
 }
 
 impl Magnitude {
-    fn plan(channels: &[Channel], watches: &[serde_json::Value]) -> Vec<Self> {
+    fn plan(
+        channels: &[Channel],
+        watches: &[serde_json::Value],
+        shared_len: usize,
+        shared_origin: usize,
+    ) -> Vec<Self> {
         let mut columns = std::collections::HashMap::new();
         for (i, c) in channels.iter().enumerate() {
             let key = c.name.strip_prefix("[模拟] ").unwrap_or(&c.name);
@@ -58,16 +176,20 @@ impl Magnitude {
                     .collect::<Option<Vec<_>>>()?;
                 Some(Self {
                     indices,
-                    data: Channel {
-                        name: name.to_owned(),
-                        ..Default::default()
-                    },
+                    data: Channel::new_synced(name.to_owned(), shared_len, shared_origin),
                 })
             })
             .collect()
     }
     // Never combine samples from different rows, even with duplicate timestamps.
-    fn append(&mut self, t: f64, row: &[f64]) {
+    fn append(
+        &mut self,
+        t: f64,
+        shared_t: &[f64],
+        shared_origin: usize,
+        shared_idx: usize,
+        row: &[f64],
+    ) {
         let mut norm = 0_f64;
         for &i in &self.indices {
             let Some(&v) = row.get(i) else { return };
@@ -77,7 +199,8 @@ impl Magnitude {
             norm = norm.hypot(v);
         }
         if norm.is_finite() {
-            self.data.push(t, norm);
+            self.data
+                .push_at(t, norm, shared_t, shared_origin, shared_idx);
         }
     }
 }
@@ -90,6 +213,10 @@ pub struct Recording {
     stream: Option<crate::stream::Stream>,
     live_plan: Option<std::sync::Arc<std::sync::Mutex<crate::watch::Plan>>>,
     demo_stream: bool,
+    shared_t: Vec<f64>,
+    shared_t_origin: usize,
+    shared_mip_t1: Vec<f64>,
+    shared_mip_first_block: usize,
     channels: Vec<Channel>,
     start: f64,
     end: f64,
@@ -123,8 +250,86 @@ impl Capture {
 }
 
 impl Recording {
+    #[inline]
+    fn push_shared_t(&mut self, t: f64) -> usize {
+        let idx = self.shared_t.len();
+        self.shared_t.push(t);
+        let g_end = self.shared_t_origin + self.shared_t.len();
+        if g_end.is_multiple_of(mipmap::MIP_STRIDE) {
+            let block_id = g_end / mipmap::MIP_STRIDE - 1;
+            if block_id >= self.shared_mip_first_block {
+                self.shared_mip_t1.push(t);
+            }
+        }
+        idx
+    }
+
+    fn reset_shared_t(&mut self) {
+        self.shared_t.clear();
+        self.shared_t_origin = 0;
+        self.shared_mip_t1.clear();
+        self.shared_mip_first_block = 0;
+    }
+
+    fn compact_shared_t(&mut self) {
+        let min_offset = self
+            .channels
+            .iter()
+            .chain(self.magnitudes.iter().map(|m| &m.data))
+            .filter(|c| c.synced && !c.y.is_empty())
+            .map(|c| c.t_offset)
+            .min();
+        let Some(drop_n) = min_offset else {
+            self.reset_shared_t();
+            for c in self
+                .channels
+                .iter_mut()
+                .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
+            {
+                if c.synced {
+                    c.t_offset = 0;
+                    c.mip.clear_with_head(0);
+                }
+            }
+            return;
+        };
+        if drop_n == 0 {
+            return;
+        }
+        let drop_n = drop_n.min(self.shared_t.len());
+        self.shared_t.drain(..drop_n);
+        self.shared_t_origin += drop_n;
+        let new_first = self.shared_t_origin.div_ceil(mipmap::MIP_STRIDE);
+        let drop_blocks = new_first.saturating_sub(self.shared_mip_first_block);
+        let drain_b = drop_blocks.min(self.shared_mip_t1.len());
+        self.shared_mip_t1.drain(..drain_b);
+        self.shared_mip_first_block = new_first;
+        for c in self
+            .channels
+            .iter_mut()
+            .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
+        {
+            if c.synced {
+                if c.y.is_empty() {
+                    c.t_offset = self.shared_t.len();
+                    let head = (mipmap::MIP_STRIDE
+                        - ((self.shared_t_origin + c.t_offset) % mipmap::MIP_STRIDE))
+                        % mipmap::MIP_STRIDE;
+                    c.mip.clear_with_head(head);
+                } else {
+                    c.t_offset -= drop_n;
+                }
+            }
+        }
+    }
+
     pub fn bind_arrays(&mut self, watches: &[serde_json::Value]) {
-        self.magnitudes = Magnitude::plan(&self.channels, watches);
+        self.magnitudes = Magnitude::plan(
+            &self.channels,
+            watches,
+            self.shared_t.len(),
+            self.shared_t_origin,
+        );
     }
     pub fn magnitude_names(&self) -> Vec<String> {
         self.magnitudes
@@ -186,10 +391,7 @@ impl Recording {
         Self {
             channels: names
                 .into_iter()
-                .map(|name| Channel {
-                    name,
-                    ..Default::default()
-                })
+                .map(|name| Channel::new_synced(name, 0, 0))
                 .collect(),
             magnitudes: vec![],
             keep_history: false,
@@ -198,6 +400,10 @@ impl Recording {
             stream: Some(stream),
             live_plan: None,
             demo_stream: false,
+            shared_t: Vec::new(),
+            shared_t_origin: 0,
+            shared_mip_t1: Vec::new(),
+            shared_mip_first_block: 0,
             start: 0.,
             end: 0.001,
         }
@@ -249,12 +455,10 @@ impl Recording {
         } else {
             return Err(format!("暂不支持的探针模式: {mode}"));
         };
+        self.reset_shared_t();
         self.channels = raw_names
             .iter()
-            .map(|name| Channel {
-                name: name.clone(),
-                ..Default::default()
-            })
+            .map(|name| Channel::new_synced(name.clone(), 0, 0))
             .collect();
         self.magnitudes.clear();
         if let Ok(doc) = serde_json::from_str::<serde_json::Value>(project_json) {
@@ -275,6 +479,7 @@ impl Recording {
         self.stream = None;
         self.live_plan = None;
         self.demo_stream = false;
+        self.reset_shared_t();
         self.channels.clear();
         self.magnitudes.clear();
         self.start = 0.;
@@ -299,6 +504,8 @@ impl Recording {
         if let Some(s) = self.stream.as_mut() {
             s.swap_generation();
         }
+        let shared_len = self.shared_t.len();
+        let shared_origin = self.shared_t_origin;
         let mut old_by_name: std::collections::HashMap<String, Channel> = self
             .channels
             .drain(..)
@@ -307,13 +514,13 @@ impl Recording {
         self.channels = raw_names
             .iter()
             .map(|name| {
-                old_by_name.remove(name).unwrap_or_else(|| Channel {
-                    name: name.clone(),
-                    ..Default::default()
-                })
+                old_by_name
+                    .remove(name)
+                    .unwrap_or_else(|| Channel::new_synced(name.clone(), shared_len, shared_origin))
             })
             .collect();
         self.magnitudes.clear();
+        self.compact_shared_t();
         if let Ok(doc) = serde_json::from_str::<serde_json::Value>(project_json) {
             if let Some(ws) = doc["profile"]["watch"].as_array() {
                 self.bind_arrays(ws);
@@ -322,15 +529,13 @@ impl Recording {
         Ok(raw_names)
     }
     pub fn clear_samples(&mut self) {
+        self.reset_shared_t();
         for c in self
             .channels
             .iter_mut()
             .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
         {
-            c.archive = Default::default();
-            c.extrema = None;
-            c.t.clear();
-            c.y.clear();
+            c.clear_data();
         }
         self.start = 0.;
         self.end = 0.001;
@@ -446,7 +651,7 @@ impl Recording {
         .to_string())
     }
     pub fn history_summary(&self) -> String {
-        let rows = self.channels.first().map_or(0, |c| c.t.len());
+        let rows = self.channels.first().map_or(0, |c| c.y.len());
         let cols: Vec<&str> = self.channels.iter().map(|c| c.name.as_str()).collect();
         serde_json::json!({
             "rows": rows,
@@ -460,18 +665,24 @@ impl Recording {
         let Some(first) = self.channels.first() else {
             return "[]".into();
         };
-        let total = first.t.len();
+        let first_ts = first.times(&self.shared_t);
+        let total = first_ts.len();
         let start = offset.min(total);
         let end = (start + limit.min(500)).min(total);
         let mut out = Vec::with_capacity(end.saturating_sub(start));
-        for (i, &t) in first.t.iter().enumerate().take(end).skip(start) {
+        for (i, &t) in first_ts.iter().enumerate().take(end).skip(start) {
             let vals: Vec<serde_json::Value> = self
                 .channels
                 .iter()
                 .map(|c| {
-                    c.y.get(i)
-                        .copied()
-                        .filter(|v| v.is_finite())
+                    let v = if first.synced && c.synced {
+                        (first.t_offset + i)
+                            .checked_sub(c.t_offset)
+                            .and_then(|j| c.y.get(j).copied())
+                    } else {
+                        c.y.get(i).copied()
+                    };
+                    v.filter(|v| v.is_finite())
                         .map_or(serde_json::Value::Null, |v| serde_json::json!(v))
                 })
                 .collect();
@@ -483,12 +694,12 @@ impl Recording {
         let Some(first) = self.channels.first() else {
             return Err("暂无采样历史可导出".into());
         };
-        if first.t.is_empty() {
+        let first_ts = first.times(&self.shared_t);
+        if first_ts.is_empty() {
             return Err("暂无采样历史可导出".into());
         }
-        let mut writer = csv::Writer::from_writer(
-            std::fs::File::create_new(path).map_err(|e| format!("创建 CSV 失败: {e}"))?,
-        );
+        let file = std::fs::File::create_new(path).map_err(|e| format!("创建 CSV 失败: {e}"))?;
+        let mut writer = csv::Writer::from_writer(std::io::BufWriter::with_capacity(64 * 1024, file));
         writer
             .write_record(
                 ["Index", "Time"]
@@ -496,22 +707,27 @@ impl Recording {
                     .chain(self.channels.iter().map(|c| c.name.as_str())),
             )
             .map_err(|e| e.to_string())?;
-        for (i, &t) in first.t.iter().enumerate() {
+        for (i, &t) in first_ts.iter().enumerate() {
             writer
                 .write_record(
                     [i.to_string(), t.to_string()]
                         .into_iter()
                         .chain(self.channels.iter().map(|c| {
-                            c.y.get(i)
-                                .copied()
-                                .filter(|v| v.is_finite())
+                            let v = if first.synced && c.synced {
+                                (first.t_offset + i)
+                                    .checked_sub(c.t_offset)
+                                    .and_then(|j| c.y.get(j).copied())
+                            } else {
+                                c.y.get(i).copied()
+                            };
+                            v.filter(|v| v.is_finite())
                                 .map_or_else(String::new, |v| v.to_string())
                         })),
                 )
                 .map_err(|e| e.to_string())?;
         }
         writer.flush().map_err(|e| e.to_string())?;
-        Ok(first.t.len() as u64)
+        Ok(first_ts.len() as u64)
     }
     pub fn retain_trail(&mut self, seconds: f64) {
         if seconds.is_finite() {
@@ -529,8 +745,9 @@ impl Recording {
         }
         let left = self.start + span * from;
         let right = self.start + span * to.min(1.);
-        let a = c.t.partition_point(|&t| t < left);
-        let b = c.t.partition_point(|&t| t <= right);
+        let ts = c.times(&self.shared_t);
+        let a = ts.partition_point(|&t| t < left);
+        let b = ts.partition_point(|&t| t <= right);
         // Archived bins retain original first/last and extrema timestamps.
         let archived = if left <= c.archive.end() {
             c.archive.vertices(left, right).0
@@ -545,7 +762,7 @@ impl Recording {
                 let t = if j < archived.len() {
                     archived[j]
                 } else {
-                    c.t[a + j - archived.len()]
+                    ts[a + j - archived.len()]
                 };
                 let f = (t - self.start) / span;
                 // A round trip through the cursor must not select the preceding sample.
@@ -564,7 +781,8 @@ impl Recording {
         // Negative fractions access the trail before the visible window.
         let t =
             (self.start + self.duration() * fraction.min(1.)).max(self.start - self.trail_history);
-        let i = c.t.partition_point(|&time| time <= t);
+        let ts = c.times(&self.shared_t);
+        let i = ts.partition_point(|&time| time <= t);
         if i == 0 {
             return c.archive.before(t).unwrap_or(f64::NAN);
         }
@@ -574,7 +792,7 @@ impl Recording {
         let Some(c) = self.channels.first() else {
             return 0.;
         };
-        let t = &c.t;
+        let t = c.times(&self.shared_t);
         if t.len() < 2 {
             return 0.;
         }
@@ -870,16 +1088,16 @@ impl Recording {
         let Some(stream) = self.stream.as_mut() else {
             return;
         };
-        if enabled && !stream.running && stream.error.is_empty() {
+        let reset = enabled && !stream.running && stream.error.is_empty();
+        stream.set_running(enabled);
+        if reset {
+            self.reset_shared_t();
             for c in self
                 .channels
                 .iter_mut()
                 .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
             {
-                c.archive = Default::default();
-                c.extrema = None;
-                c.t.clear();
-                c.y.clear();
+                c.clear_data();
             }
             if let Some(file) = &mut self.capture {
                 file.offset = file.last;
@@ -887,10 +1105,9 @@ impl Recording {
             self.start = 0.;
             self.end = 0.001;
         }
-        stream.set_running(enabled);
     }
     pub fn pump(&mut self) -> String {
-        let Some(stream) = self.stream.as_mut() else {
+        let Some(mut stream) = self.stream.take() else {
             return String::new();
         };
         for frame in stream.frames.try_iter().take(2048) {
@@ -906,11 +1123,15 @@ impl Recording {
                     if !self.keep_history {
                         self.start = (self.end - 10.).max(0.);
                     }
-                    for m in &mut self.magnitudes {
-                        m.append(t, &y);
-                    }
-                    for (channel, value) in self.channels.iter_mut().zip(y) {
-                        channel.push(t, value);
+                    if !self.channels.is_empty() {
+                        let shared_idx = self.push_shared_t(t);
+                        let shared_origin = self.shared_t_origin;
+                        for m in &mut self.magnitudes {
+                            m.append(t, &self.shared_t, shared_origin, shared_idx, &y);
+                        }
+                        for (channel, value) in self.channels.iter_mut().zip(y) {
+                            channel.push_at(t, value, &self.shared_t, shared_origin, shared_idx);
+                        }
                     }
                 }
                 Err(e) => {
@@ -920,27 +1141,35 @@ impl Recording {
                 _ => {}
             }
         }
+        let cutoff = self.end - 10. - self.trail_history;
+        let keep = self.keep_history;
         for c in self
             .channels
             .iter_mut()
             .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
         {
-            c.trim(self.end - 10. - self.trail_history, self.keep_history);
+            c.trim(&self.shared_t, cutoff, keep);
         }
+        self.compact_shared_t();
         if let Some(Err(e)) = self.capture.as_mut().map(|file| file.writer.flush()) {
             stream.set_running(false);
             stream.error = format!("CSV: {e}");
             self.capture = None;
         }
-        stream.error.clone()
+        let err = stream.error.clone();
+        self.stream = Some(stream);
+        err
     }
     pub fn demo() -> Self {
+        let shared_t: Vec<f64> = (0..=100_000).map(|j| j as f64 / 10000.).collect();
+        let shared_mip_t1: Vec<f64> = (0..shared_t.len() / mipmap::MIP_STRIDE)
+            .map(|k| shared_t[(k + 1) * mipmap::MIP_STRIDE - 1])
+            .collect();
         let channels = ["sin", "cos"]
             .into_iter()
             .enumerate()
             .map(|(i, name)| {
-                let t: Vec<_> = (0..=100_000).map(|j| j as f64 / 10000.).collect();
-                let y = t
+                let y: Vec<f64> = shared_t
                     .iter()
                     .map(|x| {
                         if i == 0 {
@@ -950,12 +1179,17 @@ impl Recording {
                         }
                     })
                     .collect();
+                let mut mip = mipmap::MipMap::default();
+                mip.rebuild(0, &y);
                 Channel {
                     archive: Default::default(),
                     extrema: None,
                     name: name.into(),
-                    t,
+                    synced: true,
+                    t_offset: 0,
+                    t_own: Vec::new(),
                     y,
+                    mip,
                 }
             })
             .collect();
@@ -967,6 +1201,10 @@ impl Recording {
             stream: None,
             live_plan: None,
             demo_stream: false,
+            shared_t,
+            shared_t_origin: 0,
+            shared_mip_t1,
+            shared_mip_first_block: 0,
             channels,
             start: 0.,
             end: 10.,
@@ -986,16 +1224,18 @@ impl Recording {
         if header.get(0) != Some("Index") || header.get(1) != Some("Time") || header.len() < 3 {
             return Err("expected Index,Time and data columns".into());
         }
-        let mut channels: Vec<_> = header
+        let channels: Vec<_> = header
             .iter()
             .skip(2)
-            .map(|name| Channel {
-                name: name.into(),
-                ..Default::default()
-            })
+            .map(|name| Channel::new_synced(name.into(), 0, 0))
             .collect();
-        let mut magnitudes = Magnitude::plan(&channels, watches);
-        let mut values = vec![f64::NAN; channels.len()];
+        let magnitudes = Magnitude::plan(&channels, watches, 0, 0);
+        let mut rec = Self {
+            magnitudes,
+            channels,
+            ..Default::default()
+        };
+        let mut values = vec![f64::NAN; rec.channels.len()];
         let mut start = f64::INFINITY;
         let mut end = f64::NEG_INFINITY;
         for row in csv.records() {
@@ -1006,8 +1246,14 @@ impl Recording {
             }
             start = start.min(t);
             end = t;
+            let shared_idx = rec.push_shared_t(t);
             values.fill(f64::NAN);
-            for ((c, slot), cell) in channels.iter_mut().zip(&mut values).zip(row.iter().skip(2)) {
+            for ((c, slot), cell) in rec
+                .channels
+                .iter_mut()
+                .zip(&mut values)
+                .zip(row.iter().skip(2))
+            {
                 if cell.trim().is_empty() {
                     continue;
                 }
@@ -1015,30 +1261,22 @@ impl Recording {
                 if !value.is_finite() {
                     return Err("non-finite value".into());
                 }
-                c.push(t, value);
+                c.push_at(t, value, &rec.shared_t, 0, shared_idx);
                 *slot = value;
             }
-            for m in &mut magnitudes {
-                m.append(t, &values);
+            for m in &mut rec.magnitudes {
+                m.append(t, &rec.shared_t, 0, shared_idx, &values);
             }
         }
-        magnitudes.retain(|m| !m.data.t.is_empty());
-        channels.retain(|c| !c.t.is_empty());
-        if channels.is_empty() || end <= start || !(end - start).is_finite() {
+        rec.magnitudes.retain(|m| !m.data.y.is_empty());
+        rec.channels.retain(|c| !c.y.is_empty());
+        if rec.channels.is_empty() || end <= start || !(end - start).is_finite() {
             return Err("no usable time range".into());
         }
-        Ok(Self {
-            magnitudes,
-            keep_history: false,
-            capture: None,
-            trail_history: 0.,
-            stream: None,
-            live_plan: None,
-            demo_stream: false,
-            channels,
-            start,
-            end,
-        })
+        rec.compact_shared_t();
+        rec.start = start;
+        rec.end = end;
+        Ok(rec)
     }
 
     pub fn archive_end(&self) -> f64 {
@@ -1071,28 +1309,104 @@ impl Recording {
             }
         }
         let (left, span) = self.window(if global { 1. } else { zoom }, pan);
-        let a = c.t.partition_point(|&t| t < left);
-        let b = c.t.partition_point(|&t| t <= left + span);
-        let values = c
-            .archive
-            .range(left, left + span)
-            .iter()
-            .flat_map(|bin| [bin.first, bin.low, bin.high, bin.last])
-            .filter(|p| p.0 >= left && p.0 <= left + span)
-            .map(|p| p.1);
-        let (lo, hi) = c.y[a..b]
-            .iter()
-            .copied()
-            .chain(values)
-            .filter(|v| v.is_finite())
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                (lo.min(v), hi.max(v))
-            });
+        let right = left + span;
+        let ts = c.times(&self.shared_t);
+        let a = ts.partition_point(|&t| t < left);
+        let b = ts.partition_point(|&t| t <= right);
+        let (mut lo, mut hi) = c.mip.bounds_range(&c.y, a, b);
+        for bin in c.archive.range(left, right) {
+            if bin.first.0 >= left && bin.last.0 <= right {
+                lo = lo.min(bin.low.1);
+                hi = hi.max(bin.high.1);
+            } else {
+                for (t, v) in [bin.first, bin.low, bin.high, bin.last] {
+                    if t >= left && t <= right && v.is_finite() {
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                }
+            }
+        }
         if lo <= hi {
             vec![lo, hi]
         } else {
             vec![]
         }
+    }
+
+    fn stream_reduced<F: FnMut(f64, f64)>(
+        &self,
+        c: &Channel,
+        ts: &[f64],
+        arch_bins: &[archive::Bucket],
+        (a, b): (usize, usize),
+        (left, span, width): (f64, f64, usize),
+        mut emit: F,
+    ) {
+        let right = left + span;
+        let raw_len = b.saturating_sub(a);
+        let mut reducer = mipmap::PixelReducer::new(left, span, width, ts, &c.y);
+        let mut seq = 0u64;
+        for bin in arch_bins {
+            reducer.push_archive_bin(bin, left, right, &mut seq, &mut emit);
+        }
+        let seq_base = seq;
+        if raw_len >= width * mipmap::MIP_STRIDE && !c.mip.lo.is_empty() {
+            let (m0, m1) = c.mip.covered_blocks(a, b);
+            if m1 > m0 + 4 {
+                let prefix_end = c.mip.head_offset + m0 * mipmap::MIP_STRIDE;
+                let suffix_start = c.mip.head_offset + m1 * mipmap::MIP_STRIDE;
+                for i in a..prefix_end {
+                    reducer.push_raw_sample(i, seq_base, &mut emit);
+                }
+                if c.synced {
+                    let g_block0 = (self.shared_t_origin + c.t_offset + c.mip.head_offset)
+                        / mipmap::MIP_STRIDE;
+                    debug_assert!(
+                        (self.shared_t_origin + c.t_offset + c.mip.head_offset)
+                            .is_multiple_of(mipmap::MIP_STRIDE)
+                    );
+                    let s_base = g_block0 - self.shared_mip_first_block;
+                    let mip_t1 = &self.shared_mip_t1[s_base + m0..s_base + m1];
+                    let mip_lo = &c.mip.lo[m0..m1];
+                    let mip_hi = &c.mip.hi[m0..m1];
+                    let mip_idx = &c.mip.idx[m0..m1];
+                    for k in 0..(m1 - m0) {
+                        let base = c.mip.head_offset + (m0 + k) * mipmap::MIP_STRIDE;
+                        reducer.push_mip_block(
+                            mip_t1[k],
+                            (mip_lo[k], mip_hi[k], mip_idx[k]),
+                            base,
+                            seq_base,
+                            &mut emit,
+                        );
+                    }
+                } else {
+                    for blk in m0..m1 {
+                        let base = c.mip.head_offset + blk * mipmap::MIP_STRIDE;
+                        reducer.push_mip_block(
+                            ts[base + mipmap::MIP_STRIDE - 1],
+                            (c.mip.lo[blk], c.mip.hi[blk], c.mip.idx[blk]),
+                            base,
+                            seq_base,
+                            &mut emit,
+                        );
+                    }
+                }
+                for i in suffix_start..b {
+                    reducer.push_raw_sample(i, seq_base, &mut emit);
+                }
+            } else {
+                for i in a..b {
+                    reducer.push_raw_sample(i, seq_base, &mut emit);
+                }
+            }
+        } else {
+            for i in a..b {
+                reducer.push_raw_sample(i, seq_base, &mut emit);
+            }
+        }
+        reducer.flush(&mut emit);
     }
 
     pub fn points(&self, channel: usize, width: usize, zoom: f64, pan: f64) -> Vec<Point> {
@@ -1113,45 +1427,101 @@ impl Recording {
             return vec![];
         }
         let (left, span) = self.window(zoom, pan);
-        let a = c.t.partition_point(|&t| t < left);
-        let b = c.t.partition_point(|&t| t <= left + span);
-        let (mut times, mut values) = c.archive.vertices(left, left + span);
-        let (t, y) = if times.is_empty() {
-            (&c.t[a..b], &c.y[a..b])
-        } else {
-            times.extend_from_slice(&c.t[a..b]);
-            values.extend_from_slice(&c.y[a..b]);
-            (&times[..], &values[..])
-        };
-        if t.is_empty() {
+        let right = left + span;
+        let ts = c.times(&self.shared_t);
+        let a = ts.partition_point(|&t| t < left);
+        let b = ts.partition_point(|&t| t <= right);
+        let arch_bins = c.archive.range(left, right);
+        let raw_len = b.saturating_sub(a);
+        if arch_bins.is_empty() && raw_len == 0 {
             return vec![];
         }
-        let reduced;
-        let (t, y) = if t.len() > width {
-            reduced = envelope::reduce(t, y, y, y, (left, span, width), true);
-            (reduced.0.as_slice(), reduced.1.as_slice())
-        } else {
-            (t, y)
+        let fixed_axis = axis.len() >= 2 && axis[1] > axis[0];
+        let map_axis_y = |value: f64| -> f32 {
+            let v = if let [_, _, min, max] = axis {
+                let delta = max - min;
+                if delta.is_finite() && delta > 1e-12 {
+                    (value - min) / delta
+                } else {
+                    0.5
+                }
+            } else {
+                value
+            };
+            ((axis[1] - v) / (axis[1] - axis[0])).clamp(-1e4, 1e4) as f32
         };
-        let low = y.iter().copied().fold(f64::INFINITY, f64::min);
-        let high = y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        t.iter()
-            .zip(y)
-            .map(|(&time, &value)| Point {
-                x: ((time - left) / span) as f32,
-                y: if axis.len() >= 2 && axis[1] > axis[0] {
-                    let v = if let [_, _, min, max] = axis {
-                        let delta = max - min;
-                        if delta.is_finite() && delta > 1e-12 {
-                            (value - min) / delta
-                        } else {
-                            0.5
-                        }
+
+        // Fast unreduced path when total vertices fit within `width`.
+        if arch_bins.len() * 4 + raw_len <= width {
+            let (mut arch_t, mut arch_y) = if arch_bins.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                c.archive.vertices(left, right)
+            };
+            let (t_slice, y_slice) = if arch_t.is_empty() {
+                (&ts[a..b], &c.y[a..b])
+            } else {
+                arch_t.extend_from_slice(&ts[a..b]);
+                arch_y.extend_from_slice(&c.y[a..b]);
+                (arch_t.as_slice(), arch_y.as_slice())
+            };
+            if t_slice.is_empty() {
+                return vec![];
+            }
+            let inv_span = 1.0 / span;
+            if fixed_axis {
+                return t_slice
+                    .iter()
+                    .zip(y_slice)
+                    .map(|(&time, &value)| Point {
+                        x: ((time - left) * inv_span) as f32,
+                        y: map_axis_y(value),
+                    })
+                    .collect();
+            }
+            let low = y_slice.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = y_slice.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            return t_slice
+                .iter()
+                .zip(y_slice)
+                .map(|(&time, &value)| Point {
+                    x: ((time - left) * inv_span) as f32,
+                    y: if high > low {
+                        (0.94 - 0.88 * (value - low) / (high - low)) as f32
                     } else {
-                        value
-                    };
-                    ((axis[1] - v) / (axis[1] - axis[0])).clamp(-1e4, 1e4) as f32
-                } else if high > low {
+                        0.5
+                    },
+                })
+                .collect();
+        }
+
+        let inv_span = 1.0 / span;
+        if fixed_axis {
+            let mut out = Vec::with_capacity(width.saturating_mul(2));
+            self.stream_reduced(c, ts, arch_bins, (a, b), (left, span, width), |time, value| {
+                out.push(Point {
+                    x: ((time - left) * inv_span) as f32,
+                    y: map_axis_y(value),
+                });
+            });
+            return out;
+        }
+        let mut out_t = Vec::with_capacity(width.saturating_mul(2));
+        let mut out_y = Vec::with_capacity(width.saturating_mul(2));
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        self.stream_reduced(c, ts, arch_bins, (a, b), (left, span, width), |time, value| {
+            out_t.push(time);
+            out_y.push(value);
+            low = low.min(value);
+            high = high.max(value);
+        });
+        out_t
+            .iter()
+            .zip(&out_y)
+            .map(|(&time, &value)| Point {
+                x: ((time - left) * inv_span) as f32,
+                y: if high > low {
                     (0.94 - 0.88 * (value - low) / (high - low)) as f32
                 } else {
                     0.5
@@ -1166,13 +1536,14 @@ impl Recording {
         };
         let (left, span) = self.window(zoom, pan);
         let target = left + span * fraction.clamp(0., 1.);
-        let i = c.t.partition_point(|&t| t < target);
+        let ts = c.times(&self.shared_t);
+        let i = ts.partition_point(|&t| t < target);
         [i.checked_sub(1), Some(i)]
             .into_iter()
             .flatten()
-            .filter(|&j| j < c.t.len() && c.t[j] >= left && c.t[j] <= left + span)
-            .min_by(|&a, &b| (c.t[a] - target).abs().total_cmp(&(c.t[b] - target).abs()))
-            .map(|j| format!("{:.6} s   ·   {}", c.t[j], c.y[j]))
+            .filter(|&j| j < ts.len() && ts[j] >= left && ts[j] <= left + span)
+            .min_by(|&a, &b| (ts[a] - target).abs().total_cmp(&(ts[b] - target).abs()))
+            .map(|j| format!("{:.6} s   ·   {}", ts[j], c.y[j]))
             .unwrap_or_default()
     }
 }
@@ -1249,7 +1620,7 @@ mod streaming_tests {
         assert!(r.capture_path().is_empty());
         let data = std::fs::read(path).unwrap();
         let replay = Recording::read(data.as_slice()).unwrap();
-        assert_eq!(replay.channels[0].t.len() as u64, total);
+        assert_eq!(replay.channels[0].y.len() as u64, total);
         assert!(r.record(path).is_err());
         let t = r.end;
         wait_for(&mut r, |r| r.end > t);
@@ -1266,7 +1637,10 @@ mod streaming_tests {
         r.bind_arrays(&[serde_json::json!({"name":"v","count":2})]);
         wait_for(&mut r, |r| r.end > 0.01);
         assert_eq!(r.at(2, 1.), 5.);
-        assert_eq!(r.channel(2).unwrap().t, r.channels[0].t);
+        assert_eq!(
+            r.channel(2).unwrap().times(&r.shared_t),
+            r.channels[0].times(&r.shared_t)
+        );
         assert_eq!(r.at(0, 1.), -3.);
         r.run(false);
         r.run(true);
@@ -1285,15 +1659,18 @@ mod streaming_tests {
         r.pump();
         assert_eq!(r.end, end);
         for i in 1..=2048 {
-            r.channels[0].push(end + i as f64, i as f64);
+            let idx = r.push_shared_t(end + i as f64);
+            let origin = r.shared_t_origin;
+            r.channels[0].push_at(end + i as f64, i as f64, &r.shared_t, origin, idx);
         }
-        r.channels[0].trim(end + 1500., true);
+        r.channels[0].trim(&r.shared_t, end + 1500., true);
+        r.compact_shared_t();
         assert!(r.archive_end() > 0.);
         r.run(true);
         assert_eq!(r.archive_end(), 0.);
-        assert!(r.channels[0].t.is_empty());
-        wait_for(&mut r, |r| r.channels[0].t.len() > 2);
-        assert!(r.channels[0].t[0] < end);
+        assert!(r.channels[0].y.is_empty());
+        wait_for(&mut r, |r| r.channels[0].y.len() > 2);
+        assert!(r.channels[0].times(&r.shared_t)[0] < end);
         r.run(false);
     }
 
@@ -1311,9 +1688,12 @@ mod streaming_tests {
 #[test]
 fn rate_uses_only_the_recent_window() {
     let mut r = Recording::demo();
-    r.channels[0].t = vec![0., 1., 2., 2.25, 2.5, 2.75, 3.];
+    r.channels[0].set_owned_samples(
+        vec![0., 1., 2., 2.25, 2.5, 2.75, 3.],
+        vec![0.; 7],
+    );
     assert_eq!(r.rate(), 4.);
-    r.channels[0].t = vec![1., 1.];
+    r.channels[0].set_owned_samples(vec![1., 1.], vec![0.; 2]);
     assert_eq!(r.rate(), 0.);
 }
 
@@ -1321,8 +1701,7 @@ fn rate_uses_only_the_recent_window() {
 fn synchronized_workspace_uses_latest_sample_at_or_before_cursor() {
     let mut r = Recording::demo();
     for (i, c) in r.channels.iter_mut().enumerate() {
-        c.t = vec![0., 1., 3., 10.];
-        c.y = vec![0., 1. + i as f64, 3., 10.];
+        c.set_owned_samples(vec![0., 1., 3., 10.], vec![0., 1. + i as f64, 3., 10.]);
     }
     assert_eq!(r.at(0, 0.2), 1.);
     assert_eq!(r.at(1, 0.2), 2.);
@@ -1336,15 +1715,15 @@ fn trail_samples_use_original_times_and_keep_endpoints() {
     let mut r = Recording::demo();
     r.start = 10.;
     r.end = 20.;
-    r.channels[0].t = vec![10., 10.1, 11.4, 13., 20.];
-    r.channels[0].y = vec![0., 1., 2., 3., 4.];
+    r.channels[0].set_owned_samples(vec![10., 10.1, 11.4, 13., 20.], vec![0., 1., 2., 3., 4.]);
     let samples = r.trail_samples(0, 0.005, 0.3);
     assert_eq!(
         samples.iter().map(|&f| r.at(0, f)).collect::<Vec<_>>(),
         vec![1., 2., 3.]
     );
     assert!(r.trail_samples(0, 0.4, 0.5).is_empty());
-    r.channels[0].t = (0..=1000).map(|i| 10. + i as f64 / 100.).collect();
+    let t: Vec<f64> = (0..=1000).map(|i| 10. + i as f64 / 100.).collect();
+    r.channels[0].set_owned_samples(t.clone(), t);
     let points = r.trail_samples(0, 0., 1.);
     assert_eq!(points.len(), 241);
     assert_eq!((points[0], points[240]), (0., 1.));
@@ -1354,10 +1733,9 @@ fn trail_samples_use_original_times_and_keep_endpoints() {
 fn trail_crosses_archive_boundary_without_future_values() {
     let mut r = Recording::demo();
     r.end = 2.;
-    let c = &mut r.channels[0];
-    c.t = (0..=2000).map(|i| i as f64 / 1000.).collect();
-    c.y = c.t.clone();
-    c.trim(1.2, true);
+    let t: Vec<f64> = (0..=2000).map(|i| i as f64 / 1000.).collect();
+    r.channels[0].set_owned_samples(t.clone(), t);
+    r.channels[0].trim(&r.shared_t, 1.2, true);
     let points = r.trail_samples(0, 0.58, 0.62);
     assert!(points.len() > 40);
     assert!(points[0] < 0.6 && points.last().unwrap() > &0.6);
@@ -1372,8 +1750,7 @@ fn trail_crosses_archive_boundary_without_future_values() {
 fn trail_precedes_viewport_without_extending_plot() {
     let mut r = Recording::demo();
     r.start = 8.;
-    r.channels[0].t = vec![0., 4., 8., 10.];
-    r.channels[0].y = vec![0., 4., 8., 10.];
+    r.channels[0].set_owned_samples(vec![0., 4., 8., 10.], vec![0., 4., 8., 10.]);
     assert_eq!(r.at(0, -2.), 8.);
     r.retain_trail(4.);
     assert_eq!(r.at(0, -2.), 4.);
@@ -1671,7 +2048,7 @@ fn in_place_connect_hot_swaps_watches_and_exports_history() {
     assert_eq!(ch1, vec!["[模拟] a"]);
     std::thread::sleep(std::time::Duration::from_millis(35));
     assert!(rec.pump().is_empty());
-    let ts = &rec.channels[0].t;
+    let ts = rec.channels[0].times(&rec.shared_t);
     assert!(ts.len() >= 10);
     assert!(
         ts.windows(2).all(|w| w[1] >= w[0]),
@@ -1686,7 +2063,7 @@ fn in_place_connect_hot_swaps_watches_and_exports_history() {
     rec.run(true);
     std::thread::sleep(std::time::Duration::from_millis(35));
     assert!(rec.pump().is_empty());
-    assert!(rec.channels[0].t.len() >= 5);
+    assert!(rec.channels[0].y.len() >= 5);
     rec.disconnect_in_place();
     assert!(!rec.live());
 }
@@ -1714,5 +2091,290 @@ fn replay_binding_rejects_collisions_and_reports_partial_arrays() {
     assert_eq!(
         check("Index,Time,s,v[0],[模拟] v[1]\n0,0,1,2,3\n1,1,3,4,5\n").unwrap(),
         ""
+    );
+}
+
+#[test]
+fn l1_mipmap_preserves_single_sample_and_same_block_spikes() {
+    let n = 200_000usize;
+    let mut r = Recording::default();
+    r.channels.push(Channel::new_synced("sig".into(), 0, 0));
+    r.start = 0.0;
+    r.end = (n - 1) as f64 / 1000.0;
+    for i in 0..n {
+        let t = i as f64 / 1000.0;
+        // Inject opposing single-sample spikes INSIDE the exact same 64-sample block (block 1000)
+        // plus isolated spikes near start and end.
+        let v = match i {
+            64_010 => -95.0,
+            64_011 => 125.0,
+            128_050 => 80.0,
+            128_040 => -60.0,
+            15 => 40.0,
+            199_990 => -35.0,
+            _ => (t * 0.5).sin(),
+        };
+        let idx = r.push_shared_t(t);
+        r.channels[0].push_at(t, v, &r.shared_t, 0, idx);
+    }
+    assert!(r.channels[0].synced);
+    assert!(r.channels[0].t_own.is_empty());
+    assert_eq!(r.channels[0].mip.lo.len(), n / mipmap::MIP_STRIDE);
+    assert_eq!(r.shared_mip_t1.len(), n / mipmap::MIP_STRIDE);
+
+    // Full-window bounds via L1 mipmap must match exact global spikes.
+    assert_eq!(r.bounds(0, 1.0, 0.0, false), vec![-95.0, 125.0]);
+    // Sub-window bounds excluding block 1000 must still catch the [128_040, 128_050] spikes.
+    assert_eq!(r.bounds(0, 2.0, 1.0, false), vec![-60.0, 80.0]);
+
+    // Full-window scaled_points at width=1000 (200 samples/px -> uses L1 mipmap!).
+    let pts = r.scaled_points(0, 1000, 1.0, 0.0, &[-150.0, 150.0]);
+    assert!(pts.len() <= 2000);
+    assert!(pts.windows(2).all(|w| w[0].x <= w[1].x));
+    // Verify BOTH -95 and +125 from the SAME 64-sample block survived and stayed in order!
+    let expected_lo_y = ((150.0 - (-95.0)) / 300.0) as f32;
+    let expected_hi_y = ((150.0 - 125.0) / 300.0) as f32;
+    let pos_lo = pts
+        .iter()
+        .position(|p| (p.y - expected_lo_y).abs() < 1e-4)
+        .expect("-95 spike preserved");
+    let pos_hi = pts
+        .iter()
+        .position(|p| (p.y - expected_hi_y).abs() < 1e-4)
+        .expect("+125 spike preserved");
+    assert!(pos_lo < pos_hi, "negative spike at 64010 must precede positive spike at 64011");
+
+    // Verify exact auto-fit points also keep both extrema and monotonicity.
+    let auto_pts = r.points(0, 1000, 1.0, 0.0);
+    assert!(auto_pts.len() <= 2000);
+    assert!(auto_pts.windows(2).all(|w| w[0].x <= w[1].x));
+    assert!(auto_pts.iter().any(|p| p.y < 0.061));
+    assert!(auto_pts.iter().any(|p| p.y > 0.939));
+}
+
+#[test]
+fn shared_timestamps_compact_dense_csv_and_staggered_trims() {
+    // 1) Dense 10-channel CSV must allocate ZERO per-channel timestamp vectors.
+    let mut csv = String::from("Index,Time,c0,c1,c2,c3,c4,c5,c6,c7,c8,c9\n");
+    for i in 0..500 {
+        let t = i as f64 * 0.001;
+        csv.push_str(&format!("{i},{t:.6}"));
+        for ch in 0..10 {
+            csv.push_str(&format!(",{:.4}", (t * (ch + 1) as f64).sin()));
+        }
+        csv.push('\n');
+    }
+    let rec = Recording::read(csv.as_bytes()).unwrap();
+    assert_eq!(rec.shared_t.len(), 500);
+    assert_eq!(rec.channels.len(), 10);
+    for c in &rec.channels {
+        assert!(c.synced);
+        assert!(c.t_own.is_empty(), "dense channel must not duplicate timestamps");
+        assert_eq!(c.t_offset, 0);
+        assert_eq!(c.y.len(), 500);
+    }
+
+    // 2) Staggered live channels (ch1 added at sample 100) + archive trim + compact_shared_t.
+    let mut live = Recording {
+        keep_history: true,
+        ..Default::default()
+    };
+    live.channels.push(Channel::new_synced("ch0".into(), 0, 0));
+    for i in 0..100 {
+        let t = i as f64 * 0.001;
+        let idx = live.push_shared_t(t);
+        live.channels[0].push_at(t, i as f64, &live.shared_t, live.shared_t_origin, idx);
+    }
+    // Add ch1 mid-stream at non-multiple-of-64 offset (100).
+    let off = live.shared_t.len();
+    live.channels
+        .push(Channel::new_synced("ch1".into(), off, live.shared_t_origin));
+    for i in 100..5000 {
+        let t = i as f64 * 0.001;
+        let idx = live.push_shared_t(t);
+        let orig = live.shared_t_origin;
+        live.channels[0].push_at(t, i as f64, &live.shared_t, orig, idx);
+        live.channels[1].push_at(t, -(i as f64), &live.shared_t, orig, idx);
+    }
+    live.end = 4.999;
+    // Trim before t = 2.000 (drains ~2000 from ch0 and ~1900 from ch1).
+    for c in &mut live.channels {
+        c.trim(&live.shared_t, 2.0, true);
+    }
+    live.compact_shared_t();
+    assert_eq!(live.shared_t_origin, 2000);
+    assert_eq!(live.shared_t.len(), 3000);
+    assert_eq!(live.channels[0].t_offset, 0);
+    assert_eq!(live.channels[1].t_offset, 0);
+    assert_eq!(live.channels[0].times(&live.shared_t)[0], 2.0);
+    assert_eq!(live.channels[1].times(&live.shared_t)[0], 2.0);
+    assert_eq!(live.at(0, 1.0), 4999.0);
+    assert_eq!(live.at(1, 1.0), -4999.0);
+    assert_eq!(live.bounds(0, 1.0, 0.0, false), vec![0.0, 4999.0]);
+    assert_eq!(live.bounds(1, 1.0, 0.0, false), vec![-4999.0, -100.0]);
+    // Ensure mipmap alignment holds across staggered trim when rendering via scaled_points.
+    let p0 = live.scaled_points(0, 20, 1.0, 0.0, &[0.0, 5000.0]);
+    let p1 = live.scaled_points(1, 20, 1.0, 0.0, &[-5000.0, 0.0]);
+    assert!(!p0.is_empty() && p0.windows(2).all(|w| w[0].x <= w[1].x));
+    assert!(!p1.is_empty() && p1.windows(2).all(|w| w[0].x <= w[1].x));
+}
+
+#[test]
+#[ignore = "performance benchmark on 900k rows x 10 channels (run with --release -- --ignored --nocapture)"]
+fn bench_900k_10ch_performance() {
+    use std::time::Instant;
+    let n_rows = 900_000usize;
+    let n_ch = 10usize;
+    let width = 1440usize;
+
+    // 1) Raw (uncompressed, e.g. 50 min @ 300 Hz CSV or full RAM session)
+    let t_build0 = Instant::now();
+    let mut rec_raw = Recording {
+        start: 0.0,
+        end: (n_rows - 1) as f64 / 300.0,
+        ..Default::default()
+    };
+    rec_raw.shared_t.reserve(n_rows);
+    for ch in 0..n_ch {
+        let mut c = Channel::new_synced(format!("ch_{ch}"), 0, 0);
+        c.y.reserve(n_rows);
+        rec_raw.channels.push(c);
+    }
+    for i in 0..n_rows {
+        let t = i as f64 / 300.0;
+        let idx = rec_raw.push_shared_t(t);
+        for (ch, c) in rec_raw.channels.iter_mut().enumerate() {
+            let f = (ch + 1) as f64 * 0.5;
+            let v = (t * f).sin() + 0.15 * (t * (f * 7.0)).cos();
+            c.push_at(t, v, &rec_raw.shared_t, 0, idx);
+        }
+    }
+    let build_raw_ms = t_build0.elapsed().as_secs_f64() * 1000.0;
+
+    // Measure exact live payload bytes/row for 1, 3, 10 channels (samples + L1 mipmap)
+    let bytes_per_row = |k: usize| -> (f64, f64) {
+        let shared_t_b = rec_raw.shared_t.len() * std::mem::size_of::<f64>();
+        let shared_mip_b = rec_raw.shared_mip_t1.len() * std::mem::size_of::<f64>();
+        let ch_y_b: usize = rec_raw.channels[..k]
+            .iter()
+            .map(|c| c.y.len() * std::mem::size_of::<f64>() + c.t_own.len() * std::mem::size_of::<f64>())
+            .sum();
+        let ch_mip_b: usize = rec_raw.channels[..k]
+            .iter()
+            .map(|c| {
+                c.mip.lo.len() * std::mem::size_of::<f64>()
+                    + c.mip.hi.len() * std::mem::size_of::<f64>()
+                    + c.mip.idx.len() * std::mem::size_of::<u16>()
+            })
+            .sum();
+        (
+            (shared_t_b + ch_y_b) as f64 / n_rows as f64,
+            (shared_t_b + shared_mip_b + ch_y_b + ch_mip_b) as f64 / n_rows as f64,
+        )
+    };
+    let (b1_raw, b1_tot) = bytes_per_row(1);
+    let (b3_raw, b3_tot) = bytes_per_row(3);
+    let (b10_raw, b10_tot) = bytes_per_row(10);
+
+    // Warmup + measure full-window (zoom=1.0) and pan (zoom=90.0, ~10k pts) across 10 curves
+    let axis = [-2.0, 2.0];
+    let measure_frame = |rec: &Recording, zoom: f64, pan: f64, iters: usize| -> (f64, f64, usize) {
+        let mut pts_sum = 0usize;
+        // Warmup
+        for ch in 0..n_ch {
+            let _ = rec.bounds(ch, zoom, pan, false);
+            pts_sum += rec.scaled_points(ch, width, zoom, pan, &axis).len();
+        }
+        let mut b_times = Vec::with_capacity(iters);
+        let mut p_times = Vec::with_capacity(iters);
+        for _ in 0..iters {
+            let t0 = Instant::now();
+            for ch in 0..n_ch {
+                std::hint::black_box(rec.bounds(ch, zoom, pan, false));
+            }
+            let t1 = Instant::now();
+            for ch in 0..n_ch {
+                std::hint::black_box(rec.scaled_points(ch, width, zoom, pan, &axis));
+            }
+            let t2 = Instant::now();
+            b_times.push(t1.duration_since(t0).as_secs_f64() * 1000.0);
+            p_times.push(t2.duration_since(t1).as_secs_f64() * 1000.0);
+        }
+        b_times.sort_by(f64::total_cmp);
+        p_times.sort_by(f64::total_cmp);
+        let mid = iters / 2;
+        (b_times[mid], p_times[mid], pts_sum)
+    };
+
+    let (raw_full_b, raw_full_p, raw_full_pts) = measure_frame(&rec_raw, 1.0, 0.0, 41);
+    let (raw_pan_b, raw_pan_p, raw_pan_pts) = measure_frame(&rec_raw, 90.0, 0.5, 41);
+
+    // 2) Archived live session (900k rows with periodic trim -> archive + last 10s raw)
+    let mut rec_arch = Recording {
+        keep_history: true,
+        start: 0.0,
+        end: (n_rows - 1) as f64 / 300.0,
+        ..Default::default()
+    };
+    for ch in 0..n_ch {
+        rec_arch
+            .channels
+            .push(Channel::new_synced(format!("ch_{ch}"), 0, 0));
+    }
+    for i in 0..n_rows {
+        let t = i as f64 / 300.0;
+        let idx = rec_arch.push_shared_t(t);
+        let orig = rec_arch.shared_t_origin;
+        for (ch, c) in rec_arch.channels.iter_mut().enumerate() {
+            let f = (ch + 1) as f64 * 0.5;
+            let v = (t * f).sin() + 0.15 * (t * (f * 7.0)).cos();
+            c.push_at(t, v, &rec_arch.shared_t, orig, idx);
+        }
+        if i % 3000 == 0 && t > 15.0 {
+            let cutoff = t - 10.0;
+            for c in &mut rec_arch.channels {
+                c.trim(&rec_arch.shared_t, cutoff, true);
+            }
+            rec_arch.compact_shared_t();
+        }
+    }
+    let (arch_full_b, arch_full_p, arch_full_pts) = measure_frame(&rec_arch, 1.0, 0.0, 41);
+    let (arch_pan_b, arch_pan_p, arch_pan_pts) = measure_frame(&rec_arch, 90.0, 0.5, 41);
+
+    // 3) CSV export of all 900k x 10ch
+    let csv_path = std::env::temp_dir().join(format!("ld_bench_900k_{}.csv", std::process::id()));
+    let _ = std::fs::remove_file(&csv_path);
+    let t_csv0 = Instant::now();
+    let exported = rec_raw.export_history_csv(csv_path.to_str().unwrap()).unwrap();
+    let csv_s = t_csv0.elapsed().as_secs_f64();
+    let csv_bytes = std::fs::metadata(&csv_path).unwrap().len();
+    let _ = std::fs::remove_file(&csv_path);
+    let csv_mib = csv_bytes as f64 / (1024.0 * 1024.0);
+    let csv_equiv_119 = csv_s * (119.0 / csv_mib);
+
+    println!("=== BENCH_900K_10CH_RESULTS ===");
+    println!("BUILD_RAW_MS={build_raw_ms:.2}");
+    println!("BYTES_ROW_1CH_SAMPLES={b1_raw:.2} TOTAL_WITH_MIP={b1_tot:.2}");
+    println!("BYTES_ROW_3CH_SAMPLES={b3_raw:.2} TOTAL_WITH_MIP={b3_tot:.2}");
+    println!("BYTES_ROW_10CH_SAMPLES={b10_raw:.2} TOTAL_WITH_MIP={b10_tot:.2}");
+    println!(
+        "RAW_FULL_10CH_MS={:.3} (bounds={raw_full_b:.3} + pts={raw_full_p:.3}, verts={raw_full_pts})",
+        raw_full_b + raw_full_p
+    );
+    println!(
+        "RAW_PAN_10CH_MS={:.3} (bounds={raw_pan_b:.3} + pts={raw_pan_p:.3}, verts={raw_pan_pts})",
+        raw_pan_b + raw_pan_p
+    );
+    println!(
+        "ARCH_FULL_10CH_MS={:.3} (bounds={arch_full_b:.3} + pts={arch_full_p:.3}, verts={arch_full_pts})",
+        arch_full_b + arch_full_p
+    );
+    println!(
+        "ARCH_PAN_10CH_MS={:.3} (bounds={arch_pan_b:.3} + pts={arch_pan_p:.3}, verts={arch_pan_pts})",
+        arch_pan_b + arch_pan_p
+    );
+    println!(
+        "CSV_EXPORT_ROWS={exported} SIZE_MIB={csv_mib:.1} TIME_S={csv_s:.3} EQUIV_119MIB_S={csv_equiv_119:.3} MBPS={:.1}",
+        csv_mib / csv_s
     );
 }

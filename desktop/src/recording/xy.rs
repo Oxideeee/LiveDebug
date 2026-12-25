@@ -2,12 +2,12 @@ use super::{Channel, Recording};
 use serde_json::{json, Value};
 
 impl Channel {
-    fn xy_samples(&self, left: f64, end: f64) -> Vec<(f64, f64)> {
-        let a = self
-            .t
+    fn xy_samples(&self, shared_t: &[f64], left: f64, end: f64) -> Vec<(f64, f64)> {
+        let ts = self.times(shared_t);
+        let a = ts
             .partition_point(|&time| time < left)
             .saturating_sub(1);
-        let b = self.t.partition_point(|&time| time <= end);
+        let b = ts.partition_point(|&time| time <= end);
         let mut samples = Vec::new();
         if self.archive.end() >= left {
             samples.extend(
@@ -19,17 +19,18 @@ impl Channel {
             );
         }
         samples.extend(
-            self.t[a..b]
+            ts[a..b]
                 .iter()
                 .copied()
                 .zip(self.y[a..b].iter().copied()),
         );
         samples
     }
-    fn latest(&self, end: f64) -> Option<f64> {
-        let i = self.t.partition_point(|&t| t <= end);
+    fn latest(&self, shared_t: &[f64], end: f64) -> Option<f64> {
+        let ts = self.times(shared_t);
+        let i = ts.partition_point(|&t| t <= end);
         if i > 0 {
-            Some(self.t[i - 1])
+            Some(ts[i - 1])
         } else {
             self.archive
                 .range(f64::NEG_INFINITY, end)
@@ -41,19 +42,19 @@ impl Channel {
     }
 }
 
-fn align(x: &Channel, y: &Channel, end: f64, seconds: f64) -> Vec<[f64; 2]> {
-    let (Some(tx), Some(ty)) = (x.latest(end), y.latest(end)) else {
+fn align(x: &Channel, y: &Channel, shared_t: &[f64], end: f64, seconds: f64) -> Vec<[f64; 2]> {
+    let (Some(tx), Some(ty)) = (x.latest(shared_t, end), y.latest(shared_t, end)) else {
         return vec![];
     };
     let right = tx.min(ty);
     let left = right - seconds;
-    let ys = y.xy_samples(left, end);
+    let ys = y.xy_samples(shared_t, left, end);
     if ys.len() < 2 {
         return vec![];
     }
     let mut j = 0;
     let mut points = vec![];
-    for (t, u) in x.xy_samples(left, right) {
+    for (t, u) in x.xy_samples(shared_t, left, right) {
         if t < left || t < ys[0].0 {
             continue;
         }
@@ -88,7 +89,7 @@ impl Recording {
         let duration = q["win_secs"].as_f64()?.clamp(0.2, 600.);
         let width = q["width"].as_f64()?.max(1.);
         let height = q["height"].as_f64()?.max(1.);
-        let mut points = align(x, y, end, duration);
+        let mut points = align(x, y, &self.shared_t, end, duration);
         if points.len() < 2 {
             return None;
         }
@@ -161,8 +162,8 @@ fn sparse_trajectory_interpolates_without_future_samples() {
         .unwrap();
     let x = &r.channels[0];
     let y = &r.channels[1];
-    assert_eq!(align(x, y, 3., 4.), [[0., 2.], [1., 4.], [2., 6.]]);
-    assert_eq!(align(x, y, 4., 1.), [[3., 8.], [4., 10.]]);
+    assert_eq!(align(x, y, &r.shared_t, 3., 4.), [[0., 2.], [1., 4.], [2., 6.]]);
+    assert_eq!(align(x, y, &r.shared_t, 4., 1.), [[3., 8.], [4., 10.]]);
     let data=r.trajectory(&json!({"x":0,"y":1,"end":4,"win_secs":4,"width":200,"height":100,"equal_aspect":true,"yscale":0.5})).unwrap();
     assert_eq!(data["head"], json!([4., 5.]));
     let limits = &data["bounds"];

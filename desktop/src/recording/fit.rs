@@ -1394,7 +1394,8 @@ impl Recording {
         let Some(c) = self.channel(channel) else {
             return json!({"ok": false, "error": "通道不存在"}).to_string();
         };
-        if !a.is_finite() || !b.is_finite() || c.t.is_empty() {
+        let ch_ts = c.times(&self.shared_t);
+        if !a.is_finite() || !b.is_finite() || ch_ts.is_empty() {
             return json!({"ok": false, "error": "区间内无有效数据"}).to_string();
         }
         let scale = req["scale"]
@@ -1414,9 +1415,9 @@ impl Recording {
                 archived = true;
             }
         }
-        let begin = c.t.partition_point(|&t| t < lo);
-        let end = c.t.partition_point(|&t| t <= hi);
-        for (&t, &v) in c.t[begin..end].iter().zip(&c.y[begin..end]) {
+        let begin = ch_ts.partition_point(|&t| t < lo);
+        let end = ch_ts.partition_point(|&t| t <= hi);
+        for (&t, &v) in ch_ts[begin..end].iter().zip(&c.y[begin..end]) {
             if v.is_finite() {
                 ts.push(t);
                 ys.push(v * scale);

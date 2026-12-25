@@ -109,18 +109,28 @@ impl Archive {
 }
 
 impl Channel {
-    pub(super) fn trim(&mut self, cutoff: f64, archive: bool) {
-        let n = self.t.partition_point(|&t| t < cutoff);
+    pub(super) fn trim(&mut self, shared_t: &[f64], cutoff: f64, archive: bool) {
+        let ts: &[f64] = if self.synced {
+            &shared_t[self.t_offset..self.t_offset + self.y.len()]
+        } else {
+            &self.t_own
+        };
+        let n = ts.partition_point(|&t| t < cutoff);
         if n < 1024 {
             return;
         }
         if archive {
-            for (&t, &v) in self.t[..n].iter().zip(&self.y[..n]) {
+            for (&t, &v) in ts[..n].iter().zip(&self.y[..n]) {
                 self.archive.append(t, v)
             }
         }
-        self.t.drain(..n);
         self.y.drain(..n);
+        self.mip.trim_front(n, &self.y);
+        if self.synced {
+            self.t_offset += n;
+        } else {
+            self.t_own.drain(..n);
+        }
     }
 }
 
@@ -138,14 +148,14 @@ mod tests {
                 299_000 => 10.,
                 _ => 0.,
             };
-            c.push(i as f64 / 1000., v);
+            c.push_owned(i as f64 / 1000., v);
             if i % 1000 == 0 {
-                c.trim(i as f64 / 1000. - 10., true)
+                c.trim(&[], i as f64 / 1000. - 10., true)
             }
         }
         assert!(c.archive.level >= 3);
         assert!(c.archive.bins.len() <= LIMIT);
-        assert!(c.t.len() <= 11024);
+        assert!(c.y.len() <= 11024);
         let mut r = Recording::default();
         r.channels.push(c);
         r.end = 300.;
