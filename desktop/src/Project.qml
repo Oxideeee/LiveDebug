@@ -88,7 +88,7 @@ ApplicationWindow {
             s.declaration?.line===key.line && s.declaration?.symbol===key.symbol : s.name===w.name)
         const match=matches.length===1 ? matches[0] : null
         const changed = match && !match.ambiguous && !w.manual && Number(match.addr) !== Number(w.addr)
-        return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, binding:match?.binding, ambiguous:matches.length>1, missingDecl:!!key && !matches.length, decl_file:match?.decl_file || key?.file, decl_line:match?.decl_line || key?.line, currentAddress: changed ? match.addr : ""})
+        return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, binding:match?.binding, ambiguous:matches.length>1, missingDecl:!!key && !matches.length, decl_file:match?.decl_file || key?.file, decl_line:match?.decl_line || key?.line, currentAddress: changed ? match.addr : "", enum_map: w.enum_map || match?.enum_map, bit_offset: w.bit_offset ?? match?.bit_offset, bit_size: w.bit_size ?? match?.bit_size ?? 0})
     })
     property string notice: ""
     readonly property var roots: data.symbols.filter(row => !row.member)
@@ -111,10 +111,18 @@ ApplicationWindow {
             return Number(parts[0])+"e"+(exp<0?"-":"+")+String(Math.abs(exp)).padStart(2,"0")
         return String(Number(v.toPrecision(7)))
     }
+    function typeLabel(row) {
+        const bs = Number(row.bit_size || 0)
+        const hasEnum = !!row.enum_map && Object.keys(row.enum_map).length > 0
+        if (bs > 0) return (hasEnum ? "enum" : (row.dtype || "u32")) + ":" + bs
+        if (hasEnum) return "enum"
+        return row.dtype || row.binding || row.kind || ""
+    }
     function valueText(w, values, compact) {
         if (!values.length) return "—"
         const mode = (w.fmt || "auto").toLowerCase()
         const fmt = mode==="auto" && w.is_ptr ? "hex" : mode
+        const bitSize = Number(w.bit_size || 0)
         const bits = Number((w.dtype || "").slice(1))
         const floating = w.dtype==="f32" || w.dtype==="f64"
         const q = /^q([1-9]|[1-5][0-9]|6[0-2])$/.exec(fmt)
@@ -127,7 +135,16 @@ ApplicationWindow {
                 out.push("—")
                 continue
             }
-            if (fmt==="hex" || fmt==="bin" || fmt==="ascii") {
+            if ((fmt==="hex" || fmt==="bin") && bitSize > 0 && bitSize <= 32 && !floating) {
+                const mask = bitSize === 32 ? 0xFFFFFFFF : ((1 << bitSize) - 1)
+                const masked = ((v | 0) & mask) >>> 0
+                if (fmt==="hex") {
+                    const width = Math.max(2, Math.ceil(bitSize / 4))
+                    out.push("0x" + masked.toString(16).toUpperCase().padStart(width, "0"))
+                } else {
+                    out.push("0b" + masked.toString(2).padStart(bitSize, "0"))
+                }
+            } else if (fmt==="hex" || fmt==="bin" || fmt==="ascii") {
                 if (![8,16,32,64].includes(bits) || (bits===64 && !floating)) return "—"
                 if (fmt==="hex" && w.is_ptr && values.length===1 && !v) return "NULL"
                 const raw = new DataView(new ArrayBuffer(bits/8))
@@ -145,7 +162,7 @@ ApplicationWindow {
                     } else digits = b.toString(fmt==="hex"?16:2).padStart(fmt==="hex"?2:8,"0")+digits
                 }
                 out.push((fmt==="hex"?"0x":"0b")+digits.toUpperCase())
-            } else if (fmt==="auto" && w.enum_map?.[v]) out.push(w.enum_map[v]+" ("+v+")")
+            } else if (fmt==="auto" && Number.isInteger(v) && w.enum_map?.[String(v)] !== undefined) out.push(w.enum_map[String(v)]+" ("+v+")")
             else if (q && !floating) out.push(numberText(v/Math.pow(2,Number(q[1]))))
             else out.push(floating ? numberText(v) : String(v))
         }
@@ -154,7 +171,8 @@ ApplicationWindow {
         return values.length===1 ? out[0] : "["+out.join(", ")+"]"
     }
     function addWatch(row, type) {
-        const entry = Object.assign({}, row, {name:row.watch_name || row.name, dtype: type, count: row.size/(Number(type.slice(1))/8), ref: [data.symbols.indexOf(row), type]})
+        const isBitfield = Number(row.bit_size || 0) > 0
+        const entry = Object.assign({}, row, {name:row.watch_name || row.name, dtype: type, count: isBitfield ? 1 : row.size/(Number(type.slice(1))/8), ref: [data.symbols.indexOf(row), type]})
         watches = watches.concat([entry])
         notice = "已添加 " + entry.name
     }
@@ -765,7 +783,13 @@ ApplicationWindow {
             valueText({dtype:"f32",fmt:"hex"},[1],true)!=="0x3F800000" ||
             valueText({dtype:"u32",fmt:"ascii"},[16961],true)!=='"AB"' ||
             valueText({dtype:"i16",fmt:"q15"},[-16384],true)!=="-0.5" ||
-            valueText({dtype:"f32"},[1,2,3,4],true)!=="[1, 2, 3, …]") return ""
+            valueText({dtype:"f32"},[1,2,3,4],true)!=="[1, 2, 3, …]" ||
+            valueText({dtype:"i32",bit_size:4,fmt:"hex"},[-1],true)!=="0x0F" ||
+            valueText({dtype:"i32",bit_size:4,fmt:"bin"},[-1],true)!=="0b1111" ||
+            valueText({dtype:"u32",bit_size:3,enum_map:{"2":"RUN"},fmt:"auto"},[2],true)!=="RUN (2)" ||
+            typeLabel({dtype:"i32",bit_size:4})!=="i32:4" ||
+            typeLabel({dtype:"u32",bit_size:3,enum_map:{"2":"RUN"}})!=="enum:3" ||
+            typeLabel({dtype:"u8",enum_map:{"0":"IDLE"}})!=="enum") return ""
         tabs.currentIndex = 0
         outer.ensurePolished()
         list.ensurePolished()
@@ -2741,7 +2765,7 @@ ApplicationWindow {
                         Layout.preferredWidth: 72
                         color: "#62dfce"
                         textFormat: Text.PlainText
-                        text: modelData.dtype || modelData.binding || modelData.kind || ""
+                        text: root.typeLabel(modelData)
                     }
                     Label {
                         visible: !watchRow.monitoring
@@ -2755,7 +2779,9 @@ ApplicationWindow {
                         currentIndex: Math.max(0, model.indexOf(modelData.dtype))
                         visible: tabs.currentIndex === 1
                         Layout.preferredWidth: 83
-                        model: ["u8","i8","u16","i16","u32","i32","f32","f64"].filter(t =>
+                        model: Number(modelData.bit_size || 0) > 0
+                            ? [modelData.dtype].filter(t => ["u8","i8","u16","i16","u32","i32"].includes(t))
+                            : ["u8","i8","u16","i16","u32","i32","f32","f64"].filter(t =>
                                modelData.size > 0 && modelData.size <= 65536 &&
                                modelData.size % (Number(t.slice(1))/8) === 0)
                     }

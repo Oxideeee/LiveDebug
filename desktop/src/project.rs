@@ -529,17 +529,26 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 .trim_start_matches("0x"),
             16,
         )?;
+        let bit_size = symbol["bit_size"].as_u64().unwrap_or(0);
         if size == 0
             || size > 65536
             || size % width != 0
             || addr.checked_add((size - 1) as u32).is_none()
+            || (bit_size > 0 && (matches!(kind.as_str(), "f32" | "f64") || size != width))
         {
             return Err("invalid symbol size or address".into());
         }
         let label = symbol.get("watch_name").unwrap_or(&symbol["name"]);
         let mut watch = json!({"name":label,"addr":addr,"size":size,"dtype":kind,
-            "count":size/width,"is_struct":false,"visible":true,"manual":false,
+            "count":if bit_size > 0 { 1 } else { size/width },"is_struct":false,"visible":true,"manual":false,
             "color":"#62dfce","fmt":"auto","normalized":false,"subplot_idx":0,"is_sub":false});
+        if bit_size > 0 {
+            watch["bit_offset"] = symbol["bit_offset"].clone();
+            watch["bit_size"] = json!(bit_size);
+        }
+        if symbol["enum_map"].is_object() {
+            watch["enum_map"] = symbol["enum_map"].clone();
+        }
         if symbol.get("watch_name").is_some() {
             watch["elf_declaration"] = symbol["declaration"].clone();
         }
@@ -990,4 +999,106 @@ fn session_applies_current_watches_without_writing_files() {
     let moved = json!({"profile":profile,"symbols":[{"name":"new","addr":"0x20000008","size":4,"dtype":"u32"}]});
     let plan = crate::watch::Plan::project(&moved.to_string()).unwrap();
     assert_eq!(plan.regions[0].address, 0x20000008);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn compiled_elf_enums_and_bitfields_roundtrip_and_sample() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("ld-enum-bf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("bf.c"),
+        r#"
+#include <stdint.h>
+typedef enum { STATE_IDLE = 0, STATE_ARMED = 1, STATE_RUN = 2 } MotorState;
+typedef enum { ERR_FAIL = -1, ERR_OK = 0, ERR_WARN = 1 } ErrCode;
+typedef struct {
+    uint32_t enable : 1;
+    MotorState mode : 3;
+    int32_t trim : 4;
+} CtrlReg;
+volatile MotorState g_state = STATE_RUN;
+volatile ErrCode g_err = ERR_FAIL;
+volatile CtrlReg g_ctrl = { 1, STATE_RUN, -3 };
+int main(void) { return (int)g_state + (int)g_err + (int)g_ctrl.trim; }
+"#,
+    )
+    .unwrap();
+    let elf = dir.join("bf.elf");
+    assert!(Command::new("cc")
+        .current_dir(&dir)
+        .args(["-g", "-O0", "bf.c", "-o", "bf.elf"])
+        .status()
+        .unwrap()
+        .success());
+    let snapshot = load(&elf).unwrap();
+    let parsed: Value = serde_json::from_str(&snapshot).unwrap();
+    let symbols = parsed["symbols"].as_array().unwrap();
+    let find = |name: &str| {
+        symbols
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s["name"] == name)
+            .unwrap()
+    };
+    let (i_state, s_state) = find("g_state");
+    assert_eq!(s_state["enum_map"]["2"], "STATE_RUN");
+    let (i_err, s_err) = find("g_err");
+    assert_eq!(s_err["dtype"], "i32");
+    assert_eq!(s_err["enum_map"]["-1"], "ERR_FAIL");
+    let (i_en, s_en) = find("g_ctrl.enable");
+    let (i_mode, s_mode) = find("g_ctrl.mode");
+    let (i_trim, s_trim) = find("g_ctrl.trim");
+    assert_eq!(s_en["bit_size"], 1);
+    assert_eq!(s_mode["bit_size"], 3);
+    assert_eq!(s_mode["enum_map"]["2"], "STATE_RUN");
+    assert_eq!(s_trim["bit_size"], 4);
+    assert_eq!(s_trim["dtype"], "i32");
+
+    let edits = json!([
+        [i_state, s_state["dtype"]],
+        [i_err, s_err["dtype"]],
+        [i_en, s_en["dtype"]],
+        [i_mode, s_mode["dtype"]],
+        [i_trim, s_trim["dtype"]]
+    ]);
+    let copy = save_copy(&snapshot, &edits.to_string()).unwrap();
+    let reloaded = load(Path::new(&copy)).unwrap();
+    let mut plan = crate::watch::Plan::project(&reloaded).unwrap();
+    assert_eq!(
+        plan.names,
+        [
+            "g_state",
+            "g_err",
+            "g_ctrl.enable",
+            "g_ctrl.mode",
+            "g_ctrl.trim"
+        ]
+    );
+    // Reject adding a bitfield as float
+    assert!(save_copy(&snapshot, &json!([[i_trim, "f32"]]).to_string()).is_err());
+
+    let state_addr = plan.regions[0].address;
+    let err_addr = plan.regions[1].address;
+    let ctrl_addr = plan.regions[2].address;
+    let ctrl_word: u32 = (1u32 << plan.regions[2].bit_offset)
+        | (2u32 << plan.regions[3].bit_offset)
+        | (0b1101u32 << plan.regions[4].bit_offset);
+    let values = plan
+        .sample(|addr, out| {
+            if addr == state_addr {
+                out.copy_from_slice(&2u32.to_le_bytes()[..out.len()]);
+            } else if addr == err_addr {
+                out.copy_from_slice(&(-1i32).to_le_bytes()[..out.len()]);
+            } else if addr == ctrl_addr {
+                out.copy_from_slice(&ctrl_word.to_le_bytes()[..out.len()]);
+            } else {
+                return Err(format!("unexpected addr 0x{addr:08X}"));
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(values, [2., -1., 1., 2., -3.]);
+    std::fs::remove_dir_all(dir).unwrap();
 }

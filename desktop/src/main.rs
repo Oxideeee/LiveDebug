@@ -103,6 +103,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .zip(&plan.regions)
             {
                 w["addr"] = serde_json::json!(format!("0x{:08X}", r.address));
+                if r.bit_size > 0 {
+                    w["bit_offset"] = serde_json::json!(r.bit_offset);
+                    w["bit_size"] = serde_json::json!(r.bit_size);
+                }
+                if let Some(map) = &r.enum_map {
+                    w["enum_map"] = map.clone();
+                }
             }
             let recording = match mode.as_str() {
                 "demo" => plan.demo(),

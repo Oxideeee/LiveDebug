@@ -45,12 +45,18 @@ fn number(v: f64) -> String {
 
 pub(super) fn format(w: &Value, values: &[f64]) -> String {
     let dtype = w["dtype"].as_str().unwrap_or("");
-    let bits = match dtype {
+    let dtype_bits = match dtype {
         "i8" | "u8" => 8,
         "i16" | "u16" => 16,
         "f64" => 64,
         _ => 32,
     };
+    let float = dtype.starts_with('f');
+    let bit_size = w["bit_size"]
+        .as_u64()
+        .filter(|&b| !float && b > 0 && b <= dtype_bits as u64)
+        .map(|b| b as usize);
+    let bits = bit_size.unwrap_or(dtype_bits);
     let raw = |v: f64| match dtype {
         "f32" => (v as f32).to_bits() as u64,
         "f64" => v.to_bits(),
@@ -63,7 +69,7 @@ pub(super) fn format(w: &Value, values: &[f64]) -> String {
     if fmt == "ascii" {
         let text: String = values
             .iter()
-            .flat_map(|&v| raw(v).to_le_bytes().into_iter().take(bits / 8))
+            .flat_map(|&v| raw(v).to_le_bytes().into_iter().take(dtype_bits / 8))
             .take_while(|b| *b != 0)
             .map(|b| {
                 if (32..=126).contains(&b) {
@@ -76,23 +82,29 @@ pub(super) fn format(w: &Value, values: &[f64]) -> String {
         return format!("\"{text}\"");
     }
     let factor = scale(w);
-    let float = dtype.starts_with('f');
     let items: Vec<_> = values
         .iter()
         .map(|&v| match fmt.as_str() {
             "hex" if w["is_ptr"] == true && values.len() == 1 && v == 0. => "NULL".into(),
-            "hex" => format!("0x{:0width$X}", raw(v), width = bits / 4),
+            "hex" => {
+                let width = bits.div_ceil(4).max(2);
+                format!("0x{:0width$X}", raw(v))
+            }
             "bin" => {
                 let digits = format!("{:0bits$b}", raw(v));
-                if float {
+                if float || bits < 8 {
                     format!("0b{digits}")
                 } else {
-                    let groups: Vec<_> = (0..bits).step_by(4).map(|i| &digits[i..i + 4]).collect();
+                    let groups: Vec<_> = (0..bits)
+                        .step_by(4)
+                        .map(|i| &digits[i..(i + 4).min(bits)])
+                        .collect();
                     format!("0b{}", groups.join("_"))
                 }
             }
-            "auto" if w["enum_map"][v.to_string()].is_string() => {
-                format!("{} ({v})", w["enum_map"][v.to_string()].as_str().unwrap())
+            "auto" if v.fract() == 0. && w["enum_map"][(v as i64).to_string()].is_string() => {
+                let key = (v as i64).to_string();
+                format!("{} ({key})", w["enum_map"][&key].as_str().unwrap())
             }
             _ if float || factor != 1. => number(v * factor),
             _ => v.to_string(),
@@ -118,4 +130,25 @@ fn formats() {
     assert_eq!(check("f64", "q15", &[12345678.]), "1.234568e+07");
     assert_eq!(check("u32", "dec", &[12345670.]), "12345670");
     assert_eq!(number(1e-4), "0.0001");
+    assert_eq!(
+        format(
+            &serde_json::json!({"dtype":"i32","bit_size":4,"fmt":"hex"}),
+            &[-1.]
+        ),
+        "0x0F"
+    );
+    assert_eq!(
+        format(
+            &serde_json::json!({"dtype":"i32","bit_size":4,"fmt":"bin"}),
+            &[-1.]
+        ),
+        "0b1111"
+    );
+    assert_eq!(
+        format(
+            &serde_json::json!({"dtype":"i32","enum_map":{"-1":"ERR_FAIL","0":"ERR_OK"},"fmt":"auto"}),
+            &[-1.]
+        ),
+        "ERR_FAIL (-1)"
+    );
 }

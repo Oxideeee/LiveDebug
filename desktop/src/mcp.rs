@@ -58,7 +58,17 @@ fn state(data: &Value) -> Value {
     };
     let watches = list(
         "watch",
-        &["name", "addr", "dtype", "count", "visible", "is_struct"],
+        &[
+            "name",
+            "addr",
+            "dtype",
+            "count",
+            "visible",
+            "is_struct",
+            "bit_offset",
+            "bit_size",
+            "enum_map",
+        ],
     );
     let windows = list(
         "windows",

@@ -4,6 +4,9 @@ use serde_json::Value;
 pub struct Region {
     pub address: u32,
     pub bytes: Vec<u8>,
+    pub bit_offset: u8,
+    pub bit_size: u8,
+    pub enum_map: Option<Value>,
     name: String,
     dtype: String,
     width: usize,
@@ -40,11 +43,7 @@ impl Plan {
                     format!("{name}: missing from current ELF")
                 }
             })?;
-            if matches.next().is_some()
-                || w["manual"] == true
-                || w["is_struct"] == true
-                || w["bit_size"].as_u64().unwrap_or_default() > 0
-            {
+            if matches.next().is_some() || w["manual"] == true || w["is_struct"] == true {
                 return Err(format!("{name}: ambiguous or unsupported watch"));
             }
             let addr = u32::from_str_radix(
@@ -57,7 +56,21 @@ impl Plan {
             .map_err(|e| e.to_string())?;
             let dtype = w["dtype"].as_str().ok_or("missing type")?;
             let count = w["count"].as_u64().unwrap_or(1);
-            if w["size"] != s["size"] || (!s["dtype"].is_null() && s["dtype"] != dtype) {
+            let s_bit_size = s["bit_size"].as_u64().unwrap_or(0);
+            let s_bit_offset = s["bit_offset"].as_u64().unwrap_or(0);
+            let w_bit_size_mismatch = w
+                .get("bit_size")
+                .and_then(Value::as_u64)
+                .is_some_and(|b| b != s_bit_size);
+            let w_bit_offset_mismatch = s_bit_size > 0
+                && w.get("bit_offset")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|o| o != s_bit_offset);
+            if w["size"] != s["size"]
+                || (!s["dtype"].is_null() && s["dtype"] != dtype)
+                || w_bit_size_mismatch
+                || w_bit_offset_mismatch
+            {
                 return Err(format!("{name}: saved layout differs from current ELF"));
             }
             if w["addr"].as_u64() != Some(addr as u64) {
@@ -65,12 +78,20 @@ impl Plan {
                     "{name}: using current ELF address 0x{addr:08X} instead of saved address"
                 );
             }
-            plan.push(
+            let enum_map = s
+                .get("enum_map")
+                .or_else(|| w.get("enum_map"))
+                .filter(|v| v.is_object())
+                .cloned();
+            plan.push_region(
                 name,
                 addr,
                 dtype,
                 count,
                 s["size"].as_u64().unwrap_or_default(),
+                s_bit_offset,
+                s_bit_size,
+                enum_map,
             )?;
         }
         if plan.names.is_empty() {
@@ -78,6 +99,7 @@ impl Plan {
         }
         Ok(plan)
     }
+    #[cfg(feature = "probe-rs")]
     fn push(
         &mut self,
         name: &str,
@@ -86,6 +108,20 @@ impl Plan {
         count: u64,
         size: u64,
     ) -> Result<(), String> {
+        self.push_region(name, address, dtype, count, size, 0, 0, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn push_region(
+        &mut self,
+        name: &str,
+        address: u32,
+        dtype: &str,
+        count: u64,
+        size: u64,
+        bit_offset: u64,
+        bit_size: u64,
+        enum_map: Option<Value>,
+    ) -> Result<(), String> {
         let width = match dtype {
             "u8" | "i8" => 1,
             "u16" | "i16" => 2,
@@ -93,6 +129,15 @@ impl Plan {
             "f64" => 8,
             _ => return Err(format!("{name}: unsupported type")),
         };
+        if bit_size > 0
+            && (matches!(dtype, "f32" | "f64")
+                || count != 1
+                || size != width
+                || bit_size > width * 8
+                || bit_offset.saturating_add(bit_size) > width * 8)
+        {
+            return Err(format!("{name}: invalid bitfield layout"));
+        }
         if count == 0
             || count > 64
             || self.names.len() + count as usize > 64
@@ -115,6 +160,9 @@ impl Plan {
         self.regions.push(Region {
             address,
             bytes: vec![0; size as usize],
+            bit_offset: bit_offset as u8,
+            bit_size: bit_size as u8,
+            enum_map,
             name: name.into(),
             dtype: dtype.into(),
             width: width as usize,
@@ -128,6 +176,32 @@ impl Plan {
         let mut frame = Vec::with_capacity(self.names.len());
         for region in &mut self.regions {
             read(region.address, &mut region.bytes)?;
+            if region.bit_size > 0 {
+                let raw: u64 = match region.width {
+                    1 => region.bytes[0] as u64,
+                    2 => u16::from_le_bytes(region.bytes[..2].try_into().unwrap()) as u64,
+                    4 => u32::from_le_bytes(region.bytes[..4].try_into().unwrap()) as u64,
+                    _ => unreachable!(),
+                };
+                let shift = u32::from(region.bit_offset);
+                let bits = u32::from(region.bit_size);
+                let mask = if bits >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << bits) - 1
+                };
+                let unsigned = (raw >> shift) & mask;
+                let value = if region.dtype.starts_with('i')
+                    && bits < 64
+                    && (unsigned & (1u64 << (bits - 1))) != 0
+                {
+                    (unsigned | (!0u64 << bits)) as i64 as f64
+                } else {
+                    unsigned as f64
+                };
+                frame.push(value);
+                continue;
+            }
             for b in region.bytes.chunks_exact(region.width) {
                 let value = match region.dtype.as_str() {
                     "u8" => b[0] as f64,
@@ -153,7 +227,7 @@ impl Plan {
         let types: Vec<_> = self
             .regions
             .iter()
-            .map(|r| (r.width, r.dtype.clone()))
+            .map(|r| (r.width, r.dtype.clone(), r.bit_offset, r.bit_size))
             .collect();
         let names = self.names.iter().map(|n| format!("[模拟] {n}")).collect();
         Recording::streaming(
@@ -162,7 +236,15 @@ impl Plan {
                 let mut formats = types.iter();
                 let mut index = 0;
                 self.sample(|_, bytes| {
-                    let (width, dtype) = formats.next().unwrap();
+                    let (width, dtype, bit_offset, bit_size) = formats.next().unwrap();
+                    if *bit_size > 0 {
+                        let span = 1u64 << (*bit_size).min(5);
+                        let raw = ((t * 2. + index as f64).floor() as u64) % span;
+                        index += 1;
+                        let packed = (raw << *bit_offset) as u32;
+                        bytes.copy_from_slice(&packed.to_le_bytes()[..*width]);
+                        return Ok(());
+                    }
                     for cell in bytes.chunks_exact_mut(*width) {
                         let value = (t * 6. + index as f64).sin();
                         index += 1;
@@ -225,6 +307,42 @@ mod tests {
             .unwrap();
         assert_eq!(values, [1.5, -2.]);
         snapshot["profile"]["watch"][0]["dtype"] = json!("u32");
+        assert!(Plan::project(&snapshot.to_string()).is_err());
+    }
+
+    #[test]
+    fn bitfields_unpack_with_sign_extension_and_detect_drift() {
+        let mut snapshot = json!({
+            "profile": {
+                "target": {"device": "STM32F407IG"},
+                "watch": [
+                    {"name": "ctrl.en", "addr": 0x20000010u64, "size": 4, "count": 1, "dtype": "u32"},
+                    {"name": "ctrl.mode", "addr": 0x20000010u64, "size": 4, "count": 1, "dtype": "u32", "bit_offset": 1, "bit_size": 3},
+                    {"name": "ctrl.trim", "addr": 0x20000010u64, "size": 4, "count": 1, "dtype": "i32", "bit_offset": 4, "bit_size": 4},
+                    {"name": "ctrl.flag", "addr": 0x20000010u64, "size": 4, "count": 1, "dtype": "i32", "bit_offset": 8, "bit_size": 1}
+                ]
+            },
+            "symbols": [
+                {"name": "ctrl.en", "size": 4, "addr": "0x20000010", "dtype": "u32", "bit_offset": 0, "bit_size": 1},
+                {"name": "ctrl.mode", "size": 4, "addr": "0x20000010", "dtype": "u32", "bit_offset": 1, "bit_size": 3, "enum_map": {"0": "IDLE", "2": "RUN"}},
+                {"name": "ctrl.trim", "size": 4, "addr": "0x20000010", "dtype": "i32", "bit_offset": 4, "bit_size": 4},
+                {"name": "ctrl.flag", "size": 4, "addr": "0x20000010", "dtype": "i32", "bit_offset": 8, "bit_size": 1}
+            ]
+        });
+        let mut plan = Plan::project(&snapshot.to_string()).unwrap();
+        assert_eq!(plan.regions[1].enum_map.as_ref().unwrap()["2"], "RUN");
+        // en=1 (bit 0), mode=2 (bits 1..3 => 0b010 << 1 = 0x4), trim=-3 (0b1101 << 4 = 0xD0), flag=-1 (1 << 8 = 0x100)
+        let word: u32 = 1 | (2 << 1) | (0b1101 << 4) | (1 << 8);
+        let values = plan
+            .sample(|addr, b| {
+                assert_eq!(addr, 0x20000010);
+                b.copy_from_slice(&word.to_le_bytes());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(values, [1., 2., -3., -1.]);
+        // Saved bit_offset drift must fail preflight validation
+        snapshot["profile"]["watch"][1]["bit_offset"] = json!(2);
         assert!(Plan::project(&snapshot.to_string()).is_err());
     }
     #[cfg(feature = "probe-rs")]
