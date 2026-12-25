@@ -1,4 +1,5 @@
 mod archive;
+pub(crate) mod fit;
 mod interval;
 pub(crate) mod spectrum;
 mod xy;

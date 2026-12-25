@@ -152,6 +152,7 @@ public:
     }
     Q_INVOKABLE QString xy(const QString &request) const { return text(data.xy(request.toStdString())); }
     Q_INVOKABLE QString spectra(double a, double b, const QString &request) const { return text(data.spectra(a,b,request.toStdString())); }
+    Q_INVOKABLE QString fitInterval(int channel, double a, double b, const QString &request) const { return text(data.fit_interval(channel,a,b,request.toStdString())); }
     Q_INVOKABLE QVariantList interval(int channel, double a, double b, const QString &style) const {
         QVariantList result;
         for (double x : data.interval(channel,a,b,style.toStdString())) result.append(x);
@@ -299,6 +300,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RecordButton.qml")), "LiveDebug", 1, 0, "RecordButton");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/OpenProject.qml")), "LiveDebug", 1, 0, "OpenProject");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SvdView.qml")), "LiveDebug", 1, 0, "SvdView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FitDialog.qml")), "LiveDebug", 1, 0, "FitDialog");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
 
@@ -603,6 +605,13 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     qInfo() << "XY rendered:" << drawn;
                     QCoreApplication::exit(drawn && !window->grabWindow().isNull() ? 0 : 1);
                 });
+                return;
+            }
+            if (!result.toString().isEmpty() && qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_FIT")==1) {
+                QVariant ok;
+                QMetaObject::invokeMethod(window, "exerciseFit", Q_RETURN_ARG(QVariant, ok));
+                qInfo() << "Curve fit rendered:" << ok.toBool();
+                QCoreApplication::exit(ok.toBool() && !window->grabWindow().isNull() ? 0 : 1);
                 return;
             }
             if (!result.toString().isEmpty() && qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_FFT")==1) {

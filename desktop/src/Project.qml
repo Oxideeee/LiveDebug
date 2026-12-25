@@ -785,6 +785,11 @@ ApplicationWindow {
         tabs.currentIndex=2
         for (let i=0;i<panels.count;i++) if (panels.itemAt(i).showSpectrum()) return
     }
+    function exerciseFit() {
+        tabs.currentIndex=2
+        for (let i=0;i<panels.count;i++) if (panels.itemAt(i).showFit()) return true
+        return false
+    }
     function showSource(row) {
         sourceLocation.text = row.decl_file + ":" + row.decl_line
         sourceText.text = recording.sourcePreview(row.decl_file, row.decl_line)
@@ -1354,6 +1359,17 @@ ApplicationWindow {
                             fft.open()
                             return true
                         }
+                        function showFit() {
+                            if (!body.wave || !body.bound.length) return false
+                            stage.activate(index)
+                            timeline.marks=[timeline.timeAt(0.05),timeline.timeAt(0.95)]
+                            const r=fitDialog.runFit()
+                            if (!r || !r.ok || !isFinite(r.r2)) return false
+                            body.fitOverlayChannel=body.bound[0]
+                            body.fitOverlayData=r
+                            fitOverlay.requestPaint()
+                            return true
+                        }
                         function checkWave() { return !body.wave || (timeline.testView() && body.checkPanes()) }
                         property var poseEdits: null
                         function reviewPoint() {
@@ -1472,6 +1488,11 @@ ApplicationWindow {
                                 visible: stats.visible
                                 text: "FFT"
                                 onClicked: fft.open()
+                            }
+                            Button {
+                                visible: stats.visible
+                                text: "拟合"
+                                onClicked: fitDialog.open()
                             }
                             ComboBox {
                                 Layout.preferredWidth: 90
@@ -2126,6 +2147,78 @@ ApplicationWindow {
                                             return a ? (body.panes>1 ? "图 "+(parent.index+1)+"  " : "")+a.lo.toPrecision(4)+" … "+a.hi.toPrecision(4) : ""
                                         }
                                     }
+                                }
+                            }
+                            property int fitOverlayChannel: -1
+                            property var fitOverlayData: null
+                            FitDialog {
+                                id: fitDialog
+                                parent: Overlay.overlay
+                                anchors.centerIn: parent
+                                backend: root.recording
+                                channelList: body.bound
+                                channelNames: body.bound.map(i => i>=root.names.length ? "|"+root.waveNames[i]+"|" : root.names[i])
+                                channelScales: body.bound.map(i => body.multiplier(i))
+                                markA: timeline.marks.length>=2 ? timeline.marks[0] : timeline.viewStart
+                                markB: timeline.marks.length>=2 ? timeline.marks[1] : timeline.viewStart+timeline.span
+                                onOverlayApplied: (ch, res) => {
+                                    body.fitOverlayChannel = ch
+                                    body.fitOverlayData = res
+                                    fitOverlay.requestPaint()
+                                }
+                                onOverlayCleared: {
+                                    body.fitOverlayChannel = -1
+                                    body.fitOverlayData = null
+                                    fitOverlay.requestPaint()
+                                }
+                            }
+                            Canvas {
+                                id: fitOverlay
+                                visible: body.wave && body.fitOverlayData && body.fitOverlayData.ok && body.bound.includes(body.fitOverlayChannel)
+                                readonly property int pane: body.fitOverlayChannel >= 0 && body.owners[body.fitOverlayChannel]
+                                    ? body.paneFor(body.owners[body.fitOverlayChannel].name) : 0
+                                y: pane * body.paneHeight
+                                width: body.width
+                                height: Math.max(1, body.paneHeight - 2)
+                                z: 2
+                                Connections {
+                                    target: timeline
+                                    function onZoomChanged() { if (fitOverlay.visible) fitOverlay.requestPaint() }
+                                    function onPanChanged() { if (fitOverlay.visible) fitOverlay.requestPaint() }
+                                }
+                                Connections {
+                                    target: body
+                                    function onScalesChanged() { if (fitOverlay.visible) fitOverlay.requestPaint() }
+                                }
+                                onPaint: {
+                                    const c = getContext("2d")
+                                    c.clearRect(0, 0, width, height)
+                                    const d = body.fitOverlayData
+                                    if (!d || !d.ok || !d.t_grid || !d.y_grid) return
+                                    const range = body.rangeFor(body.fitOverlayChannel)
+                                    if (!range || range.length < 2) return
+                                    const factor = body.multiplier(body.fitOverlayChannel)
+                                    const isNorm = range.length >= 4
+                                    const lo = isNorm ? range[2] * factor : range[0] * factor
+                                    const hi = isNorm ? range[3] * factor : range[1] * factor
+                                    const ySpan = Math.max(1e-12, hi - lo)
+                                    const axLo = range[0], axHi = range[1]
+                                    const axSpan = Math.max(1e-12, axHi - axLo)
+                                    c.strokeStyle = "#ffe066"
+                                    c.lineWidth = 2
+                                    c.setLineDash([6, 4])
+                                    c.beginPath()
+                                    let started = false
+                                    for (let k = 0; k < d.t_grid.length; ++k) {
+                                        const yv = d.y_grid[k]
+                                        if (yv === null || yv === undefined || !isFinite(yv)) { started = false; continue }
+                                        const px = ((d.t_grid[k] - timeline.viewStart) / timeline.span) * width
+                                        const scaledY = isNorm ? ((yv - lo) / ySpan - axLo) / axSpan : (yv - lo) / ySpan
+                                        const py = (1 - scaledY) * height
+                                        if (!started) { c.moveTo(px, py); started = true }
+                                        else c.lineTo(px, py)
+                                    }
+                                    c.stroke()
                                 }
                             }
                             Repeater {

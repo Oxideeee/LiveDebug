@@ -19,6 +19,7 @@ fn main() {
         "src/OpenProject.qml",
         "src/RecordButton.qml",
         "src/SvdView.qml",
+        "src/FitDialog.qml",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }

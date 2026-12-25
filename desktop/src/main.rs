@@ -48,6 +48,7 @@ mod ffi {
         fn intersection(&self, channel: usize, t: f64, style: &str) -> f64;
         fn xy(&self, request: &str) -> String;
         fn spectra(&self, a: f64, b: f64, request: &str) -> String;
+        fn fit_interval(&self, channel: usize, a: f64, b: f64, request: &str) -> String;
         fn interval(&self, channel: usize, a: f64, b: f64, style: &str) -> Vec<f64>;
         fn trail_samples(&self, index: usize, from: f64, to: f64) -> Vec<f64>;
         fn at(&self, index: usize, fraction: f64) -> f64;

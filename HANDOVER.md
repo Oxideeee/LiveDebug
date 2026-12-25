@@ -855,3 +855,8 @@ Project.qml 与 MCP（desktop/src/mcp.rs、desktop/src/mcp/live/display.rs）按
 desktop/src/svd.rs 复用 roxmltree 实现 CMSIS-SVD XML 解析，支持设备/外设/寄存器级 derivedFrom 继承（带环保护）、cluster 递归、dim/dimIncrement/dimIndex 数组展开、bitRange / bitOffset+bitWidth / lsb+msb 三种位域语法、enumeratedValues 枚举、access 权限归一化与 readAction 副作用标识，并内置与原版一致的 STM32F407_Demo 示例外设（RCC / GPIOA / TIM1 / USART1）及只读模拟寄存器值。文件读取限制普通文件且不超过 32 MiB。
 desktop/src/SvdView.qml 作为独立资源组件嵌入工作区（＋ SVD 按钮新建 svd-N 窗口，project.rs 校验并保存 svd_path、use_mock_svd、periph_name、search、auto、include_side_effects，另存为自动重定位 svd_path）。通过 QtConcurrent 后台异步加载 SVD，提供外设/寄存器/位域联合筛选、行内展开位域与枚举解码、变动高亮，并默认跳过只写（WO）与带 readAction 的读副作用寄存器。
 离屏验证通过 LIVEDEBUG_SMOKE_SVD=1 与 LIVEDEBUG_SMOKE_SVD_FILE：模拟采集核验 RCC.CFGR.SWS 解码为 PLL (2)、USART1.DR 默认跳过且勾选含读副作用后读取、另存与重开；另将本机 Ozone 的 STM32F407IG.svd（46 个外设）复制到含中文空格路径，验证异步加载、跨目录另存为相对路径、不带参数重开及 Python load_project_file/load_svd_file 回读一致。57 项 Rust 单测、Clippy、probe-rs 特性编译检查均通过。当前为只读外设浏览与模拟刷新，未接入真机 MMIO 读写及系统 SVD 自动扫描。
+
+## Rust 迁移进度补充 · A/B 区间曲线拟合
+
+desktop/src/recording/fit.rs 实现与原版 core.py::fit_interval_curve 对齐的 8 种时间函数拟合模型（线性、1–10 阶多项式、正弦、阻尼正弦、指数、对数、幂函数、高斯脉冲），采用列缩放 Householder QR、rustfft 主频初值估计与带边界约束的 Levenberg-Marquardt 非线性最小二乘求解，兼容归档段数据与 Q 格式换算，输出数学公式、代码表达式、R²、RMSE、最大误差与绘图网格。
+desktop/src/FitDialog.qml 接入波形窗口 A/B 区间工具栏（拟合按钮），支持切换通道、8 种模型、时间基准与模型参数，支持复制公式并在波形子图上绘制与缩放/平移/归一化联动的虚线拟合叠加曲线。已通过 58 项 Rust 单测（覆盖全部 8 模型精度）、Clippy、probe-rs 编译检查及 LIVEDEBUG_SMOKE_FIT=1 离屏 QML 模拟拟合叠加验证。
