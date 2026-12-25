@@ -7,6 +7,8 @@ mod envelope;
 mod jlink;
 mod layout;
 mod mcp;
+mod memory;
+use memory::{export_memory, read_demo_memory};
 mod mesh;
 use mesh::load_meshes;
 mod pose;
@@ -37,6 +39,14 @@ mod ffi {
         fn load_meshes(source: &str, windows: &str) -> String;
         fn load_svd(source: &str, path: &str) -> String;
         fn demo_registers(elapsed_s: f64) -> String;
+        fn read_demo_memory(
+            base_addr: u32,
+            page_size: u32,
+            unit_bytes: u32,
+            elapsed_s: f64,
+            prev_hex: &str,
+        ) -> String;
+        fn export_memory(path: &str, base_addr: u32, raw_hex: &str, unit_bytes: u32) -> Result<String>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;

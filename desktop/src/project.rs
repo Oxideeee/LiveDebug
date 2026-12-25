@@ -283,6 +283,8 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 ("xy", "newXY", "XY", "XY 相图")
             } else if entry["newSvd"].is_string() {
                 ("svd", "newSvd", "SVD", "外设寄存器")
+            } else if entry["newMem"].is_string() {
+                ("mem", "newMem", "内存", "内存监视")
             } else {
                 ("fft", "newFft", "频", "FFT 频谱")
             };
@@ -328,6 +330,24 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     ))
             {
                 return Err("invalid window geometry".into());
+            }
+            if !entry["mem"].is_null() {
+                if window["kind"] != "mem" || !window["state"].is_object() {
+                    return Err("invalid memory window".into());
+                }
+                for (key, v) in entry["mem"].as_object().ok_or("invalid memory edits")? {
+                    let valid = match key.as_str() {
+                        "base_addr" => v.as_u64().is_some_and(|a| a <= u32::MAX as u64),
+                        "page_size" => v.as_u64().is_some_and(|s| (128..=4096).contains(&s)),
+                        "unit_bytes" => v.as_u64().is_some_and(|u| matches!(u, 1 | 2 | 4)),
+                        "auto" => v.is_boolean(),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err("invalid memory setting".into());
+                    }
+                    window["state"][key] = v.clone();
+                }
             }
             if !entry["svd"].is_null() {
                 if window["kind"] != "svd" || !window["state"].is_object() {
@@ -868,6 +888,22 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(svd["windows"][1]["state"]["periph_name"], "TIM1");
     assert_eq!(svd["windows"][1]["state"]["svd_path"], "mcu.svd");
     assert_eq!(svd["windows"][1]["state"]["use_mock_svd"], false);
+    let mem_copy = |state: Value| {
+        let old = json!({"float_rect":[0,0,640,300],"active":false,"minimized":false});
+        let mem = json!({"newMem":"mem-1","float_rect":[12,24,760,440],"active":true,"minimized":false,"mem":state});
+        save_copy(&snapshot, &json!({"watch":[],"layout":[old,mem]}).to_string())
+    };
+    assert!(mem_copy(json!({"unit_bytes": 3})).is_err());
+    let mem: Value = serde_json::from_reader(
+        std::fs::File::open(
+            mem_copy(json!({"base_addr": 0x20000000u64, "page_size": 512, "unit_bytes": 4, "auto": true})).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mem["windows"][1]["kind"], "mem");
+    assert_eq!(mem["windows"][1]["state"]["page_size"], 512);
+    assert_eq!(mem["windows"][1]["state"]["unit_bytes"], 4);
     assert_ne!(first, second);
     let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
     assert_eq!(saved["windows"], profile["windows"]);

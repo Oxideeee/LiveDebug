@@ -63,6 +63,16 @@ public:
     Q_INVOKABLE QString demoRegisters(double elapsedSeconds) const {
         return text(demo_registers(elapsedSeconds));
     }
+    Q_INVOKABLE QString readDemoMemory(double baseAddr, int pageSize, int unitBytes, double elapsedSeconds, const QString &prevHex) const {
+        return text(read_demo_memory(quint32(baseAddr), quint32(pageSize), quint32(unitBytes), elapsedSeconds, prevHex.toStdString()));
+    }
+    Q_INVOKABLE QString exportMemory(const QUrl &url, double baseAddr, const QString &rawHex, int unitBytes) const {
+        try {
+            return text(export_memory(url.toLocalFile().toStdString(), quint32(baseAddr), rawHex.toStdString(), quint32(unitBytes)));
+        } catch (const std::exception &e) {
+            return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
+        }
+    }
     Q_SIGNAL void openFinished(const QString &error);
     Q_INVOKABLE void launchSession(const QString &snapshot, const QString &edits, const QString &mode) {
         const bool smoke = property("smokeOpen").toBool();
@@ -300,6 +310,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RecordButton.qml")), "LiveDebug", 1, 0, "RecordButton");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/OpenProject.qml")), "LiveDebug", 1, 0, "OpenProject");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SvdView.qml")), "LiveDebug", 1, 0, "SvdView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MemView.qml")), "LiveDebug", 1, 0, "MemView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FitDialog.qml")), "LiveDebug", 1, 0, "FitDialog");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
@@ -487,6 +498,14 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     QCoreApplication::exit(!window->grabWindow().isNull() ? 0 : 1);
                 });
                 return;
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MEM")) {
+                const auto expPath = qEnvironmentVariable("LIVEDEBUG_SMOKE_MEM_EXPORT");
+                QVariant ok;
+                QMetaObject::invokeMethod(window, "exerciseMem", Q_RETURN_ARG(QVariant, ok),
+                    Q_ARG(QVariant, QVariant(expPath)));
+                qInfo() << "Memory view verified:" << ok.toBool();
+                if (!ok.toBool()) return QCoreApplication::exit(1);
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_NEW_WAVE")) {
                 QVariant created;

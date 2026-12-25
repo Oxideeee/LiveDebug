@@ -860,3 +860,7 @@ desktop/src/SvdView.qml 作为独立资源组件嵌入工作区（＋ SVD 按钮
 
 desktop/src/recording/fit.rs 实现与原版 core.py::fit_interval_curve 对齐的 8 种时间函数拟合模型（线性、1–10 阶多项式、正弦、阻尼正弦、指数、对数、幂函数、高斯脉冲），采用列缩放 Householder QR、rustfft 主频初值估计与带边界约束的 Levenberg-Marquardt 非线性最小二乘求解，兼容归档段数据与 Q 格式换算，输出数学公式、代码表达式、R²、RMSE、最大误差与绘图网格。
 desktop/src/FitDialog.qml 接入波形窗口 A/B 区间工具栏（拟合按钮），支持切换通道、8 种模型、时间基准与模型参数，支持复制公式并在波形子图上绘制与缩放/平移/归一化联动的虚线拟合叠加曲线。已通过 58 项 Rust 单测（覆盖全部 8 模型精度）、Clippy、probe-rs 编译检查及 LIVEDEBUG_SMOKE_FIT=1 离屏 QML 模拟拟合叠加验证。
+
+## Rust 迁移进度补充 · 内存监视窗（Memory Hex Dump）
+
+desktop/src/memory.rs 提供只读内存十六进制视图的 8/16/32 位小端分组、ASCII 映射、相邻刷新变动高亮、模拟 SRAM/STM32 外设页数据以及防覆盖 .txt/.bin 导出。desktop/src/MemView.qml 作为资源组件嵌入工作区（＋ 内存新建 mem-N 窗口），支持地址输入定位、前后翻页、ELF 符号地址跳转、位宽与 128B–4KB 页大小切换、自动刷新及导出。project.rs 校验并保存 base_addr、page_size、unit_bytes、auto。已通过 59 项 Rust 单测、Clippy、probe-rs 检查，以及 LIVEDEBUG_SMOKE_MEM=1 离屏验证（含 .txt 导出、另存、重开与 Python load_project_file 回读）。当前仅限只读模拟页，未接入真机任意地址内存读写。

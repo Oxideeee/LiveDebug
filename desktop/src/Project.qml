@@ -556,6 +556,27 @@ ApplicationWindow {
     }
     property int smokeSvdIndex: -1
     property string smokeSvdFile: ""
+    function exerciseMem(exportPath) {
+        tabs.currentIndex=2
+        let idx=root.allWindows.findIndex((w,i)=>w.kind==="mem" && !stage.closed.includes(i))
+        if (idx<0) {
+            stage.addMem()
+            idx=panels.count-1
+        }
+        stage.activate(idx)
+        const mem=panels.itemAt(idx)?.memViewItem
+        if (!mem) return false
+        mem.unitBytes=4
+        mem.pageSize=128
+        mem.jumpTo(0x20000000,"SRAM")
+        if (mem.demoMode) {
+            if (mem.rows.length!==8 || !mem.rows[1].ascii.startsWith("LiveDebug Rust M")) return false
+            if (exportPath && exportPath.length>0) {
+                if (!mem.exportTo(root.recording.localFile(exportPath))) return false
+            }
+        }
+        return !!stage.snapshot()[idx]
+    }
     function exerciseSvd(filePath) {
         tabs.currentIndex=2
         let idx=root.allWindows.findIndex((w,i)=>w.kind==="svd" && !stage.closed.includes(i))
@@ -1058,6 +1079,7 @@ ApplicationWindow {
                 Button { text: "＋ XY"; visible: root.live; onClicked: stage.addXY() }
                 Button { text: "＋ FFT"; visible: root.live; onClicked: stage.addSpectrum() }
                 Button { text: "＋ SVD"; onClicked: stage.addSvd() }
+                Button { text: "＋ 内存"; onClicked: stage.addMem() }
                 Button { text: "还原布局"; onClicked: stage.restore() }
                 Button {
                     id: arrangeButton
@@ -1287,6 +1309,17 @@ ApplicationWindow {
                     panelRows.append({slot:i})
                     activate(i)
                 }
+                function addMem(initialAddr) {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some(w=>w.win_id==="mem-"+n)) ++n
+                    const addr=isFinite(initialAddr) ? (initialAddr >>> 0) : 0x20000000
+                    root.extraWindows=root.extraWindows.concat([{kind:"mem",win_id:"mem-"+n,short_tag:"内存"+n,
+                        title:"内存监视 "+n,state:{base_addr:addr,page_size:256,unit_bytes:1,auto:false},
+                        float_rect:[44,32,760,440]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                }
                 function restore() {
                     if (root.extraWindows.length) panelRows.remove(root.profile.windows.length,root.extraWindows.length)
                     root.extraWindows=[]
@@ -1309,6 +1342,8 @@ ApplicationWindow {
                                 xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
                                 newSvd:i>=root.profile.windows.length && w.kind==="svd" ? w.win_id : null,
                                 svd:i>=root.profile.windows.length && w.kind==="svd" ? Object.assign({},w.state,p.svdEdits || {}) : p.svdEdits,
+                                newMem:i>=root.profile.windows.length && w.kind==="mem" ? w.win_id : null,
+                                mem:i>=root.profile.windows.length && w.kind==="mem" ? Object.assign({},w.state,p.memEdits || {}) : p.memEdits,
                                 newFft:i>=root.profile.windows.length && w.kind==="fft" ? w.win_id : null,
                                 fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots ?? (i>=root.profile.windows.length && w.kind==="wave" ? w.state : null), waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
@@ -1328,6 +1363,8 @@ ApplicationWindow {
                         property var xyEdits: null
                         property var svdEdits: null
                         readonly property var svdViewItem: svdLoader.item
+                        property var memEdits: null
+                        readonly property var memViewItem: memLoader.item
                         function showXY() {
                             if (!body.xy) return false
                             stage.activate(index)
@@ -1415,6 +1452,8 @@ ApplicationWindow {
                             xyEdits = null
                             svdEdits = null
                             if (svdLoader.item) svdLoader.item.restore()
+                            memEdits = null
+                            if (memLoader.item) memLoader.item.restore()
                             fftEdits = null
                             axis = null
                             renderStyle = null
@@ -1666,6 +1705,21 @@ ApplicationWindow {
                             readonly property bool wave: root.live && panel.modelData.kind === "wave"
                             readonly property bool xy: root.live && panel.modelData.kind==="xy"
                             readonly property bool svd: panel.modelData.kind === "svd"
+                            readonly property bool mem: panel.modelData.kind === "mem"
+                            Loader {
+                                id: memLoader
+                                anchors.fill: parent
+                                active: body.mem
+                                visible: body.mem
+                                sourceComponent: MemView {
+                                    backend: root.recording
+                                    initialState: body.stateData
+                                    symbols: root.data.symbols
+                                    demoMode: root.live && !root.replay && root.channels.length > 0 && root.channels[0].startsWith("[模拟]")
+                                    collecting: root.collecting
+                                    onEdited: patch => { panel.memEdits = patch; stage.dirty = true }
+                                }
+                            }
                             Loader {
                                 id: svdLoader
                                 anchors.fill: parent
