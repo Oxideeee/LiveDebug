@@ -69,9 +69,15 @@ QtObject {
     // Surface / glass / motion tokens
     property string bgImage: ""
     property string bgFit: "cover"
-    property real bgOpacity: 0.32
-    property real winOpacity: 0.92
+    property real bgOpacity: 0.85
+    property real bgDim: 0.25
+    property real winOpacity: 1.0
     property bool animations: true
+    property string uiFont: "Noto Sans CJK SC"
+    property int uiFontSize: 10
+    property int logFontSize: 8
+    property string defaultWaveStyle: "散点"
+    property real waveLineWidth: 1.0
     readonly property int animMs: animations ? 160 : 0
     readonly property int radiusSm: 8
     readonly property int radiusMd: 12
@@ -81,7 +87,7 @@ QtObject {
     function withAlpha(c, a) {
         return Qt.rgba(c.r, c.g, c.b, Math.max(0, Math.min(1, a)))
     }
-    readonly property color glassSurface: withAlpha(headBg, Math.max(0.76, winOpacity))
+    readonly property color glassSurface: bgImage.length > 0 ? withAlpha(headBg, Math.max(0.76, winOpacity)) : headBg
     readonly property color glassTopBar: withAlpha(statusBg, isDark ? 0.88 : 0.92)
     readonly property color glassCard: withAlpha(headBg, isDark ? 0.86 : 0.91)
     readonly property color glassPopup: withAlpha(headBg, isDark ? 0.94 : 0.96)
@@ -99,9 +105,15 @@ QtObject {
         config = Object.assign({}, config, cfg)
         bgImage = String(config.bg_image || "")
         bgFit = String(config.bg_fit || "cover")
-        bgOpacity = Number(config.bg_opacity ?? 0.32)
-        winOpacity = Number(config.bg_win_opacity ?? 0.92)
+        bgOpacity = Number(config.bg_opacity ?? 0.85)
+        bgDim = Number(config.bg_dim ?? 0.25)
+        winOpacity = Number(config.bg_win_opacity ?? 1.0)
         animations = config.animations !== false
+        uiFont = String(config.ui_font || "Noto Sans CJK SC")
+        uiFontSize = Math.max(8, Math.min(18, Number(config.ui_font_size || 10)))
+        logFontSize = Math.max(7, Math.min(16, Number(config.log_font_size || 8)))
+        defaultWaveStyle = String(config.wave_style || "散点")
+        waveLineWidth = Math.max(0.5, Math.min(4.0, Number(config.wave_line_width ?? 1.0)))
         applyPreset(String(config.theme_id || "dark"))
     }
 

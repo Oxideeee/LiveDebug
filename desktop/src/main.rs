@@ -114,6 +114,8 @@ mod ffi {
             mode: &str,
             project_json: &str,
             speed_khz: u32,
+            poll_ms: f64,
+            adaptive_pace: bool,
             auto_run: bool,
         ) -> Result<Vec<String>>;
         fn disconnect_in_place(&mut self);
@@ -450,7 +452,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if monitor.is_some() || replay.is_some() {
         return Err("monitor requires a project".into());
     }
-    if path.is_none() && !smoke {
+    let smoke_blank = std::env::var_os("LIVEDEBUG_SMOKE_BLANK_DIR").is_some();
+    if path.is_none() && (!smoke || smoke_blank) {
         let blank = serde_json::json!({
             "source": "",
             "warning": "",
@@ -463,7 +466,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "symbols": []
         })
         .to_string();
-        if ffi::run_project(Box::default(), &blank, include_str!("Project.qml"), false) != 0 {
+        if ffi::run_project(Box::default(), &blank, include_str!("Project.qml"), smoke) != 0 {
             return Err("workspace failed".into());
         }
         return Ok(());

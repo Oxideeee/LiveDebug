@@ -354,6 +354,8 @@ pub fn connect_dynamic(
     serial: &str,
     device: &str,
     speed_khz: u32,
+    poll_ms: f64,
+    adaptive_pace: bool,
 ) -> Result<Stream, String> {
     let sn = serial
         .trim()
@@ -369,7 +371,12 @@ pub fn connect_dynamic(
     let session = std::sync::Arc::new(std::sync::Mutex::new(link));
     let sample_sess = session.clone();
     let op_sess = session;
-    Ok(Stream::hardware_unpaced(
+    let effective_poll_ms = if adaptive_pace && poll_ms <= 0.15 {
+        0.0
+    } else {
+        poll_ms.clamp(0.1, 5000.0)
+    };
+    Ok(Stream::hardware_paced(
         move |_| {
             let mut p = plan.lock().unwrap();
             if p.regions.is_empty() {
@@ -384,6 +391,7 @@ pub fn connect_dynamic(
             let link = op_sess.lock().unwrap();
             link.handle_op(op);
         },
+        effective_poll_ms,
     ))
 }
 

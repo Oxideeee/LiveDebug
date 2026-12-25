@@ -9,6 +9,7 @@ ColumnLayout {
     required property var initialState
     required property var symbols
     required property bool demoMode
+    property bool hardwareConnected: false
     required property bool collecting
     signal edited(var statePatch)
 
@@ -72,7 +73,7 @@ ColumnLayout {
         logLines = next.length > 400 ? next.slice(next.length - 400) : next
         if (autoScroll && logList.count > 0) logList.positionViewAtEnd()
     }
-    readonly property bool liveCapable: demoMode || (!!backend && backend.isHardware())
+    readonly property bool liveCapable: demoMode || hardwareConnected || (!!backend && backend.isHardware())
     function parsedCbAddr() {
         const s = cbAddr.trim().replace(/_/g, "")
         if (!s) return NaN
@@ -212,9 +213,11 @@ ColumnLayout {
             currentIndex: Math.max(0, model.indexOf(view.streamDtype))
             onActivated: i => { view.streamDtype = model[i]; view.emitEdit() }
         }
-        SpinBox {
-            from: 1; to: 32; value: view.streamChannels
-            onValueModified: { view.streamChannels = value; view.emitEdit() }
+        ThemedSpinBox {
+            Layout.preferredWidth: 88
+            from: 1; to: 32; stepSize: 1; decimals: 0; suffix: " ch"
+            value: view.streamChannels
+            onValueEdited: v => { view.streamChannels = Math.round(v); view.emitEdit() }
         }
         Label {
             Layout.fillWidth: true

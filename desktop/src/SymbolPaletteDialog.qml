@@ -350,10 +350,10 @@ Popup {
                                 }
                             }
 
-                            Menu {
+                            ThemedMenu {
                                 id: symMenu
-                                MenuItem { text: "添加到监视列表"; onTriggered: dlg.addRowItem(modelData) }
-                                MenuItem {
+                                ThemedMenuItem { text: "添加到监视列表"; onTriggered: dlg.addRowItem(modelData) }
+                                ThemedMenuItem {
                                     visible: !!symRow.r.decl_file && symRow.r.decl_line > 0
                                     text: "查看源码声明"
                                     onTriggered: dlg.sourceRequested(symRow.r)

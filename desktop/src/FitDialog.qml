@@ -15,6 +15,7 @@ Dialog {
         Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
         Label { anchors.centerIn: parent; text: "A/B 区间函数拟合 — Live Debug"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
     }
+    footer: Item { visible: false; height: 0 }
 
     required property QtObject backend
     required property var channelList
@@ -45,7 +46,7 @@ Dialog {
         const scale = channelScales[channelBox.currentIndex] || 1
         const req = {
             method: methodKey,
-            degree: degSpin.value,
+            degree: Math.round(degSpin.value),
             time_base: tbaseBox.currentIndex === 1 ? "absolute" : "relative",
             with_offset: offsetCheck.checked,
             x_shift: Number(shiftEdit.text) || (methodKey === "log" ? 1.0 : 0.1),
@@ -67,24 +68,26 @@ Dialog {
         }
         GridLayout {
             columns: 2
+            columnSpacing: 10
+            rowSpacing: 8
             Layout.fillWidth: true
-            Label { text: "拟合通道" }
-            ComboBox {
+            Label { text: "拟合通道"; color: Theme.muted }
+            ThemedComboBox {
                 id: channelBox
                 Layout.fillWidth: true
                 model: dlg.channelNames
                 onActivated: dlg.runFit()
             }
-            Label { text: "拟合方式" }
-            ComboBox {
+            Label { text: "拟合方式"; color: Theme.muted }
+            ThemedComboBox {
                 id: methodBox
                 Layout.fillWidth: true
                 model: dlg.methods.map(m => m.label)
                 currentIndex: 2
                 onActivated: dlg.runFit()
             }
-            Label { text: "时间基准" }
-            ComboBox {
+            Label { text: "时间基准"; color: Theme.muted }
+            ThemedComboBox {
                 id: tbaseBox
                 Layout.fillWidth: true
                 model: ["相对起点 t₀ (τ = t − t₀)", "全局绝对时间 (t)"]
@@ -94,22 +97,23 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             spacing: 10
-            Label { visible: dlg.methodKey === "poly"; text: "阶数" }
-            SpinBox {
+            Label { visible: dlg.methodKey === "poly"; text: "阶数"; color: Theme.muted }
+            ThemedSpinBox {
                 id: degSpin
                 visible: dlg.methodKey === "poly"
-                from: 1; to: 10; value: 2
-                onValueModified: dlg.runFit()
+                Layout.preferredWidth: 110
+                from: 1; to: 10; value: 2; stepSize: 1; decimals: 0
+                onValueEdited: dlg.runFit()
             }
-            CheckBox {
+            ThemedCheckBox {
                 id: offsetCheck
                 visible: ["exp", "power", "gaussian"].includes(dlg.methodKey)
                 checked: dlg.methodKey !== "power"
                 text: "含常数偏置 c"
                 onToggled: dlg.runFit()
             }
-            Label { visible: ["log", "power"].includes(dlg.methodKey); text: "偏移 s" }
-            TextField {
+            Label { visible: ["log", "power"].includes(dlg.methodKey); text: "偏移 s"; color: Theme.muted }
+            ThemedTextField {
                 id: shiftEdit
                 visible: ["log", "power"].includes(dlg.methodKey)
                 Layout.preferredWidth: 84
@@ -117,14 +121,14 @@ Dialog {
                 onEditingFinished: dlg.runFit()
             }
             Item { Layout.fillWidth: true }
-            Button { text: "重新拟合"; onClicked: dlg.runFit() }
+            PillButton { compact: true; variant: "primary"; text: "重新拟合"; onClicked: dlg.runFit() }
         }
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            color: "#101620"
-            radius: 6
-            border.color: "#2b3b4e"
+            color: Theme.plotBg
+            radius: 10
+            border.color: Theme.glassBorder
             ScrollView {
                 anchors.fill: parent
                 anchors.margins: 8
@@ -132,7 +136,7 @@ Dialog {
                 TextArea {
                     readOnly: true
                     wrapMode: TextArea.WrapAnywhere
-                    color: dlg.lastResult?.ok ? "#e6edf6" : "#ffb46a"
+                    color: dlg.lastResult?.ok ? Theme.fg : Theme.warn
                     background: null
                     text: {
                         const r = dlg.lastResult
@@ -154,22 +158,26 @@ Dialog {
         }
         RowLayout {
             Layout.fillWidth: true
-            Button {
+            spacing: 8
+            PillButton {
+                compact: true; variant: "primary"
                 text: "叠加到波形"
                 enabled: !!dlg.lastResult?.ok
                 onClicked: dlg.overlayApplied(dlg.channelList[channelBox.currentIndex], dlg.lastResult)
             }
-            Button {
+            PillButton {
+                compact: true
                 text: "清除叠加"
                 onClicked: dlg.overlayCleared()
             }
-            Button {
+            PillButton {
+                compact: true
                 text: "复制公式"
                 enabled: !!dlg.lastResult?.ok
                 onClicked: dlg.backend.copyTable(dlg.lastResult.expr_math + "\n" + dlg.lastResult.code_expr)
             }
             Item { Layout.fillWidth: true }
-            Button { text: "关闭"; onClicked: dlg.close() }
+            PillButton { compact: true; variant: "ghost"; text: "关闭"; onClicked: dlg.close() }
         }
     }
 }

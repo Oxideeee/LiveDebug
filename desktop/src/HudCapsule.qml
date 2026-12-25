@@ -186,6 +186,16 @@ Rectangle {
         copy[key] = !copy[key]
         expandedMap = copy
     }
+    function openRowMenu(idx) {
+        treeList.forceLayout()
+        const item = treeList.itemAtIndex(idx)
+        if (item) { item.popupRowMenu(); return true }
+        return false
+    }
+    function closeRowMenu(idx) {
+        const item = treeList.itemAtIndex(idx)
+        if (item) item.dismissRowMenu()
+    }
 
     readonly property int expandedWidth: 316
     readonly property int expandedHeight: {
@@ -450,7 +460,7 @@ Rectangle {
                             color: hud.live ? (w.is_struct ? Theme.muted : Theme.fg) : Theme.muted
                             font.family: "monospace"
                             font.pixelSize: w.is_struct ? 10 : 11
-                            Layout.maximumWidth: 112
+                            Layout.maximumWidth: 94
                             horizontalAlignment: Text.AlignRight
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
@@ -510,9 +520,11 @@ Rectangle {
                         acceptedButtons: Qt.RightButton
                         onTapped: rowMenu.popup()
                     }
-                    Menu {
+                    function popupRowMenu() { rowMenu.popup(rowItem, Math.min(180, rowItem.width * 0.65), rowItem.height * 0.5) }
+                    function dismissRowMenu() { rowMenu.close() }
+                    ThemedMenu {
                         id: rowMenu
-                        MenuItem {
+                        ThemedMenuItem {
                             visible: hud.hardwareConnected && !rowItem.w.is_struct && Number(rowItem.w.count || 1) <= 1
                             text: "在线修改变量值…"
                             onTriggered: {
@@ -522,13 +534,13 @@ Rectangle {
                                 inlineEdit.selectAll()
                             }
                         }
-                        Menu {
+                        ThemedMenu {
                             id: fmtSubMenu
                             enabled: rowItem.isRoot
                             title: "显示格式"
                             Instantiator {
                                 model: hud.formats
-                                delegate: MenuItem {
+                                delegate: ThemedMenuItem {
                                     required property string modelData
                                     text: modelData
                                     checkable: true
@@ -539,20 +551,20 @@ Rectangle {
                                 onObjectRemoved: (i, item) => fmtSubMenu.removeItem(item)
                             }
                         }
-                        Menu {
+                        ThemedMenu {
                             enabled: !rowItem.w.is_struct
                             title: "分配到波形子图"
-                            MenuItem { text: "图 1"; onTriggered: hud.subplotAssigned(rowItem.w, 0) }
-                            MenuItem { text: "图 2"; onTriggered: hud.subplotAssigned(rowItem.w, 1) }
-                            MenuItem { text: "图 3"; onTriggered: hud.subplotAssigned(rowItem.w, 2) }
-                            MenuItem { text: "图 4"; onTriggered: hud.subplotAssigned(rowItem.w, 3) }
+                            ThemedMenuItem { text: "图 1"; onTriggered: hud.subplotAssigned(rowItem.w, 0) }
+                            ThemedMenuItem { text: "图 2"; onTriggered: hud.subplotAssigned(rowItem.w, 1) }
+                            ThemedMenuItem { text: "图 3"; onTriggered: hud.subplotAssigned(rowItem.w, 2) }
+                            ThemedMenuItem { text: "图 4"; onTriggered: hud.subplotAssigned(rowItem.w, 3) }
                         }
-                        MenuItem {
+                        ThemedMenuItem {
                             visible: rowItem.isRoot && !rowItem.w.is_struct
                             text: "切换归一化 (0–1)"
                             onTriggered: hud.normalizeToggled(rowItem.w)
                         }
-                        MenuItem {
+                        ThemedMenuItem {
                             visible: rowItem.isRoot
                             text: "更改曲线颜色…"
                             onTriggered: {
@@ -560,43 +572,43 @@ Rectangle {
                                 rowColorDialog.open()
                             }
                         }
-                        Menu {
+                        ThemedMenu {
                             title: "绑定 3D 位姿"
-                            Menu {
+                            ThemedMenu {
                                 title: "位置"
-                                MenuItem { text: "X"; onTriggered: hud.bindPoseRequested("px", rowItem.w) }
-                                MenuItem { text: "Y"; onTriggered: hud.bindPoseRequested("py", rowItem.w) }
-                                MenuItem { text: "Z"; onTriggered: hud.bindPoseRequested("pz", rowItem.w) }
+                                ThemedMenuItem { text: "X"; onTriggered: hud.bindPoseRequested("px", rowItem.w) }
+                                ThemedMenuItem { text: "Y"; onTriggered: hud.bindPoseRequested("py", rowItem.w) }
+                                ThemedMenuItem { text: "Z"; onTriggered: hud.bindPoseRequested("pz", rowItem.w) }
                             }
-                            Menu {
+                            ThemedMenu {
                                 title: "姿态"
-                                MenuItem { text: "四元数 wxyz"; onTriggered: hud.bindPoseRequested("q", rowItem.w) }
-                                MenuItem { text: "欧拉角 RYP"; onTriggered: hud.bindPoseRequested("e", rowItem.w) }
-                                MenuItem { text: "旋转矩阵 3×3"; onTriggered: hud.bindPoseRequested("r9", rowItem.w) }
-                                MenuItem { text: "齐次矩阵 4×4"; onTriggered: hud.bindPoseRequested("m4", rowItem.w) }
+                                ThemedMenuItem { text: "四元数 wxyz"; onTriggered: hud.bindPoseRequested("q", rowItem.w) }
+                                ThemedMenuItem { text: "欧拉角 RYP"; onTriggered: hud.bindPoseRequested("e", rowItem.w) }
+                                ThemedMenuItem { text: "旋转矩阵 3×3"; onTriggered: hud.bindPoseRequested("r9", rowItem.w) }
+                                ThemedMenuItem { text: "齐次矩阵 4×4"; onTriggered: hud.bindPoseRequested("m4", rowItem.w) }
                             }
                         }
-                        MenuSeparator {}
-                        MenuItem {
+                        ThemedMenuSeparator {}
+                        ThemedMenuItem {
                             visible: rowItem.isRoot && modelData.rootIdx > 0
                             text: "上移一项"
                             onTriggered: hud.watchReordered(modelData.rootIdx, modelData.rootIdx - 1)
                         }
-                        MenuItem {
+                        ThemedMenuItem {
                             visible: rowItem.isRoot && modelData.rootIdx + 1 < (hud.watches || []).length
                             text: "下移一项"
                             onTriggered: hud.watchReordered(modelData.rootIdx, modelData.rootIdx + 1)
                         }
-                        MenuItem {
+                        ThemedMenuItem {
                             text: "在内存视图中查看地址"
                             onTriggered: hud.jumpMemoryRequested(rowItem.w)
                         }
-                        MenuItem {
+                        ThemedMenuItem {
                             visible: !!rowItem.w.decl_file && rowItem.w.decl_line > 0
                             text: "查看源码声明"
                             onTriggered: hud.sourceRequested(rowItem.w)
                         }
-                        MenuItem {
+                        ThemedMenuItem {
                             visible: rowItem.isRoot
                             text: "移除监视项"
                             onTriggered: hud.removeRequested(rowItem.w)

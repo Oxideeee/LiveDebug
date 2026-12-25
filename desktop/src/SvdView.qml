@@ -11,6 +11,7 @@ ColumnLayout {
     required property var initialState
     required property int panelIndex
     required property bool demoMode
+    property bool hardwareConnected: false
     required property bool collecting
     property string deviceHint: ""
     property var discoveredSvds: []
@@ -143,7 +144,10 @@ ColumnLayout {
         includeSideEffects = !!initialState.include_side_effects
         requestLoad(svdPath, useMock)
     }
-    readonly property bool liveReadable: demoMode || (!!backend && backend.isHardware())
+    readonly property bool liveReadable: demoMode || hardwareConnected || (!!backend && backend.isHardware())
+    onLiveReadableChanged: {
+        if (liveReadable && device) refreshRegisters()
+    }
     function refreshRegisters() {
         if (!device || !liveReadable) return
         const cur = currentPeripheral
@@ -215,6 +219,12 @@ ColumnLayout {
             requestLoad(discoveredSvds[0].path, false)
         } else {
             requestLoad(svdPath, useMock)
+        }
+    }
+    onDeviceHintChanged: {
+        discoveredSvds = JSON.parse(backend.discoverSvds(projectSource, deviceHint))
+        if (useMock && !svdPath && !initialState.use_mock_svd && discoveredSvds.length > 0) {
+            requestLoad(discoveredSvds[0].path, false)
         }
     }
 
@@ -417,12 +427,12 @@ ColumnLayout {
                     RowLayout {
                         anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
                         spacing: 6
-                        Label { Layout.preferredWidth: 132; text: "寄存器 / 位域"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
-                        Label { Layout.preferredWidth: 132; text: "地址 / 位段"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
-                        Label { Layout.preferredWidth: 168; text: "数值"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
-                        Label { Layout.fillWidth: true; text: "枚举 / 含义"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
-                        Label { Layout.preferredWidth: 38; text: "权限"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
-                        Label { Layout.preferredWidth: 86; text: "复位值"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                        Label { Layout.preferredWidth: 120; text: "寄存器 / 位域"; color: Theme.muted; font.pixelSize: 12; font.bold: true; elide: Text.ElideRight }
+                        Label { Layout.preferredWidth: 122; text: "地址 / 位段"; color: Theme.muted; font.pixelSize: 12; font.bold: true; elide: Text.ElideRight }
+                        Label { Layout.preferredWidth: regList.width >= 580 ? 156 : 126; text: "数值"; color: Theme.muted; font.pixelSize: 12; font.bold: true; elide: Text.ElideRight }
+                        Label { visible: regList.width >= 540; Layout.fillWidth: true; Layout.minimumWidth: 40; text: "枚举 / 含义"; color: Theme.muted; font.pixelSize: 12; font.bold: true; elide: Text.ElideRight }
+                        Label { Layout.preferredWidth: 36; text: "权限"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                        Label { visible: regList.width >= 620; Layout.preferredWidth: 78; text: "复位值"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
                     }
                 }
                 ListView {
@@ -444,7 +454,7 @@ ColumnLayout {
                         readonly property var regVal: view.regValues[addrKey]
                         readonly property bool changed: isReg && hasVal && view.prevValues[addrKey] !== undefined && view.prevValues[addrKey] !== regVal
                         readonly property bool skippedSide: isReg && !!reg.read_action && !view.includeSideEffects
-                        readonly property bool writable: !!view.backend && view.backend.isHardware() && (isReg ? reg.access !== "RO" : field.access !== "RO")
+                        readonly property bool writable: (view.hardwareConnected || (!!view.backend && view.backend.isHardware())) && (isReg ? reg.access !== "RO" : field.access !== "RO")
                         property bool editing: false
 
                         width: regList.width
@@ -456,7 +466,7 @@ ColumnLayout {
                             spacing: 6
 
                             Item {
-                                Layout.preferredWidth: isReg ? 132 : 116
+                                Layout.preferredWidth: isReg ? 120 : 104
                                 Layout.fillHeight: true
                                 Row {
                                     anchors.fill: parent
@@ -487,7 +497,8 @@ ColumnLayout {
                                 }
                             }
                             Label {
-                                Layout.preferredWidth: 132
+                                Layout.preferredWidth: 122
+                                elide: Text.ElideRight
                                 textFormat: Text.PlainText
                                 font.family: "monospace"
                                 font.pixelSize: 11
@@ -495,7 +506,7 @@ ColumnLayout {
                                 text: isReg ? (view.formatHex(reg.addr, 32) + view.formatOffset(reg, view.currentPeripheral)) : view.bitRangeLabel(field)
                             }
                             Item {
-                                Layout.preferredWidth: 168
+                                Layout.preferredWidth: regList.width >= 580 ? 156 : 126
                                 Layout.fillHeight: true
                                 Label {
                                     visible: !regRow.editing
@@ -545,7 +556,9 @@ ColumnLayout {
                                 }
                             }
                             Label {
+                                visible: regList.width >= 540
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 40
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
                                 font.pixelSize: 12
@@ -556,14 +569,15 @@ ColumnLayout {
                                 ToolTip.text: text
                             }
                             Label {
-                                Layout.preferredWidth: 38
+                                Layout.preferredWidth: 36
                                 textFormat: Text.PlainText
                                 font.pixelSize: 11
                                 color: Theme.muted
                                 text: isReg ? reg.access : field.access
                             }
                             Label {
-                                Layout.preferredWidth: 86
+                                visible: regList.width >= 620
+                                Layout.preferredWidth: 78
                                 textFormat: Text.PlainText
                                 font.family: "monospace"
                                 font.pixelSize: 11

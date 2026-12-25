@@ -208,6 +208,8 @@ impl Recording {
         mode: &str,
         project_json: &str,
         speed_khz: u32,
+        poll_ms: f64,
+        adaptive_pace: bool,
         auto_run: bool,
     ) -> Result<Vec<String>, String> {
         self.disconnect_in_place();
@@ -226,12 +228,22 @@ impl Recording {
         let shared = std::sync::Arc::new(std::sync::Mutex::new(plan));
         let mut stream = if is_demo {
             let p_clone = shared.clone();
-            crate::stream::Stream::spawn(move |t| {
-                let mut p = p_clone.lock().unwrap();
-                p.sample_demo_frame(t)
-            })
+            crate::stream::Stream::spawn_paced(
+                move |t| {
+                    let mut p = p_clone.lock().unwrap();
+                    p.sample_demo_frame(t)
+                },
+                poll_ms.clamp(0.5, 5000.0),
+            )
         } else if let Some(serial) = mode.strip_prefix("jlink:") {
-            crate::jlink::connect_dynamic(shared.clone(), serial, &device, speed_khz)?
+            crate::jlink::connect_dynamic(
+                shared.clone(),
+                serial,
+                &device,
+                speed_khz,
+                poll_ms,
+                adaptive_pace,
+            )?
         } else {
             return Err(format!("暂不支持的探针模式: {mode}"));
         };
@@ -1586,7 +1598,9 @@ fn in_place_connect_hot_swaps_watches_and_exports_history() {
         ]
     });
     // Connect with 0 watches first (Python workflow)
-    let ch0 = rec.connect_in_place("demo", &empty.to_string(), 4000, true).unwrap();
+    let ch0 = rec
+        .connect_in_place("demo", &empty.to_string(), 4000, 1.0, true, true)
+        .unwrap();
     assert!(ch0.is_empty());
     assert!(rec.live());
 

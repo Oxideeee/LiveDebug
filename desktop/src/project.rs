@@ -587,7 +587,7 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     .ok_or("invalid pose objects")?;
                 if window["kind"] != "pose"
                     || !window["state"].is_object()
-                    || !(1..=10).contains(&objects.len())
+                    || objects.len() > 10
                     || objects.iter().any(|o| !o.is_object())
                 {
                     return Err("invalid pose objects".into());
@@ -669,6 +669,41 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 "subplot_idx": 0,
                 "is_sub": false
             }));
+            continue;
+        }
+        if kind == "struct" {
+            let symbol = &input["symbols"][index];
+            if symbol["ambiguous"] == true {
+                return Err("ambiguous symbol".into());
+            }
+            let size = symbol["size"].as_u64().ok_or("invalid symbol")?;
+            let addr = u32::from_str_radix(
+                symbol["addr"]
+                    .as_str()
+                    .ok_or("missing address")?
+                    .trim_start_matches("0x"),
+                16,
+            )?;
+            let label = symbol.get("watch_name").unwrap_or(&symbol["name"]);
+            let mut watch = json!({
+                "name": label,
+                "addr": addr,
+                "size": size,
+                "dtype": "struct",
+                "count": 1,
+                "is_struct": true,
+                "visible": true,
+                "manual": false,
+                "color": "#62dfce",
+                "fmt": "auto",
+                "normalized": false,
+                "subplot_idx": 0,
+                "is_sub": false
+            });
+            if symbol.get("watch_name").is_some() {
+                watch["elf_declaration"] = symbol["declaration"].clone();
+            }
+            watches.push(watch);
             continue;
         }
         let width = match kind.as_str() {
@@ -818,18 +853,28 @@ fn save_to(snapshot: &str, edits: &str, dest: Option<PathBuf>) -> Result<String>
     let (source, mut profile) = edited(snapshot, edits)?;
     let stem = source
         .file_stem()
-        .ok_or("invalid filename")?
-        .to_string_lossy();
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "LiveDebug".to_owned());
     if let Some(path) = &dest {
+        let old_dir = if source.as_os_str().is_empty() {
+            std::env::current_dir()?
+        } else {
+            source
+                .parent()
+                .ok_or("missing source directory")?
+                .to_path_buf()
+        };
         rebase(
             &mut profile,
-            source.parent().ok_or("missing source directory")?,
+            &old_dir,
             path.parent().ok_or("missing destination directory")?,
         )?;
         profile["name"] = json!(path
             .file_stem()
             .ok_or("invalid filename")?
             .to_string_lossy());
+    } else if source.as_os_str().is_empty() {
+        return Err("未打开工程，请使用另存为".into());
     }
     let bytes = serde_json::to_vec_pretty(&profile)?;
     for n in 1..=9999 {
@@ -972,7 +1017,7 @@ fn copy_preserves_unknown_fields_and_existing_files() {
         )
     };
     let object = json!({"mode":"欧拉角 (R·Y·P)","yaw":"q","custom":42});
-    assert!(pose_copy(json!([])).is_err());
+    assert!(pose_copy(json!([])).is_ok());
     assert!(pose_copy(json!([null])).is_err());
     assert!(pose_copy(json!(vec![object.clone(); 11])).is_err());
     let (_, pose_profile) = pose_copy(json!(vec![object.clone(); 10])).unwrap();

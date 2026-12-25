@@ -10,6 +10,7 @@ ColumnLayout {
     required property var initialState
     required property var symbols
     required property bool demoMode
+    property bool hardwareConnected: false
     required property bool collecting
     signal edited(var statePatch)
 
@@ -71,7 +72,10 @@ ColumnLayout {
         lastRawHex = ""
         refreshMemory()
     }
-    readonly property bool liveReadable: demoMode || (!!backend && backend.isHardware())
+    readonly property bool liveReadable: demoMode || hardwareConnected || (!!backend && backend.isHardware())
+    onLiveReadableChanged: {
+        if (liveReadable) refreshMemory()
+    }
     function refreshMemory() {
         if (!liveReadable) {
             rows = []

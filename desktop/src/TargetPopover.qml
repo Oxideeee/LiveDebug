@@ -132,7 +132,13 @@ Popup {
         anchors.centerIn: parent
         title: "保存工作区预设"
         modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        header: Rectangle {
+            implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+            Label { anchors.centerIn: parent; text: "保存工作区预设"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+        }
+        footer: Item { visible: false; height: 0 }
         onAccepted: {
             const name = presetNameField.text.trim()
             if (!name) return
@@ -154,10 +160,20 @@ Popup {
             if (idx >= 0) presetBox.currentIndex = idx + 1
             presetNameField.text = ""
         }
-        ThemedTextField {
-            id: presetNameField
-            implicitWidth: 260
-            placeholderText: "输入预设名称（如 HeavyEngineer_Gimbal）"
+        ColumnLayout {
+            spacing: 10
+            ThemedTextField {
+                id: presetNameField
+                implicitWidth: 280
+                placeholderText: "输入预设名称（如 HeavyEngineer_Gimbal）"
+                onAccepted: savePresetDlg.accept()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PillButton { compact: true; variant: "ghost"; text: "取消"; onClicked: savePresetDlg.reject() }
+                PillButton { compact: true; variant: "primary"; text: "保存"; onClicked: savePresetDlg.accept() }
+            }
         }
     }
 
@@ -225,11 +241,11 @@ Popup {
                         compact: true; variant: "ghost"; text: "最近 ▾"
                         enabled: dlg.recentList.length > 0
                         onClicked: recentMenu.popup()
-                        Menu {
+                        ThemedMenu {
                             id: recentMenu
                             Instantiator {
                                 model: dlg.recentList
-                                delegate: MenuItem {
+                                delegate: ThemedMenuItem {
                                     required property string modelData
                                     text: modelData
                                     onTriggered: { dlg.close(); dlg.openProjectRequested(modelData) }

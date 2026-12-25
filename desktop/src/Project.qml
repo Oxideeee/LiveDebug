@@ -131,7 +131,7 @@ ApplicationWindow {
             root.notice = "更新监视列表失败 · " + res.error
         }
     }
-    function connectInPlaceNow(autoRun) {
+    function connectInPlaceNow(autoRun, resetAfter) {
         let mode = "demo"
         if (root.targetProbe !== "mock") {
             let sn = root.targetSerial.trim()
@@ -151,19 +151,30 @@ ApplicationWindow {
             }
             mode = "jlink:" + sn
         }
-        const res = root.recording.connectInPlace(mode, buildLiveProjectJson(), root.targetSpeedKhz, autoRun)
+        const res = root.recording.connectInPlace(
+            mode,
+            buildLiveProjectJson(),
+            root.targetSpeedKhz,
+            root.targetPollMs,
+            root.adaptivePollPace,
+            !!autoRun
+        )
         if (!res.ok) {
             root.notice = "连接失败 · " + (res.error || "未知错误")
             return false
         }
+        if (resetAfter && mode !== "demo") {
+            const rerr = root.recording.resetTarget(false)
+            if (rerr) root.appendLog("复位提示: " + rerr)
+        }
         root.inPlaceConnected = true
         root.dynamicChannels = Array.from(res.channels || [])
-        root.collecting = autoRun
+        root.collecting = !!autoRun
         root.failure = ""
         root.followLatest()
         ++root.tick
-        root.notice = (mode === "demo" ? "已连接模拟后端" : ("已连接 " + mode + " (" + root.targetSpeedKhz + " kHz)")) +
-                      (autoRun ? " · 采集中" : " · 点击 ▶ 运行 开始采集")
+        const tag = mode === "demo" ? "Mock" : (resetAfter ? "Reset" : "Attach")
+        root.notice = "已连接 · " + tag + (autoRun ? "" : "（点击 ▶ 运行 开始采集）")
         return true
     }
     function disconnectInPlaceNow() {
@@ -173,8 +184,42 @@ ApplicationWindow {
         ++root.tick
         root.notice = "已断开探针连接"
     }
+    function loadElfOnly(path) {
+        if (!path) return false
+        const parsed = JSON.parse(root.recording.loadProjectInPlace(path))
+        if (parsed.error) {
+            root.notice = "加载 ELF 失败 · " + parsed.error
+            return false
+        }
+        root.targetElf = parsed.profile?.target?.elf || path
+        root.liveSymbols = parsed.symbols || []
+        // Remap existing watches to current ELF addresses without touching open desktop windows!
+        root.watches = root.watches.map(w => {
+            if (w.manual) return w
+            const key = w.elf_declaration
+            const matches = root.liveSymbols.filter(s => key
+                ? s.declaration?.file === key.file && s.declaration?.line === key.line && s.declaration?.symbol === key.symbol
+                : (s.watch_name || s.name) === (w.watch_name || w.name))
+            const m = matches.length === 1 ? matches[0] : null
+            if (!m) return w
+            return Object.assign({}, w, {
+                addr: m.addr,
+                size: m.size ?? w.size,
+                is_struct: !!w.is_struct || m.dtype === "struct" || m.dtype === "union",
+                enum_map: m.enum_map || w.enum_map,
+                bit_offset: m.bit_offset ?? w.bit_offset,
+                bit_size: m.bit_size ?? w.bit_size ?? 0,
+                decl_file: m.decl_file || w.decl_file,
+                decl_line: m.decl_line || w.decl_line
+            })
+        })
+        if (root.inPlaceConnected) root.syncLiveWatches()
+        root.notice = "已载入 ELF " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)"
+        return true
+    }
     function loadFileInPlace(path) {
         if (!path) return false
+        if (!/\.livedebug$/i.test(path)) return root.loadElfOnly(path)
         const parsed = JSON.parse(root.recording.loadProjectInPlace(path))
         if (parsed.error) {
             root.notice = "加载失败 · " + parsed.error
@@ -186,23 +231,22 @@ ApplicationWindow {
         root.targetElf = parsed.profile?.target?.elf || ""
         root.targetDevice = parsed.profile?.target?.device || "STM32F407IG"
         root.watches = (parsed.profile?.watch || []).map((w, i) => Object.assign({}, w, {
+            is_struct: !!w.is_struct || w.dtype === "struct" || w.dtype === "union",
             ref: [i, ""],
             editedDisplayFormat: null
         }))
         root.extraWindows = []
+        stage.closed = []
         panelRows.clear()
         const wins = parsed.profile?.windows || []
-        if (wins.length === 0) {
-            root.extraWindows = [{kind:"wave",win_id:"wave-1",short_tag:"波1",title:"波形 1",snap_zone:"full",active:true,state:{}}]
-            panelRows.append({slot: 0})
-        } else {
-            for (let i = 0; i < wins.length; ++i) panelRows.append({slot: i})
-        }
-        root.notice = "已载入 " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)"
+        for (let i = 0; i < wins.length; ++i) panelRows.append({slot: i})
+        if (wins.length > 0) stage.activate(0)
+        if (root.watches.length > 0) hudCapsule.collapsed = false
+        root.notice = "已载入工程 " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)"
         return true
     }
     function reloadElfNow() {
-        const res = JSON.parse(root.recording.reloadSymbols(root.snapshot))
+        const res = JSON.parse(root.recording.reloadSymbols(root.buildLiveProjectJson()))
         if (res.error) {
             root.notice = "ELF 重载失败 · " + res.error
             return false
@@ -212,10 +256,11 @@ ApplicationWindow {
             if (w.manual) return w
             const key = w.elf_declaration
             const matches = liveSymbols.filter(s => key ? s.declaration?.file===key.file &&
-                s.declaration?.line===key.line && s.declaration?.symbol===key.symbol : s.name===w.name)
+                s.declaration?.line===key.line && s.declaration?.symbol===key.symbol : (s.watch_name || s.name)===w.name)
             const match = matches.length===1 ? matches[0] : null
             const changed = match && !match.ambiguous && !match.is_dynamic_ptr && Number(match.addr) !== Number(w.addr)
             return Object.assign({}, w, {
+                addr: changed ? match.addr : w.addr,
                 currentAddress: changed ? match.addr : "",
                 ambiguous: matches.length>1,
                 missingDecl: !!key && !matches.length,
@@ -224,15 +269,16 @@ ApplicationWindow {
                 bit_size: match?.bit_size ?? w.bit_size ?? 0
             })
         })
+        if (root.inPlaceConnected) root.syncLiveWatches()
         root.notice = "ELF 已热重载 (" + liveSymbols.length + " 符号)"
         return true
     }
     Timer {
         interval: 1500
         repeat: true
-        running: root.autoReloadElf && !!(root.profile.target?.elf || "").trim()
+        running: root.autoReloadElf && !!(root.targetElf || "").trim()
         onTriggered: {
-            const sig = root.recording.elfSignature(root.projectSource, root.profile.target?.elf || "")
+            const sig = root.recording.elfSignature(root.projectSource, root.targetElf || "")
             if (!sig) return
             if (!root.lastElfSig) { root.lastElfSig = sig; return }
             if (sig !== root.lastElfSig) {
@@ -330,18 +376,43 @@ ApplicationWindow {
         return values.length===1 ? out[0] : "["+out.join(", ")+"]"
     }
     function addWatch(row, type) {
+        const wname = row.watch_name || row.name
+        if (watches.some(x => (x.watch_name || x.name) === wname)) {
+            if (hudCapsule.collapsed) hudCapsule.collapsed = false
+            notice = wname + " 已在监视列表中"
+            return
+        }
+        const isStruct = !!row.is_struct || row.dtype === "struct" || row.dtype === "union"
         const isBitfield = Number(row.bit_size || 0) > 0
         const colors = ["#A8C7FA", "#FFB787", "#81C995", "#D0BCFF", "#7BDFF2", "#F48FB1", "#FDD663"]
+        const elemWidth = isStruct ? 1 : Math.max(1, Number(String(type || "u8").slice(1)) / 8 || 1)
+        const cnt = isStruct ? 1 : (isBitfield ? 1 : Math.max(1, Math.floor(Number(row.size || elemWidth) / elemWidth)))
+        const numAddr = typeof row.addr === "number" ? row.addr : parseInt(String(row.addr || "0"), 16)
         const entry = Object.assign({}, row, {
-            name: row.watch_name || row.name,
-            dtype: type,
-            count: isBitfield ? 1 : row.size/(Number(type.slice(1))/8),
+            name: wname,
+            addr: isFinite(numAddr) ? (numAddr >>> 0) : 0,
+            dtype: isStruct ? "struct" : type,
+            is_struct: isStruct,
+            count: cnt,
             color: row.color || colors[watches.length % colors.length],
             visible: true,
-            ref: [liveSymbols.indexOf(row), type]
+            ref: [liveSymbols.indexOf(row), isStruct ? "struct" : type]
         })
         watches = watches.concat([entry])
+        // Auto-expand HUD capsule so newly added variable is immediately visible (1:1 Python)
+        if (hudCapsule.collapsed) hudCapsule.collapsed = false
         syncLiveWatches()
+        // Auto-append scalar variable to active Wave or FFT window (1:1 Python qt_app.py::_add_watch)
+        if (!isStruct) {
+            let targetIdx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) &&
+                (root.allWindows[stage.focused]?.kind === "wave" || root.allWindows[stage.focused]?.kind === "fft"))
+                ? stage.focused
+                : root.allWindows.findIndex((w, i) => w.kind === "wave" && !stage.closed.includes(i))
+            if (targetIdx >= 0) {
+                const p = panels.itemAt(targetIdx)
+                if (p) p.autoIncludeVar(wname)
+            }
+        }
         notice = "已添加 " + entry.name
     }
     function addManualWatch(addrVal, type, countVal) {
@@ -394,6 +465,12 @@ ApplicationWindow {
             Theme.loadPayload(payload)
             if (payload.config) {
                 autoReloadElf = !!payload.config.auto_reload_elf
+                if (typeof payload.config.default_speed_khz === "number" && payload.config.default_speed_khz > 0)
+                    targetSpeedKhz = Math.round(payload.config.default_speed_khz)
+                if (typeof payload.config.default_poll_ms === "number" && payload.config.default_poll_ms > 0)
+                    targetPollMs = payload.config.default_poll_ms
+                if (payload.config.adaptive_poll_pace !== undefined)
+                    adaptivePollPace = !!payload.config.adaptive_poll_pace
                 if (typeof payload.config.hud_x === "number") hudCapsule.savedX = payload.config.hud_x
                 if (typeof payload.config.hud_y === "number") hudCapsule.savedY = payload.config.hud_y
                 hudCapsule.collapsed = !!payload.config.hud_collapsed
@@ -422,7 +499,7 @@ ApplicationWindow {
         onOpenProjectRequested: path => root.loadFileInPlace(path)
         onSaveProjectRequested: saveDialog.open()
         onReloadElfRequested: path => {
-            if (path && path !== root.targetElf) root.loadFileInPlace(path)
+            if (path && path !== root.targetElf) root.loadElfOnly(path)
             else root.reloadElfNow()
         }
         onTargetApplied: st => {
@@ -434,7 +511,7 @@ ApplicationWindow {
             root.targetPollMs = st.poll_ms
             root.autoReloadElf = st.auto_reload_elf
             root.adaptivePollPace = st.adaptive_poll_pace !== false
-            if (elfChanged) root.loadFileInPlace(st.elf)
+            if (elfChanged) root.loadElfOnly(st.elf)
             else root.notice = "已更新目标配置 · " + root.targetDevice + " (" + root.targetSpeedKhz + " kHz)"
         }
     }
@@ -633,6 +710,84 @@ ApplicationWindow {
             return
         }
     }
+    function exerciseBlankStep(step, elfPath, outDir) {
+        if (step === "load_elf") {
+            if (panels.count !== 0 || root.watches.length !== 0) return "FAIL:not_blank"
+            if (!root.loadElfOnly(elfPath)) return "FAIL:load_elf:" + root.notice
+            if ((root.liveSymbols || []).length < 1000) return "FAIL:few_symbols:" + (root.liveSymbols || []).length
+            if (panels.count !== 0) return "FAIL:elf_created_windows:" + panels.count
+            return "OK:syms=" + root.liveSymbols.length
+        }
+        if (step === "open_plus_menu") {
+            newWinMenu.popup(arrangeButton, 0, arrangeButton.height + 4)
+            return "OK:plus_menu_open"
+        }
+        if (step === "spawn_before_connect") {
+            newWinMenu.close()
+            stage.addWave(root.waveChoices.slice(), 1)
+            stage.addPose([])
+            stage.addSvd(false)
+            if (panels.count !== 3) return "FAIL:panel_count:" + panels.count
+            panels.itemAt(0).zone = "tl"
+            panels.itemAt(1).zone = "bl"
+            panels.itemAt(2).zone = "right"
+            panels.itemAt(0).setDrawerOpen(true)
+            return "OK:spawned_3_pre_connect"
+        }
+        if (step === "connect_and_add_vars") {
+            const svd = panels.itemAt(2)?.svdViewItem
+            if (!svd || svd.useMock || !(svd.device?.peripherals?.length > 10))
+                return "FAIL:svd_not_real:useMock=" + svd?.useMock + ",periphs=" + svd?.device?.peripherals?.length
+            if (!root.connectInPlaceNow(true, false)) return "FAIL:connect:" + root.notice
+            const sVqf = root.liveSymbols.find(s => (s.watch_name || s.name) === "VQF_INS")
+            const sYaw = root.liveSymbols.find(s => (s.watch_name || s.name) === "VQF_INS.Yaw")
+            const sPitch = root.liveSymbols.find(s => (s.watch_name || s.name) === "VQF_INS.Pitch")
+            const sQ = root.liveSymbols.find(s => (s.watch_name || s.name) === "VQF_INS.q")
+            if (!sVqf || !sYaw || !sPitch || !sQ) return "FAIL:missing_vqf_syms"
+            root.addWatch(sVqf, sVqf.dtype || "struct")
+            if (!root.watches[0].is_struct || root.watches[0].count !== 1)
+                return "FAIL:struct_exploded:" + JSON.stringify(root.watches[0])
+            if (hudCapsule.collapsed) return "FAIL:hud_stayed_collapsed"
+            root.addWatch(sYaw, "f32")
+            root.addWatch(sPitch, "f32")
+            root.addWatch(sQ, "f32")
+            // Test real HUD right-click subplot assignment & normalization
+            hudCapsule.subplotAssigned(root.watches[2], 1)
+            hudCapsule.normalizeToggled(root.watches[1])
+            panels.itemAt(0).zone = "full"
+            panels.itemAt(0).setDrawerOpen(true)
+            stage.activate(0)
+            hudCapsule.savedX = 18; hudCapsule.savedY = 120
+            hudCapsule.expandedMap = ({ "VQF_INS": true })
+            Qt.callLater(() => hudCapsule.openRowMenu(1))
+            return "OK:watches=" + root.watches.length + ",ch=" + root.activeChannels.length
+        }
+        if (step === "bind_pose_and_verify") {
+            hudCapsule.closeRowMenu(1)
+            const hz = Math.round(root.recording.rate())
+            if (hz < 20) return "FAIL:low_hz:" + hz
+            const sQ = root.watches.find(w => (w.watch_name || w.name) === "VQF_INS.q")
+            hudCapsule.bindPoseRequested("q", sQ)
+            panels.itemAt(1).zone = "left"
+            panels.itemAt(1).setDrawerOpen(true)
+            panels.itemAt(2).zone = "right"
+            panels.itemAt(0).hidden = true
+            stage.activate(1)
+            hudCapsule.collapsed = true
+            return "OK:hz=" + hz + ",poseObj=" + (panels.itemAt(1).poseEdits?.length || 0)
+        }
+        if (step === "save_and_disconnect") {
+            const drawn = panels.itemAt(1)?.renderedObjects || 0
+            if (drawn !== 1) return "FAIL:pose_drawn:" + drawn
+            const outFile = outDir + "/blank_saved.livedebug"
+            const saved = root.saveCopy(root.recording.localFile(outFile))
+            if (!saved || saved.startsWith("保存失败")) return "FAIL:save:" + saved
+            root.disconnectInPlaceNow()
+            if (root.inPlaceConnected) return "FAIL:still_connected"
+            return "OK:drawn=" + drawn + ",saved=" + saved
+        }
+        return "FAIL:unknown_step"
+    }
     function exerciseTheme() {
         const before = Theme.themeId
         settingsDialog.open()
@@ -656,7 +811,13 @@ ApplicationWindow {
         title: "在线写入真机变量"
         modal: true
         property var targetWatch: null
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        header: Rectangle {
+            implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+            Label { anchors.centerIn: parent; text: "在线写入真机变量"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+        }
+        footer: Item { visible: false; height: 0 }
         onAccepted: {
             const w = targetWatch
             if (!w) return
@@ -671,19 +832,25 @@ ApplicationWindow {
             root.notice = err ? ("写入失败 · " + err) : ("已写入 " + (w.name || "") + " = " + writeVarValue.text)
         }
         ColumnLayout {
-            spacing: 8
+            spacing: 10
             Label {
                 text: writeVarDialog.targetWatch
                     ? (writeVarDialog.targetWatch.name + "  (" + root.typeLabel(writeVarDialog.targetWatch) + ")")
                     : ""
-                color: "#62dfce"
+                color: Theme.accent
             }
-            TextField {
+            ThemedTextField {
                 id: writeVarValue
                 Layout.fillWidth: true
+                implicitWidth: 280
                 placeholderText: "支持十进制、0x十六进制、0b二进制或浮点数"
-                selectByMouse: true
                 onAccepted: writeVarDialog.accept()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PillButton { compact: true; variant: "ghost"; text: "取消"; onClicked: writeVarDialog.reject() }
+                PillButton { compact: true; variant: "primary"; text: "写入"; onClicked: writeVarDialog.accept() }
             }
         }
     }
@@ -693,24 +860,53 @@ ApplicationWindow {
         anchors.centerIn: parent
         title: "添加手动地址监视"
         modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        header: Rectangle {
+            implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+            Label { anchors.centerIn: parent; text: "添加手动地址监视"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+        }
+        footer: Item { visible: false; height: 0 }
         onAccepted: {
             const raw = manualAddrEdit.text.trim().replace(/_/g, "")
             const v = /^0x/i.test(raw) ? parseInt(raw, 16) : parseInt(raw, 16)
             if (isFinite(v) && v >= 0 && v <= 0xFFFFFFFF)
-                root.addManualWatch(v, manualTypeBox.currentText, manualCountSpin.value)
+                root.addManualWatch(v, manualTypeBox.currentText, Math.round(manualCountSpin.value))
             else
                 root.notice = "无效十六进制地址: " + manualAddrEdit.text
         }
-        GridLayout {
-            columns: 2
-            Label { text: "地址 (Hex)" }
-            TextField { id: manualAddrEdit; text: "0x20000000"; selectByMouse: true }
-            Label { text: "数据类型" }
-            ComboBox { id: manualTypeBox; model: ["u8","i8","u16","i16","u32","i32","f32","f64"]; currentIndex: 4 }
-            Label { text: "元素数量" }
-            SpinBox { id: manualCountSpin; from: 1; to: 64; value: 1 }
+        ColumnLayout {
+            spacing: 10
+            GridLayout {
+                columns: 2; columnSpacing: 10; rowSpacing: 8
+                Label { text: "地址 (Hex)"; color: Theme.muted }
+                ThemedTextField { id: manualAddrEdit; text: "0x20000000"; implicitWidth: 180 }
+                Label { text: "数据类型"; color: Theme.muted }
+                ThemedComboBox { id: manualTypeBox; Layout.fillWidth: true; model: ["u8","i8","u16","i16","u32","i32","f32","f64"]; currentIndex: 4 }
+                Label { text: "元素数量"; color: Theme.muted }
+                ThemedSpinBox { id: manualCountSpin; Layout.fillWidth: true; from: 1; to: 64; value: 1 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PillButton { compact: true; variant: "ghost"; text: "取消"; onClicked: manualWatchDialog.reject() }
+                PillButton { compact: true; variant: "primary"; text: "添加"; onClicked: manualWatchDialog.accept() }
+            }
         }
+    }
+    ThemedFileDialog {
+        id: csvImportDialog
+        backend: root.recording
+        title: "导入 CSV 数据回放"
+        filterItems: [{label: "CSV 数据 (*.csv)", exts: "csv"}, {label: "所有文件 (*)", exts: ""}]
+        onFileAccepted: p => root.recording.launchSession(root.buildLiveProjectJson(), root.currentEdits(), "replay:" + p)
+    }
+    ThemedFileDialog {
+        id: openProjFileDialog
+        backend: root.recording
+        title: "打开 LiveDebug 工程"
+        filterItems: [{label: "LiveDebug 工程 (*.livedebug)", exts: "livedebug"}, {label: "ELF/AXF (*.elf *.axf *.out)", exts: "elf,axf,out"}, {label: "所有文件 (*)", exts: ""}]
+        onFileAccepted: p => root.loadFileInPlace(p)
     }
     Shortcut { sequence: StandardKey.SaveAs; onActivated: saveDialog.open() }
     ThemedFileDialog {
@@ -723,14 +919,18 @@ ApplicationWindow {
         onFileAccepted: p => root.saveCopy(root.recording.localFile(p))
     }
     readonly property var waveOwners: root.waveNames.map(name => {
-        const exact = root.profile.watch.find(w => w.name===name)
+        const exact = root.watches.find(w => (w.watch_name || w.name) === name)
         if (exact) return exact
         const base = name.replace(/\[\d+\]$/, "")
-        return root.profile.watch.find(w => w.name===base && w.count>1) || {name:name}
+        return root.watches.find(w => (w.watch_name || w.name) === base && w.count > 1) || {name: name}
     })
-    readonly property var availableWaves: [...new Set(waveOwners.filter(w=>!w.is_struct).map(w=>w.name))]
-    readonly property var waveChoices: live ? availableWaves.filter(n=>waveOwners.some(w=>w.name===n && w.visible!==false))
-                                             : watches.filter(w=>!w.is_struct && w.visible!==false).map(w=>w.name)
+    readonly property var availableWaves: [...new Set(
+        waveOwners.filter(w => !w.is_struct).map(w => w.watch_name || w.name)
+            .concat(root.watches.filter(w => !w.is_struct).map(w => w.watch_name || w.name))
+    )]
+    readonly property var waveChoices: live
+        ? availableWaves.filter(n => !root.watches.some(w => (w.watch_name || w.name) === n && w.visible === false))
+        : watches.filter(w => !w.is_struct && w.visible !== false).map(w => w.watch_name || w.name)
     property int meshRevision: 0
     property var currentMeshes: data.meshes || ({})
     Connections {
@@ -753,11 +953,18 @@ ApplicationWindow {
     }
     Dialog {
         id: poseDialog
+        parent: Overlay.overlay
         title: target ? "3D 对象配置" : "新建 3D 姿态窗口"
         modal: true
         anchors.centerIn: parent
         width: Math.min(root.width-32,510)
         height: Math.min(root.height-32,620)
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        header: Rectangle {
+            implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+            Label { anchors.centerIn: parent; text: poseDialog.title; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+        }
         property var target: null
         property var objects: []
         property int slot: 0
@@ -766,13 +973,17 @@ ApplicationWindow {
         readonly property var fields: [["q"],["qw","qx","qy","qz"],["e"],["roll","yaw","pitch"],["r9"],["m4"]]
         readonly property var labels: ({q:"WXYZ 数组",qw:"W",qx:"X",qy:"Y",qz:"Z",e:"RYP 数组",roll:"Roll",yaw:"Yaw",pitch:"Pitch",r9:"3×3 数组",m4:"4×4 数组",px:"位置 X",py:"位置 Y",pz:"位置 Z"})
         readonly property var scalars: {
-            if (root.live) return root.names
-            const result=[]
+            const result = root.live ? root.names.slice() : []
+            const seen = new Set(result)
             for (const w of root.watches) {
                 if (w.is_struct) continue
+                const base = w.watch_name || w.name
                 if (w.count>1) {
-                    for (let i=0;i<Math.min(w.count,4096);i++) result.push(w.name+"["+i+"]")
-                } else result.push(w.name)
+                    for (let i=0;i<Math.min(w.count,4096);i++) {
+                        const k = base+"["+i+"]"
+                        if (!seen.has(k)) { seen.add(k); result.push(k) }
+                    }
+                } else if (!seen.has(base)) { seen.add(base); result.push(base) }
             }
             return result
         }
@@ -953,13 +1164,20 @@ ApplicationWindow {
             if (root.live && reload) stage.reloadMeshes()
         }
     }
-    Dialog {
+        Dialog {
         id: waveDialog
+        parent: Overlay.overlay
         title: "新建波形窗口"
         modal: true
         anchors.centerIn: parent
         width: Math.min(470, root.width-32)
         height: Math.min(490, root.height-32)
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        header: Rectangle {
+            implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+            Label { anchors.centerIn: parent; text: "新建波形窗口"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+        }
         property var selected: []
         function begin() {
             selected = root.waveChoices.slice()
@@ -968,9 +1186,9 @@ ApplicationWindow {
         }
         contentItem: ColumnLayout {
             RowLayout {
-                Button { text: "全选"; onClicked: waveDialog.selected=root.waveChoices.slice() }
-                Button { text: "清空"; onClicked: waveDialog.selected=[] }
-                Label { text: "子图数" }
+                PillButton { compact: true; text: "全选"; onClicked: waveDialog.selected=root.waveChoices.slice() }
+                PillButton { compact: true; text: "清空"; onClicked: waveDialog.selected=[] }
+                Label { text: "子图数"; color: Theme.muted }
                 SpinBox { id: paneCount; from: 1; to: 4 }
             }
             ListView {
@@ -979,7 +1197,7 @@ ApplicationWindow {
                 clip: true
                 model: root.waveChoices
                 ScrollBar.vertical: ScrollBar {}
-                delegate: CheckBox {
+                delegate: ThemedCheckBox {
                     required property string modelData
                     width: ListView.view.width
                     text: modelData
@@ -988,12 +1206,18 @@ ApplicationWindow {
                 }
             }
         }
-        footer: DialogButtonBox {
-            Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-            Button {
-                text: "创建 ("+waveDialog.selected.length+")"
-                enabled: waveDialog.selected.length>0
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+        footer: Rectangle {
+            implicitHeight: 46; color: "transparent"
+            RowLayout {
+                anchors { fill: parent; leftMargin: 12; rightMargin: 12 }
+                Item { Layout.fillWidth: true }
+                PillButton { compact: true; variant: "ghost"; text: "取消"; onClicked: waveDialog.reject() }
+                PillButton {
+                    compact: true; variant: "primary"
+                    text: "创建 ("+waveDialog.selected.length+")"
+                    enabled: waveDialog.selected.length>0
+                    onClicked: waveDialog.accept()
+                }
             }
         }
         onAccepted: stage.addWave(selected,paneCount.value)
@@ -1162,7 +1386,7 @@ ApplicationWindow {
         tabs.currentIndex=2
         let idx=root.allWindows.findIndex((w,i)=>w.kind==="svd" && !stage.closed.includes(i))
         if (idx<0) {
-            stage.addSvd()
+            stage.addSvd(!filePath)
             idx=panels.count-1
         }
         stage.activate(idx)
@@ -1248,6 +1472,12 @@ ApplicationWindow {
             color: Theme.glassPopup
             border.color: Theme.glassBorder
         }
+        header: Rectangle {
+            implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+            Label { anchors.centerIn: parent; text: "连接探针 / 启动采集"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+        }
+        footer: Item { visible: false; height: 0 }
         function refreshProbes() {
             detectedProbes = JSON.parse(root.recording.discoverProbes())
             if (detectedProbes.length > 0) {
@@ -1330,12 +1560,32 @@ ApplicationWindow {
         onOpened: refreshProbes()
         onAccepted: root.launchMonitor(backendChoice.currentIndex === 0 ? "demo" : "jlink:"+probeSerial.text)
     }
+    function buildSaveSnapshotJson() {
+        return JSON.stringify({
+            source: root.projectSource,
+            profile: Object.assign({}, root.profile, {
+                target: Object.assign({}, root.profile.target || {}, {
+                    device: root.targetDevice,
+                    elf: root.targetElf,
+                    probe: root.targetProbe,
+                    probe_serial: root.targetSerial,
+                    speed: root.targetSpeedKhz,
+                    poll_ms: root.targetPollMs,
+                    auto_reload_elf: root.autoReloadElf,
+                    adaptive_poll_pace: root.adaptivePollPace
+                })
+            }),
+            symbols: root.liveSymbols
+        })
+    }
     function currentEdits() {
         return JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
     }
     function saveCopy(url) {
         const edits = currentEdits()
-        notice = url ? writer.saveAs(edits, url) : writer.save(edits)
+        const snap = (root.docOverride !== null || root.targetElf !== (root.profile.target?.elf || "") || root.targetDevice !== (root.profile.target?.device || ""))
+            ? buildSaveSnapshotJson() : ""
+        notice = url ? writer.saveAsLive(snap, edits, url) : writer.saveLive(snap, edits)
         return notice
     }
     readonly property var filtered: {
@@ -1351,6 +1601,8 @@ ApplicationWindow {
     visible: true
     title: "LiveDebug · " + profile.name
     color: Theme.winBg
+    font.family: Theme.uiFont.length > 0 ? Theme.uiFont : Qt.application.font.family
+    font.pointSize: Theme.uiFontSize
     Behavior on color { ColorAnimation { duration: Theme.animMs } }
     // Full-bleed M3 ambient gradient + optional custom desktop wallpaper
     Rectangle {
@@ -1373,6 +1625,12 @@ ApplicationWindow {
                 : Theme.bgFit === "stretch" ? Image.Stretch : Image.PreserveAspectCrop
         asynchronous: true
         cache: false
+    }
+    Rectangle {
+        anchors.fill: parent
+        z: -1
+        visible: Theme.bgImage.length > 0 && Theme.bgDim > 0
+        color: Theme.withAlpha("#000000", Theme.bgDim)
     }
     function fmtAxisTick(v, span) {
         if (!isFinite(v)) return "0"
@@ -1539,35 +1797,60 @@ ApplicationWindow {
     }
     Dialog {
         id: sourceDialog
+        parent: Overlay.overlay
         title: "声明位置 · 本地源码"
         anchors.centerIn: parent
         width: Math.min(root.width - 24, 920)
         height: Math.min(root.height - 24, 620)
         modal: true
-        standardButtons: Dialog.Close
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        header: Rectangle {
+            implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+            Label { anchors.centerIn: parent; text: "声明位置 · 本地源码"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+        }
+        footer: Item { visible: false; height: 0 }
         contentItem: ColumnLayout {
+            spacing: 8
             Label {
                 id: sourceLocation
                 Layout.fillWidth: true
+                color: Theme.accent
+                font.family: "monospace"
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
             }
-            ScrollView {
+            Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                TextArea {
-                    id: sourceText
-                    readOnly: true
-                    selectByMouse: true
-                    textFormat: TextEdit.PlainText
-                    wrapMode: TextEdit.NoWrap
-                    font.family: "monospace"
+                radius: 10
+                color: Theme.plotBg
+                border.color: Theme.glassBorder
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    clip: true
+                    TextArea {
+                        id: sourceText
+                        readOnly: true
+                        selectByMouse: true
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.NoWrap
+                        font.family: "monospace"
+                        color: Theme.fg
+                        background: null
+                    }
                 }
             }
-            Button {
-                text: "复制文件路径和行号"
-                onClicked: root.recording.copyTable(sourceLocation.text)
+            RowLayout {
+                Layout.fillWidth: true
+                PillButton {
+                    compact: true
+                    text: "复制文件路径和行号"
+                    onClicked: root.recording.copyTable(sourceLocation.text)
+                }
+                Item { Layout.fillWidth: true }
+                PillButton { compact: true; variant: "primary"; text: "关闭"; onClicked: sourceDialog.close() }
             }
         }
     }
@@ -1772,20 +2055,20 @@ ApplicationWindow {
                                         chipMenu.close()
                                     }
                                     TapHandler { acceptedButtons: Qt.RightButton; onTapped: chipMenu.popup() }
-                                    Menu {
+                                    ThemedMenu {
                                         id: chipMenu
-                                        MenuItem { text: "置于顶层"; onTriggered: stage.activate(chip.index) }
-                                        MenuItem {
+                                        ThemedMenuItem { text: "置于顶层"; onTriggered: stage.activate(chip.index) }
+                                        ThemedMenuItem {
                                             text: chip.panel?.zone==="full" ? "还原窗口" : "最大化"
                                             onTriggered: stage.snap(chip.index,chip.panel.zone==="full" ? "" : "full")
                                         }
-                                        MenuItem { text: "最小化"; onTriggered: stage.minimize(chip.index) }
-                                        Menu {
+                                        ThemedMenuItem { text: "最小化"; onTriggered: stage.minimize(chip.index) }
+                                        ThemedMenu {
                                             id: snapMenu
                                             title: "贴靠分屏"
                                             Instantiator {
                                                 model: stage.zoneLabels
-                                                delegate: MenuItem {
+                                                delegate: ThemedMenuItem {
                                                     required property int index
                                                     required property string modelData
                                                     text: modelData
@@ -1797,8 +2080,8 @@ ApplicationWindow {
                                                 onObjectRemoved: (i,item)=>snapMenu.removeItem(item)
                                             }
                                         }
-                                        MenuSeparator {}
-                                        MenuItem { text: "关闭窗口"; onTriggered: stage.closeWindow(chip.index) }
+                                        ThemedMenuSeparator {}
+                                        ThemedMenuItem { text: "关闭窗口"; onTriggered: stage.closeWindow(chip.index) }
                                     }
                                 }
                             }
@@ -1806,7 +2089,7 @@ ApplicationWindow {
                     }
                 }
 
-                // Circular "+" FAB button (soft blue tonal pill matching all 17 Python screenshots)
+                // Circular "+" FAB button (1:1 Python _open_add_component_menu — dark ThemedMenu, instant spawn!)
                 PillButton {
                     id: arrangeButton
                     compact: true
@@ -1817,42 +2100,54 @@ ApplicationWindow {
                     cornerRadius: 15
                     text: "+"
                     ToolTip.visible: hovered
-                    ToolTip.text: "新建组件窗口 / 整理分屏布局"
+                    ToolTip.text: "新建组件窗口 (波形 / 3D 姿态 / XY 相图 / FFT 频谱)"
                     onClicked: newWinMenu.popup()
-                    Menu {
+                    ThemedMenu {
                         id: newWinMenu
-                        MenuItem { text: "波形图 (Wave)"; enabled: root.waveChoices.length > 0; onTriggered: { tabs.currentIndex = 2; waveDialog.begin() } }
-                        MenuItem { text: "3D 姿态 (Pose)"; onTriggered: { tabs.currentIndex = 2; poseDialog.begin(null) } }
-                        MenuItem { text: "XY 相图 (XY)"; visible: root.live; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
-                        MenuItem { text: "FFT 频谱 (FFT)"; visible: root.live; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
-                        MenuSeparator {}
-                        MenuItem { text: "外设寄存器 (SVD)"; onTriggered: { tabs.currentIndex = 2; stage.addSvd() } }
-                        MenuItem { text: "内存监视 (Hex Dump)"; onTriggered: { tabs.currentIndex = 2; stage.addMem() } }
-                        MenuItem { text: "SEGGER RTT 终端"; onTriggered: { tabs.currentIndex = 2; stage.addRtt() } }
-                        MenuSeparator {}
-                        Menu {
+                        ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave(root.waveChoices.slice(), 1) } }
+                        ThemedMenuItem { text: "🧊 3D 姿态"; onTriggered: { tabs.currentIndex = 2; stage.addPose([]) } }
+                        ThemedMenuItem { text: "🎯 XY 相图"; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
+                        ThemedMenuItem { text: "📊 FFT 频谱"; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
+                        ThemedMenuSeparator {}
+                        ThemedMenuItem { text: "🔧 外设寄存器 (SVD)"; onTriggered: { tabs.currentIndex = 2; stage.addSvd() } }
+                        ThemedMenuItem { text: "🧱 内存监视 (Hex)"; onTriggered: { tabs.currentIndex = 2; stage.addMem() } }
+                        ThemedMenuItem { text: "📡 RTT 终端"; onTriggered: { tabs.currentIndex = 2; stage.addRtt() } }
+                        ThemedMenuItem { text: "🩺 HardFault 一键诊断…"; onTriggered: faultDialog.open() }
+                        ThemedMenuItem { text: "🤖 AI 调试接口…"; onTriggered: aiBridgeDialog.open() }
+                        ThemedMenuSeparator {}
+                        ThemedMenuItem { text: "📂 导入 CSV 数据回放…"; onTriggered: csvImportDialog.open() }
+                        ThemedMenuSeparator {}
+                        ThemedMenuItem { text: "📁 打开工程 (.livedebug)…"; onTriggered: openProjFileDialog.open() }
+                        ThemedMenuItem { text: "💾 保存工程 (.livedebug)…"; onTriggered: saveDialog.open() }
+                        ThemedMenuItem {
+                            text: "🔄 立即热重载 ELF"
+                            enabled: root.targetProbe !== "mock" && (root.targetElf || "").trim().length > 0
+                            onTriggered: root.reloadElfNow()
+                        }
+                        ThemedMenuSeparator {}
+                        ThemedMenu {
                             id: arrangeMenu
-                            title: "分屏整理"
+                            title: "📐 窗口分屏整理"
                             enabled: panels.count > stage.closed.length
-                            MenuItem { text: "左右并排"; onTriggered: stage.arrange("h") }
-                            MenuItem { text: "四分网格"; onTriggered: stage.arrange("grid") }
-                            MenuItem { text: "层叠浮动"; onTriggered: stage.arrange("cascade") }
-                            MenuSeparator {}
-                            MenuItem { text: "还原工程布局"; onTriggered: stage.restore() }
+                            ThemedMenuItem { text: "左右并排"; onTriggered: stage.arrange("h") }
+                            ThemedMenuItem { text: "四分网格"; onTriggered: stage.arrange("grid") }
+                            ThemedMenuItem { text: "层叠浮动"; onTriggered: stage.arrange("cascade") }
+                            ThemedMenuSeparator {}
+                            ThemedMenuItem { text: "还原工程布局"; onTriggered: stage.restore() }
                         }
                     }
                 }
 
                 Item { Layout.fillWidth: true }
 
-                // Right-side primary debug controls (1:1 Python single-window Connect/Disconnect/Run/Pause/Stop/Reset)
+                // Right-side primary debug controls (1:1 Python Connect/Disconnect/Run/Pause/Stop/Reset)
                 PillButton {
                     compact: true
                     implicitHeight: 32
                     variant: root.live ? "ok" : "primary"
                     text: root.live ? "断开" : "连接 ▾"
                     ToolTip.visible: hovered
-                    ToolTip.text: root.live ? "断开当前探针连接（保留已采样历史）" : "在当前窗口直接连接 J-Link 或模拟后端"
+                    ToolTip.text: root.live ? "断开当前探针连接（保留已采样历史）" : "连接探针（Download & Reset / Attach）"
                     onClicked: {
                         if (root.inPlaceConnected) {
                             root.disconnectInPlaceNow()
@@ -1860,30 +2155,32 @@ ApplicationWindow {
                             root.collecting = false
                             root.recording.run(false)
                             root.notice = "已停止当前会话"
+                        } else if (root.targetProbe === "mock") {
+                            root.connectInPlaceNow(true, false)
                         } else {
                             connMenu.popup()
                         }
                     }
-                    Menu {
+                    ThemedMenu {
                         id: connMenu
-                        MenuItem {
-                            text: "Attach（连接并开始采集）"
-                            onTriggered: root.connectInPlaceNow(true)
+                        ThemedMenuItem {
+                            text: "Download & Reset"
+                            onTriggered: root.connectInPlaceNow(false, true)
                         }
-                        MenuItem {
-                            text: "Attach（仅连接，等待点击运行）"
-                            onTriggered: root.connectInPlaceNow(false)
+                        ThemedMenuItem {
+                            text: "Attach"
+                            onTriggered: root.connectInPlaceNow(true, false)
                         }
-                        MenuItem {
-                            text: "模拟模式连接 (Mock)"
+                        ThemedMenuSeparator {}
+                        ThemedMenuItem {
+                            text: "离线模拟 (Mock)"
                             onTriggered: {
                                 root.targetProbe = "mock"
-                                root.connectInPlaceNow(true)
+                                root.connectInPlaceNow(true, false)
                             }
                         }
-                        MenuSeparator {}
-                        MenuItem {
-                            text: "目标与探针配置…"
+                        ThemedMenuItem {
+                            text: "目标与工程配置…"
                             onTriggered: targetPopover.open()
                         }
                     }
@@ -1939,16 +2236,16 @@ ApplicationWindow {
                     enabled: root.live && !root.replay && !root.failure && root.recording.isHardware()
                     text: "复位 ▾"
                     onClicked: resetMenu.popup()
-                    Menu {
+                    ThemedMenu {
                         id: resetMenu
-                        MenuItem {
+                        ThemedMenuItem {
                             text: "Reset & Run（复位并运行）"
                             onTriggered: {
                                 const err = root.recording.resetTarget(false)
                                 root.notice = err ? ("复位失败 · " + err) : "已执行目标板运行复位"
                             }
                         }
-                        MenuItem {
+                        ThemedMenuItem {
                             text: "Reset & Halt（复位并暂停）"
                             onTriggered: {
                                 const err = root.recording.resetTarget(true)
@@ -2218,9 +2515,9 @@ ApplicationWindow {
                     const i=root.allWindows.length
                     let n=1
                     while (root.allWindows.some(w=>w.win_id==="xy-"+n)) ++n
-                    const vars=root.profile.watch.filter(w=>!w.is_struct)
+                    const vars=root.watches.filter(w=>!w.is_struct)
                     root.extraWindows=root.extraWindows.concat([{kind:"xy",win_id:"xy-"+n,short_tag:"XY"+n,
-                        title:"XY 相图 "+n,state:{x_var:vars[0]?.name || "",y_var:vars[1]?.name || ""},float_rect:[42,30,620,420]}])
+                        title:"XY 相图 "+n,state:{x_var:vars[0]?.watch_name || vars[0]?.name || "",y_var:vars[1]?.watch_name || vars[1]?.name || ""},float_rect:[42,30,620,420]}])
                     panelRows.append({slot:i})
                     activate(i)
                 }
@@ -2228,18 +2525,19 @@ ApplicationWindow {
                     const i=root.allWindows.length
                     let n=1
                     while (root.allWindows.some(w=>w.win_id==="fft-"+n)) ++n
-                    const first=root.profile.watch.find(w=>!w.is_struct && w.visible!==false)
+                    const first=root.watches.find(w=>!w.is_struct && w.visible!==false)
+                    const firstName=first ? (first.watch_name || first.name) : ""
                     root.extraWindows=root.extraWindows.concat([{kind:"fft",win_id:"fft-"+n,short_tag:"FFT"+n,
-                        title:"FFT 频谱 "+n,state:{vars:first?[first.name]:[]},float_rect:[34,24,660,410]}])
+                        title:"FFT 频谱 "+n,state:{vars:firstName?[firstName]:[]},float_rect:[34,24,660,410]}])
                     panelRows.append({slot:i})
                     activate(i)
                 }
-                function addSvd() {
+                function addSvd(preferMock) {
                     const i=root.allWindows.length
                     let n=1
                     while (root.allWindows.some(w=>w.win_id==="svd-"+n)) ++n
                     root.extraWindows=root.extraWindows.concat([{kind:"svd",win_id:"svd-"+n,short_tag:"SVD"+n,
-                        title:"外设寄存器 "+n,state:{svd_path:"",use_mock_svd:true,periph_name:"",search:"",auto:false,include_side_effects:false},
+                        title:"外设寄存器 "+n,state:{svd_path:"",use_mock_svd:!!preferMock,periph_name:"",search:"",auto:false,include_side_effects:false},
                         float_rect:[38,28,740,460]}])
                     panelRows.append({slot:i})
                     activate(i)
@@ -2319,6 +2617,43 @@ ApplicationWindow {
                             body.xyDrawerOpen = open && body.xy
                             body.fftDrawerOpen = open && body.spectrum
                         }
+                        function autoIncludeVar(varName) {
+                            if (!varName) return
+                            if (body.wave) {
+                                if (!body.selected.includes(varName))
+                                    body.configure(body.panes, body.selected.concat([varName]), (n, i, p) => n === varName ? 0 : p)
+                            } else if (body.spectrum) {
+                                if (!body.selected.includes(varName))
+                                    body.updateFft({vars: body.selected.concat([varName])})
+                            }
+                        }
+                        function assignVarToPane(varName, paneIdx) {
+                            if (!body.wave || !varName) return
+                            const tp = Math.max(0, Math.min(3, Math.trunc(Number(paneIdx) || 0)))
+                            const nextPanes = Math.max(body.panes, tp + 1)
+                            const nextVars = body.selected.includes(varName) ? body.selected : body.selected.concat([varName])
+                            body.configure(nextPanes, nextVars, (n, i, p) => n === varName ? tp : p)
+                        }
+                        function toggleVarNorm(varName) {
+                            if (!body.wave || !varName) return
+                            body.toggleNorm(varName)
+                        }
+                        function bindPoseSlot(slot, varName) {
+                            if (!body.pose || !varName) return
+                            const objs = (panel.poseEdits ?? body.stateData.pose_objects ?? []).slice()
+                            if (!objs.length)
+                                objs.push({mode: "四元数 (wxyz)", model: "正方体", fill: "实心", size: "0.5", trail: "1.0"})
+                            const idx = Math.min(body.poseSlot, objs.length - 1)
+                            const next = Object.assign({}, objs[idx])
+                            if (slot === "q") next.mode = "四元数 (wxyz)"
+                            else if (slot === "e") next.mode = "欧拉角 (RYP)"
+                            else if (slot === "r9") next.mode = "旋转矩阵 (3×3)"
+                            else if (slot === "m4") next.mode = "齐次矩阵 (4×4)"
+                            next[slot] = varName
+                            objs[idx] = next
+                            panel.updatePose(objs)
+                            scene.requestPaint()
+                        }
                         function showXY() {
                             if (!body.xy) return false
                             stage.activate(index)
@@ -2361,7 +2696,7 @@ ApplicationWindow {
                             fitOverlay.requestPaint()
                             return true
                         }
-                        function checkWave() { return !body.wave || (timeline.testView() && body.checkPanes()) }
+                        function checkWave() { return !body.wave || ((!root.live || timeline.testView()) && body.checkPanes()) }
                         property var poseEdits: null
                         function reviewPoint() {
                             const p=scene.points.find(v=>v.f>0.05 && v.f<0.8 &&
@@ -2547,7 +2882,13 @@ ApplicationWindow {
                             height: Math.min(root.height-24,680)
                             title: "A/B 区间频谱分析 (FFT)"
                             modal: true
-                            standardButtons: Dialog.Close
+                            background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+                            header: Rectangle {
+                                implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
+                                Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+                                Label { anchors.centerIn: parent; text: "A/B 区间频谱分析 (FFT)"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+                            }
+                            footer: Item { visible: false; height: 0 }
                             property var series: []
                             readonly property var paletteLines: ["#62dfce","#ffa761","#c5a5ff","#ff86ad","#82bcff"]
                             function analyze() {
@@ -2561,28 +2902,31 @@ ApplicationWindow {
                             onOpened: analyze()
                             onClosed: series=[]
                             contentItem: ColumnLayout {
+                                spacing: 8
                                 RowLayout {
-                                    ComboBox {
+                                    ThemedComboBox {
                                         id: signalBox
                                         Layout.fillWidth: true
                                         model: ["全部通道"].concat(body.bound.map(i=>root.waveNames[i]))
                                         onActivated: fft.analyze()
                                     }
-                                    ComboBox { id: windowBox; model: ["Hann","Hamming","Blackman","矩形"]; onActivated: fft.analyze() }
-                                    CheckBox { id: removeDc; text: "去直流"; checked: true; onToggled: fft.analyze() }
-                                    CheckBox { id: useDb; text: "dB"; onToggled: fft.analyze() }
-                                    CheckBox { id: annotate; text: "标峰"; checked: true; onToggled: chart.requestPaint() }
+                                    ThemedComboBox { id: windowBox; model: ["Hann","Hamming","Blackman","矩形"]; onActivated: fft.analyze() }
+                                    ThemedCheckBox { id: removeDc; text: "去直流"; checked: true; onToggled: fft.analyze() }
+                                    ThemedCheckBox { id: useDb; text: "dB"; onToggled: fft.analyze() }
+                                    ThemedCheckBox { id: annotate; text: "标峰"; checked: true; onToggled: chart.requestPaint() }
                                 }
                                 RowLayout {
-                                    ComboBox { id: band; model: ["自动频段","完整频段","自定义 Hz"]; onActivated: chart.requestPaint() }
-                                    TextField { id: minHz; visible: band.currentIndex===2; text:"0"; Layout.preferredWidth:85; onTextChanged: if (visible) chart.requestPaint() }
-                                    TextField { id: maxHz; visible: band.currentIndex===2; text:"50"; Layout.preferredWidth:85; onTextChanged: if (visible) chart.requestPaint() }
+                                    ThemedComboBox { id: band; model: ["自动频段","完整频段","自定义 Hz"]; onActivated: chart.requestPaint() }
+                                    ThemedTextField { id: minHz; visible: band.currentIndex===2; text:"0"; Layout.preferredWidth:85; onTextChanged: if (visible) chart.requestPaint() }
+                                    ThemedTextField { id: maxHz; visible: band.currentIndex===2; text:"50"; Layout.preferredWidth:85; onTextChanged: if (visible) chart.requestPaint() }
                                     Label {
                                         Layout.fillWidth: true
                                         elide: Text.ElideRight
+                                        color: Theme.muted
                                         text: fft.series.some(s=>s.archived) ? "含压缩归档，频谱为估算值" :
                                               timeline.marks.length>=2 ? "区间 "+timeline.marks.slice(0,2).map(t=>t.toFixed(4)).join(" → ")+" s" : ""
                                     }
+                                    PillButton { compact: true; variant: "ghost"; text: "关闭"; onClicked: fft.close() }
                                 }
                                 SpectrumPlot {
                                     id: chart
@@ -2610,7 +2954,7 @@ ApplicationWindow {
                                             modelData.dominant[0].toPrecision(6)+" Hz   "+modelData.dominant[1].toPrecision(6)+(useDb.checked?" dB":"")+
                                             "   峰值频率 (Hz)  "+modelData.peaks.map(p=>Number(p[0].toPrecision(5))).join(" · ")
                                         color: fft.paletteLines[index%5]
-                                        background: Rectangle {color:"#172231"}
+                                        background: Rectangle {color: Theme.headBg}
                                     }
                                 }
                             }
@@ -2687,12 +3031,23 @@ ApplicationWindow {
                             anchors { left: parent.left; right: parent.right; top: bar.bottom; bottom: stats.top; margins: 12 }
                             clip: true
                             readonly property var stateData: panel.modelData.state || {}
-                            readonly property string style: panel.renderStyle ?? stateData.render_style ?? "阶跃"
-                            readonly property bool wave: root.live && panel.modelData.kind === "wave"
-                            readonly property bool xy: root.live && panel.modelData.kind==="xy"
+                            readonly property string style: panel.renderStyle ?? stateData.render_style ?? Theme.defaultWaveStyle
+                            readonly property bool wave: panel.modelData.kind === "wave"
+                            readonly property bool xy: panel.modelData.kind === "xy"
                             readonly property bool svd: panel.modelData.kind === "svd"
                             readonly property bool mem: panel.modelData.kind === "mem"
                             readonly property bool rtt: panel.modelData.kind === "rtt"
+                            readonly property bool isDemoMode: root.inPlaceConnected
+                                ? (root.targetProbe === "mock")
+                                : (root.live && !root.replay && root.activeChannels.length > 0 && root.activeChannels[0].startsWith("[模拟]"))
+                            readonly property bool isHardwareLive: (root.inPlaceConnected && root.targetProbe !== "mock")
+                                || (!root.inPlaceConnected && root.recording.isHardware())
+                            Rectangle {
+                                anchors.fill: parent
+                                z: -3
+                                color: Theme.plotBg
+                                visible: body.wave || body.pose || body.xy || body.spectrum
+                            }
                             Loader {
                                 id: rttLoader
                                 anchors.fill: parent
@@ -2701,8 +3056,9 @@ ApplicationWindow {
                                 sourceComponent: RttView {
                                     backend: root.recording
                                     initialState: body.stateData
-                                    symbols: root.data.symbols
-                                    demoMode: root.live && !root.replay && root.channels.length > 0 && root.channels[0].startsWith("[模拟]")
+                                    symbols: root.liveSymbols
+                                    demoMode: body.isDemoMode
+                                    hardwareConnected: body.isHardwareLive
                                     collecting: root.collecting
                                     onEdited: patch => { panel.rttEdits = patch; stage.dirty = true }
                                 }
@@ -2715,8 +3071,9 @@ ApplicationWindow {
                                 sourceComponent: MemView {
                                     backend: root.recording
                                     initialState: body.stateData
-                                    symbols: root.data.symbols
-                                    demoMode: root.live && !root.replay && root.channels.length > 0 && root.channels[0].startsWith("[模拟]")
+                                    symbols: root.liveSymbols
+                                    demoMode: body.isDemoMode
+                                    hardwareConnected: body.isHardwareLive
                                     collecting: root.collecting
                                     onEdited: patch => { panel.memEdits = patch; stage.dirty = true }
                                 }
@@ -2731,8 +3088,9 @@ ApplicationWindow {
                                     projectSource: root.projectSource
                                     initialState: body.stateData
                                     panelIndex: panel.index
-                                    deviceHint: root.profile.target?.device || ""
-                                    demoMode: root.live && !root.replay && root.channels.length > 0 && root.channels[0].startsWith("[模拟]")
+                                    deviceHint: root.targetDevice
+                                    demoMode: body.isDemoMode
+                                    hardwareConnected: body.isHardwareLive
                                     collecting: root.collecting
                                     onEdited: patch => { panel.svdEdits = patch; stage.dirty = true }
                                 }
@@ -2866,11 +3224,11 @@ ApplicationWindow {
                                                 PillButton {
                                                     compact: true; variant: "primary"; text: "选择"
                                                     onClicked: xyPickMenu.popup()
-                                                    Menu {
+                                                    ThemedMenu {
                                                         id: xyPickMenu
                                                         Instantiator {
                                                             model: [...new Set(body.available.concat(root.names))]
-                                                            delegate: MenuItem {
+                                                            delegate: ThemedMenuItem {
                                                                 required property string modelData
                                                                 text: modelData
                                                                 onTriggered: {
@@ -2944,7 +3302,7 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            readonly property bool spectrum: root.live && panel.modelData.kind==="fft"
+                            readonly property bool spectrum: panel.modelData.kind === "fft"
                             readonly property var fftConfig: Object.assign({vars:[],win_secs:2,window_fn:"Hann",
                                 show_peaks:true,remove_dc:true,db_scale:false,freq_mode:"自动居中",fmin:0,fmax:125},
                                 stateData,panel.fftEdits || {})
@@ -2961,6 +3319,10 @@ ApplicationWindow {
                                 property string previous: ""
                                 function refresh() {
                                     if (!visible || !body.spectrum) return
+                                    if (!root.live || !body.bound.length) {
+                                        if (results.length) { results = []; previous = "" }
+                                        return
+                                    }
                                     const cfg=body.fftConfig
                                     const end=root.recording.start()+root.recording.duration()*(root.browsing?root.fraction:1)
                                     const request=JSON.stringify({rolling:true,window:cfg.window_fn,dc:cfg.remove_dc,db:cfg.db_scale,
@@ -3020,11 +3382,11 @@ ApplicationWindow {
                                             PillButton {
                                                 compact: true; variant: "primary"; text: "+ 添加变量"
                                                 onClicked: fftAddMenu.popup()
-                                                Menu {
+                                                ThemedMenu {
                                                     id: fftAddMenu
                                                     Instantiator {
                                                         model: body.spectrum ? body.available.filter(n => !body.selected.includes(n)) : []
-                                                        delegate: MenuItem {
+                                                        delegate: ThemedMenuItem {
                                                             required property string modelData
                                                             text: modelData
                                                             onTriggered: body.updateFft({vars: body.selected.concat([modelData])})
@@ -3127,7 +3489,7 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            readonly property bool pose: root.live && panel.modelData.kind === "pose"
+                            readonly property bool pose: panel.modelData.kind === "pose"
                             // Keep array components together, but preserve scalar names such as a[0].
                             readonly property var owners: root.waveOwners
                             readonly property var available: root.availableWaves
@@ -3140,12 +3502,15 @@ ApplicationWindow {
                                 const mag=root.magnitudes.indexOf(n)
                                 if (!components && mag>=0) {
                                     const i=root.names.length+mag
-                                    return owners[i].visible===false ? ids : ids.concat([i])
+                                    return owners[i]?.visible===false ? ids : ids.concat([i])
                                 }
-                                return ids.concat(root.names.map((_,i)=>owners[i].name===n && owners[i].visible!==false ? i : -1).filter(i=>i>=0))
+                                return ids.concat(root.names.map((_,i)=>(owners[i]?.watch_name || owners[i]?.name)===n && owners[i]?.visible!==false ? i : -1).filter(i=>i>=0))
                             }, [])
                             function multiplier(i) {
-                                const w=root.watches.find(w=>w.name===owners[i].name) || owners[i]
+                                const owner = owners[i]
+                                if (!owner) return 1
+                                const oname = owner.watch_name || owner.name
+                                const w=root.watches.find(w=>(w.watch_name || w.name)===oname) || owner
                                 const q=/^q([1-9]|[1-5][0-9]|6[0-2])$/i.exec(w.fmt || "")
                                 return q && /^[iu]/.test(w.dtype) ? Math.pow(2,-Number(q[1])) : 1
                             }
@@ -3155,7 +3520,9 @@ ApplicationWindow {
                             readonly property bool normalizeAll: panel.axis?.force_normalize ?? stateData.force_normalize ?? false
                             readonly property var norms: panel.axis?.channel_norm ?? stateData.channel_norm ?? ({})
                             function normalized(w) {
-                                return normalizeAll || (norms[w.name] ?? (!Array.isArray(stateData.vars) && !!w.normalized))
+                                if (!w) return normalizeAll
+                                const key = w.watch_name || w.name || ""
+                                return normalizeAll || (norms[key] ?? (!Array.isArray(stateData.vars) && !!w.normalized))
                             }
                             function editAxis(change) {
                                 panel.axis=Object.assign({yscale_mode:yMode,ymin_custom:lower,ymax_custom:upper,
@@ -3164,15 +3531,18 @@ ApplicationWindow {
                             }
                             function toggleNorm(n) {
                                 const next=Object.assign(Object.create(null),norms)
-                                next[n]=!normalized(owners.find(w=>w.name===n))
+                                const owner = owners.find(w=>(w.watch_name || w.name)===n) || {name: n}
+                                next[n]=!normalized(owner)
                                 editAxis({channel_norm:next})
                             }
                             readonly property var scales: {
                                 const frame=root.tick
                                 const axes=Array.from({length:panes},()=>({lo:Infinity,hi:-Infinity,all:true}))
                                 const raw={}
-                                if (wave && visible) for (const i of bound) {
-                                    const w=owners[i], a=axes[paneFor(w.name)]
+                                if (wave && visible && root.live) for (const i of bound) {
+                                    const w=owners[i]
+                                    if (!w) continue
+                                    const a=axes[paneFor(w.watch_name || w.name)]
                                     const norm=normalized(w)
                                     const limits=root.recording.bounds(i,timeline.zoom,timeline.pan,yMode==="全局Y")
                                     if (norm) raw[i]=Array.from(limits)
@@ -3197,7 +3567,8 @@ ApplicationWindow {
                                 return {axes:axes,raw:raw}
                             }
                             function rangeFor(i) {
-                                const a=scales.axes[paneFor(owners[i].name)]
+                                const w = owners[i]
+                                const a=scales.axes[w ? paneFor(w.watch_name || w.name) : 0]
                                 const factor=scales.raw[i] ? 1 : multiplier(i)
                                 return [a.lo/factor,a.hi/factor].concat(scales.raw[i] || [])
                             }
@@ -3207,24 +3578,36 @@ ApplicationWindow {
                                 anchors.centerIn: parent
                                 title: "锁定纵轴范围"
                                 modal: true
-                                onOpened: { lowEdit.text=String(body.lower); highEdit.text=String(body.upper) }
-                                onAccepted: body.editAxis({yscale_mode:"锁定Y",ymin_custom:Number(lowEdit.text),ymax_custom:Number(highEdit.text)})
-                                footer: DialogButtonBox {
-                                    Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-                                    Button {
-                                        id: applyLimits
-                                        text: "确定"
-                                        DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-                                        enabled: !!lowEdit.text.trim() && !!highEdit.text.trim() && isFinite(Number(lowEdit.text)) &&
-                                           isFinite(Number(highEdit.text)-Number(lowEdit.text)) && Number(lowEdit.text)<Number(highEdit.text)
+                                background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+                                header: Rectangle {
+                                    implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
+                                    Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+                                    Label { anchors.centerIn: parent; text: "锁定纵轴范围"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+                                }
+                                footer: Rectangle {
+                                    implicitHeight: 44; color: "transparent"
+                                    RowLayout {
+                                        anchors { fill: parent; leftMargin: 12; rightMargin: 12 }
+                                        Item { Layout.fillWidth: true }
+                                        PillButton { compact: true; variant: "ghost"; text: "取消"; onClicked: limitsDialog.reject() }
+                                        PillButton {
+                                            id: applyLimits
+                                            compact: true; variant: "primary"
+                                            text: "确定"
+                                            enabled: !!lowEdit.text.trim() && !!highEdit.text.trim() && isFinite(Number(lowEdit.text)) &&
+                                               isFinite(Number(highEdit.text)-Number(lowEdit.text)) && Number(lowEdit.text)<Number(highEdit.text)
+                                            onClicked: limitsDialog.accept()
+                                        }
                                     }
                                 }
+                                onOpened: { lowEdit.text=String(body.lower); highEdit.text=String(body.upper) }
+                                onAccepted: body.editAxis({yscale_mode:"锁定Y",ymin_custom:Number(lowEdit.text),ymax_custom:Number(highEdit.text)})
                                 GridLayout {
-                                    columns: 2
-                                    Label { text: "下限" }
-                                    TextField { id: lowEdit; selectByMouse: true }
-                                    Label { text: "上限" }
-                                    TextField { id: highEdit; selectByMouse: true }
+                                    columns: 2; columnSpacing: 10; rowSpacing: 8
+                                    Label { text: "下限"; color: Theme.muted }
+                                    ThemedTextField { id: lowEdit; implicitWidth: 160; selectByMouse: true }
+                                    Label { text: "上限"; color: Theme.muted }
+                                    ThemedTextField { id: highEdit; implicitWidth: 160; selectByMouse: true }
                                 }
                             }
                             function paneFor(n) {
@@ -3375,7 +3758,7 @@ ApplicationWindow {
                                         c.font = "10px monospace"
                                     }
                                     // Interactive vertical dashed crosshair + top time pill + on-curve value callout pills (Screenshot 4)
-                                    const showCross = timeline.pointer >= 0 && timeline.pointer <= 1 && (waveMouse.containsMouse || root.browsing || root.auditHoverForced)
+                                    const showCross = root.live && body.bound.length > 0 && timeline.pointer >= 0 && timeline.pointer <= 1 && (waveMouse.containsMouse || root.browsing || root.auditHoverForced)
                                     if (showCross) {
                                         const visW = waveDrawer.visible ? Math.max(120, width - waveDrawer.width - 12) : width
                                         const cx = Math.floor(width * timeline.pointer) + 0.5
@@ -3531,8 +3914,13 @@ ApplicationWindow {
                                     readonly property color tint: body.owners[modelData]?.color || root.lineColors[index % root.lineColors.length]
                                     Component.onCompleted: {
                                         setStyle(body.style)
+                                        setLineWidth(Theme.waveLineWidth)
                                         attach(root.recording, tint)
                                         selectAxis(modelData,timeline.zoom,timeline.pan,body.rangeFor(modelData))
+                                    }
+                                    Connections {
+                                        target: Theme
+                                        function onWaveLineWidthChanged() { curve.setLineWidth(Theme.waveLineWidth) }
                                     }
                                     Connections {
                                         target: root
@@ -3728,27 +4116,27 @@ ApplicationWindow {
                                     }
                                     onContainsMouseChanged: if (waveOverlay.visible) waveOverlay.requestPaint()
                                 }
-                                Menu {
+                                ThemedMenu {
                                     id: waveMenu
-                                    MenuItem {
+                                    ThemedMenuItem {
                                         text: "展开数组分量"
                                         visible: root.magnitudes.length>0
                                         checkable: true
                                         checked: body.components
                                         onTriggered: body.components=!body.components
                                     }
-                                    MenuItem { text: waveMouse.marker<0 ? "标记此处时间点" : "删除此时间标记"; onTriggered: timeline.toggle(waveMouse.marker,waveMouse.menuTime) }
-                                    MenuItem { text: "放置 A/B 双标尺"; onTriggered: timeline.marks=[timeline.timeAt(0.25),timeline.timeAt(0.75)].concat(timeline.marks.slice(2)) }
-                                    MenuItem { text: "设为标尺 A"; enabled: waveMouse.marker>=0; onTriggered: timeline.swap(0,waveMouse.marker) }
-                                    MenuItem { text: "设为标尺 B"; enabled: waveMouse.marker>=0 && timeline.marks.length>=2; onTriggered: timeline.swap(1,waveMouse.marker) }
-                                    MenuItem {
+                                    ThemedMenuItem { text: waveMouse.marker<0 ? "标记此处时间点" : "删除此时间标记"; onTriggered: timeline.toggle(waveMouse.marker,waveMouse.menuTime) }
+                                    ThemedMenuItem { text: "放置 A/B 双标尺"; onTriggered: timeline.marks=[timeline.timeAt(0.25),timeline.timeAt(0.75)].concat(timeline.marks.slice(2)) }
+                                    ThemedMenuItem { text: "设为标尺 A"; enabled: waveMouse.marker>=0; onTriggered: timeline.swap(0,waveMouse.marker) }
+                                    ThemedMenuItem { text: "设为标尺 B"; enabled: waveMouse.marker>=0 && timeline.marks.length>=2; onTriggered: timeline.swap(1,waveMouse.marker) }
+                                    ThemedMenuItem {
                                         text: "复制区间统计表"
                                         enabled: stats.rows.length>0
                                         onTriggered: { root.recording.copyTable(stats.tableText()); root.notice="已复制区间统计表" }
                                     }
-                                    MenuItem { text: "交换标尺 A / B"; enabled: timeline.marks.length>=2; onTriggered: timeline.swap(0,1) }
-                                    MenuItem { text: "清除全部标记"; enabled: timeline.marks.length>0; onTriggered: timeline.marks=[] }
-                                    MenuItem {
+                                    ThemedMenuItem { text: "交换标尺 A / B"; enabled: timeline.marks.length>=2; onTriggered: timeline.swap(0,1) }
+                                    ThemedMenuItem { text: "清除全部标记"; enabled: timeline.marks.length>0; onTriggered: timeline.marks=[] }
+                                    ThemedMenuItem {
                                         text: "从此时刻回放"
                                         onTriggered: {
                                             timeline.seek(waveMouse.marker>=0 ? timeline.marks[waveMouse.marker] : waveMouse.menuTime)
@@ -3756,35 +4144,35 @@ ApplicationWindow {
                                             root.playing=true
                                         }
                                     }
-                                    MenuSeparator {}
-                                    Menu {
+                                    ThemedMenuSeparator {}
+                                    ThemedMenu {
                                         title: "绘制方式 · "+body.style
-                                        MenuItem { text: "阶跃"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
-                                        MenuItem { text: "折线"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
-                                        MenuItem { text: "散点"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
+                                        ThemedMenuItem { text: "阶跃"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
+                                        ThemedMenuItem { text: "折线"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
+                                        ThemedMenuItem { text: "散点"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
                                     }
-                                    Menu {
+                                    ThemedMenu {
                                         title: "纵轴 · "+body.yMode
-                                        MenuItem { text: "当前Y"; onTriggered: body.editAxis({yscale_mode:text}) }
-                                        MenuItem { text: "全局Y"; onTriggered: body.editAxis({yscale_mode:text}) }
-                                        MenuItem { text: "锁定Y…"; onTriggered: limitsDialog.open() }
-                                        MenuItem {
+                                        ThemedMenuItem { text: "当前Y"; onTriggered: body.editAxis({yscale_mode:text}) }
+                                        ThemedMenuItem { text: "全局Y"; onTriggered: body.editAxis({yscale_mode:text}) }
+                                        ThemedMenuItem { text: "锁定Y…"; onTriggered: limitsDialog.open() }
+                                        ThemedMenuItem {
                                             text: "全通道归一化 (0–1)"
                                             checkable: true
                                             checked: body.normalizeAll
                                             onTriggered: body.editAxis({force_normalize:!body.normalizeAll})
                                         }
-                                        Menu {
+                                        ThemedMenu {
                                             id: individualNorms
                                             title: "按变量归一化"
                                             enabled: !body.normalizeAll
                                             Instantiator {
                                                 model: body.wave ? body.groups : []
-                                                delegate: MenuItem {
+                                                delegate: ThemedMenuItem {
                                                     required property string modelData
                                                     text: modelData
                                                     checkable: true
-                                                    checked: body.normalized(body.owners.find(w=>w.name===modelData))
+                                                    checked: body.normalized(body.owners.find(w=>(w.watch_name || w.name)===modelData))
                                                     onTriggered: body.toggleNorm(modelData)
                                                 }
                                                 onObjectAdded: (index,object)=>individualNorms.insertItem(index,object)
@@ -3792,14 +4180,14 @@ ApplicationWindow {
                                             }
                                         }
                                     }
-                                    MenuItem { text: "添加子图 ("+body.panes+"/4)"; enabled: body.panes<4; onTriggered: body.changeCount(1,0) }
-                                    MenuItem { text: "移除图 "+(waveMouse.pane+1); enabled: body.panes>1; onTriggered: body.changeCount(-1,waveMouse.pane) }
-                                    Menu {
+                                    ThemedMenuItem { text: "添加子图 ("+body.panes+"/4)"; enabled: body.panes<4; onTriggered: body.changeCount(1,0) }
+                                    ThemedMenuItem { text: "移除图 "+(waveMouse.pane+1); enabled: body.panes>1; onTriggered: body.changeCount(-1,waveMouse.pane) }
+                                    ThemedMenu {
                                         id: assignments
                                         title: "分配变量到图 "+(waveMouse.pane+1)
                                         Instantiator {
                                             model: body.wave ? body.available : []
-                                            delegate: MenuItem {
+                                            delegate: ThemedMenuItem {
                                                 required property string modelData
                                                 text: modelData
                                                 checkable: true
@@ -3810,13 +4198,13 @@ ApplicationWindow {
                                             onObjectRemoved: (index,object)=>assignments.removeItem(object)
                                         }
                                     }
-                                    Menu {
+                                    ThemedMenu {
                                         id: exclusions
                                         title: "从窗口移除变量"
                                         enabled: body.groups.length>0
                                         Instantiator {
                                             model: body.wave ? body.groups : []
-                                            delegate: MenuItem {
+                                            delegate: ThemedMenuItem {
                                                 required property string modelData
                                                 text: modelData
                                                 onTriggered: body.configure(body.panes,body.selected.filter(n=>n!==modelData),(n,i,p)=>p)
@@ -3825,14 +4213,14 @@ ApplicationWindow {
                                             onObjectRemoved: (index,object)=>exclusions.removeItem(object)
                                         }
                                     }
-                                    MenuItem { text: "均分到 "+body.panes+" 个子图"; enabled: body.panes>1; onTriggered: body.distribute(true) }
-                                    MenuItem { text: "全部归并到图 1"; enabled: body.panes>1; onTriggered: body.distribute(false) }
-                                    MenuItem {
+                                    ThemedMenuItem { text: "均分到 "+body.panes+" 个子图"; enabled: body.panes>1; onTriggered: body.distribute(true) }
+                                    ThemedMenuItem { text: "全部归并到图 1"; enabled: body.panes>1; onTriggered: body.distribute(false) }
+                                    ThemedMenuItem {
                                         visible: root.live && !root.replay
                                         text: "跟随最新 10 秒"
                                         onTriggered: { root.followLatest(); timeline.seconds=10; timeline.pan=1; panel.storeWave() }
                                     }
-                                    MenuItem { text: "重置视角"; onTriggered: { timeline.reset(); panel.storeWave() } }
+                                    ThemedMenuItem { text: "重置视角"; onTriggered: { timeline.reset(); panel.storeWave() } }
                                 }
                             }
                             Canvas {
@@ -4493,11 +4881,11 @@ ApplicationWindow {
                                                     if (avail.length > 0) waveAddMenu.popup()
                                                     else symbolPalette.open()
                                                 }
-                                                Menu {
+                                                ThemedMenu {
                                                     id: waveAddMenu
                                                     Instantiator {
                                                         model: body.wave ? body.available.filter(n => !body.groups.includes(n)) : []
-                                                        delegate: MenuItem {
+                                                        delegate: ThemedMenuItem {
                                                             required property string modelData
                                                             text: modelData
                                                             onTriggered: body.configure(body.panes, body.selected.concat([modelData]), (n, i, p) => p)
@@ -4505,8 +4893,8 @@ ApplicationWindow {
                                                         onObjectAdded: (i, item) => waveAddMenu.insertItem(i, item)
                                                         onObjectRemoved: (i, item) => waveAddMenu.removeItem(item)
                                                     }
-                                                    MenuSeparator {}
-                                                    MenuItem { text: "打开变量索引 (Ctrl+K)…"; onTriggered: symbolPalette.open() }
+                                                    ThemedMenuSeparator {}
+                                                    ThemedMenuItem { text: "打开变量索引 (Ctrl+K)…"; onTriggered: symbolPalette.open() }
                                                 }
                                             }
                                         }
@@ -4669,13 +5057,16 @@ ApplicationWindow {
                                 }
                             }
                             Label {
-                                anchors.centerIn: parent
-                                width: parent.width
+                                anchors.left: parent.left
+                                anchors.right: waveDrawer.visible ? waveDrawer.left : (poseDrawer.visible ? poseDrawer.left : parent.right)
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 16
+                                anchors.rightMargin: 16
                                 wrapMode: Text.WrapAnywhere
                                 horizontalAlignment: Text.AlignHCenter
                                 textFormat: Text.PlainText
-                                visible: (body.pose && (!scene.drawn || scene.meshError.length > 0)) || (body.wave && !body.bound.length)
-                                text: body.wave ? "按 Ctrl+K 添加变量，或点击右上角 ⚙ 波形 添加本窗口观测变量" : scene.meshError || "等待有效姿态或位移数据"
+                                visible: (body.pose && ((body.poseObjectsList.length > 0 && !scene.drawn) || scene.meshError.length > 0)) || (body.wave && !body.bound.length)
+                                text: body.wave ? (root.live ? "按 Ctrl+K 添加变量，或点击右上角 ⚙ 波形 添加本窗口观测变量" : "就绪 · 点击右上角 连接 ▾ 开始实时采样，或按 Ctrl+K 添加变量") : scene.meshError || "等待有效姿态或位移数据"
                                 color: Theme.muted
                             }
                         }
@@ -4754,7 +5145,7 @@ ApplicationWindow {
                     watches: root.watches
                     symbols: root.liveSymbols
                     live: root.live
-                    hardwareConnected: root.recording.isHardware()
+                    hardwareConnected: (root.inPlaceConnected && root.targetProbe !== "mock") || (!root.inPlaceConnected && root.recording.isHardware())
                     tick: root.tick
                     formats: root.formats
                     typeFormatter: w => root.typeLabel(w)
@@ -4822,26 +5213,58 @@ ApplicationWindow {
                             ? Object.assign({}, x, {fmt: fmt, editedDisplayFormat: fmt}) : x)
                     }
                     onSubplotAssigned: (w, paneIdx) => {
-                        for (let i = 0; i < panels.count; ++i) {
-                            const p = panels.itemAt(i)
-                            if (p && !stage.closed.includes(i) && root.allWindows[i]?.kind === "wave") {
-                                root.notice = "请右键波形子图或打开右上角 ⚙ 波形 分配到图 " + (paneIdx + 1)
-                                break
-                            }
+                        const wname = w.watch_name || w.name
+                        if (!root.watches.some(x => (x.watch_name || x.name) === wname)) {
+                            const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(w.dtype) ? w.dtype : "f32"
+                            root.addWatch(w, dt)
+                        }
+                        let idx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) && root.allWindows[stage.focused]?.kind === "wave")
+                            ? stage.focused
+                            : root.allWindows.findIndex((win, i) => win.kind === "wave" && !stage.closed.includes(i))
+                        if (idx < 0) {
+                            stage.addWave([wname], Math.max(1, paneIdx + 1))
+                            idx = panels.count - 1
+                        }
+                        const p = panels.itemAt(idx)
+                        if (p) {
+                            p.assignVarToPane(wname, paneIdx)
+                            stage.activate(idx)
+                            root.notice = "已将 " + wname + " 分配到图 " + (paneIdx + 1)
                         }
                     }
                     onNormalizeToggled: w => {
-                        root.notice = "可在波形右上角 ⚙ 波形 或右键菜单切换归一化"
+                        const wname = w.watch_name || w.name
+                        let idx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) && root.allWindows[stage.focused]?.kind === "wave")
+                            ? stage.focused
+                            : root.allWindows.findIndex((win, i) => win.kind === "wave" && !stage.closed.includes(i))
+                        if (idx < 0) {
+                            root.notice = "请先新建波形窗口"
+                            return
+                        }
+                        const p = panels.itemAt(idx)
+                        if (p) {
+                            p.toggleVarNorm(wname)
+                            root.notice = "已切换 " + wname + " 归一化 (0–1)"
+                        }
                     }
                     onBindPoseRequested: (slot, w) => {
-                        let idx = root.allWindows.findIndex((win, i) => win.kind === "pose" && !stage.closed.includes(i))
+                        const wname = w.watch_name || w.name
+                        if (!root.watches.some(x => (x.watch_name || x.name) === wname)) {
+                            const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(w.dtype) ? w.dtype : "f32"
+                            root.addWatch(w, dt)
+                        }
+                        let idx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) && root.allWindows[stage.focused]?.kind === "pose")
+                            ? stage.focused
+                            : root.allWindows.findIndex((win, i) => win.kind === "pose" && !stage.closed.includes(i))
                         if (idx < 0) {
-                            poseDialog.begin(null)
-                            root.notice = "已打开 3D 对象配置，请选择 " + (w.watch_name || w.name)
-                        } else {
+                            stage.addPose([])
+                            idx = panels.count - 1
+                        }
+                        const p = panels.itemAt(idx)
+                        if (p) {
+                            p.bindPoseSlot(slot, wname)
                             stage.activate(idx)
-                            poseDialog.begin(panels.itemAt(idx))
-                            root.notice = "请在 3D 对象配置中绑定 " + (w.watch_name || w.name) + " (" + slot + ")"
+                            root.notice = "已绑定 3D " + slot + " ← " + wname
                         }
                     }
                     onChildWatchAdded: symRow => {
@@ -4859,7 +5282,7 @@ ApplicationWindow {
                         ++root.tick
                         root.notice = "已清空采样历史"
                     }
-                    onImportCsvRequested: targetPopover.open()
+                    onImportCsvRequested: csvImportDialog.open()
                     onExportCsvRequested: {
                         if (root.live && root.recording.isLive()) recordBtn.clicked()
                         else historyDialog.open()
@@ -5048,7 +5471,7 @@ ApplicationWindow {
                         root.playing = !root.playing
                     }
                 }
-                Slider {
+                ThemedSlider {
                     Layout.fillWidth: true
                     value: root.fraction
                     onMoved: root.seekTime(root.recording.start()+value*root.recording.duration())
@@ -5083,7 +5506,7 @@ ApplicationWindow {
                     TextArea {
                         readOnly: true
                         font.family: "monospace"
-                        font.pixelSize: 11
+                        font.pointSize: Theme.logFontSize
                         color: Theme.fg
                         background: null
                         text: root.logEntries.join("\n")

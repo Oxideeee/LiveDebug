@@ -159,11 +159,11 @@ public:
             return QStringLiteral("{\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
         }
     }
-    Q_INVOKABLE QVariantMap connectInPlace(const QString &mode, const QString &projectJson, int speedKhz, bool autoRun) {
+    Q_INVOKABLE QVariantMap connectInPlace(const QString &mode, const QString &projectJson, int speedKhz, double pollMs, bool adaptivePace, bool autoRun) {
         QVariantMap res;
         try {
             QStringList ch;
-            for (const auto &s : data.connect_in_place(mode.toStdString(), projectJson.toStdString(), quint32(speedKhz), autoRun))
+            for (const auto &s : data.connect_in_place(mode.toStdString(), projectJson.toStdString(), quint32(speedKhz), pollMs, adaptivePace, autoRun))
                 ch << text(s);
             res["ok"] = true;
             res["channels"] = ch;
@@ -385,6 +385,10 @@ public:
         step = style == QStringLiteral("阶跃");
         refresh();
     }
+    Q_INVOKABLE void setLineWidth(double w) {
+        lineWidth = qBound(0.5, w, 5.0);
+        update();
+    }
     Q_INVOKABLE void selectAxis(int channel, double zoom, double pan, const QVariantList &range) {
         axis.clear();
         for (const auto &v : range) axis.push_back(v.toDouble());
@@ -412,7 +416,7 @@ public:
     }
     void paint(QPainter *p) override {
         p->setRenderHint(QPainter::Antialiasing);
-        p->setPen(QPen(color, 1.6));
+        p->setPen(QPen(color, lineWidth));
         if (line.size() == 1) p->drawEllipse(line.first(), 2, 2);
         else if (scatter) p->drawPoints(line);
         else p->drawPolyline(line);
@@ -451,7 +455,7 @@ private:
     int index = 0;
     std::vector<double> axis;
     bool scatter = false, step = false;
-    double scale = 1, offset = 0;
+    double scale = 1, offset = 0, lineWidth = 1.4;
 };
 
 static int smokeOpen(QGuiApplication &app, QQuickWindow *window, Source &recording) {
@@ -498,6 +502,9 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedTextField.qml")), "LiveDebug", 1, 0, "ThemedTextField");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedSpinBox.qml")), "LiveDebug", 1, 0, "ThemedSpinBox");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedSlider.qml")), "LiveDebug", 1, 0, "ThemedSlider");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedMenu.qml")), "LiveDebug", 1, 0, "ThemedMenu");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedMenuItem.qml")), "LiveDebug", 1, 0, "ThemedMenuItem");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedMenuSeparator.qml")), "LiveDebug", 1, 0, "ThemedMenuSeparator");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedFileDialog.qml")), "LiveDebug", 1, 0, "ThemedFileDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TargetPopover.qml")), "LiveDebug", 1, 0, "TargetPopover");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
@@ -593,8 +600,13 @@ public:
     Q_SIGNAL void savedProject(const QString &path);
     explicit ProjectWriter(rust::Str input) : snapshot(input) {}
     Q_INVOKABLE QString saveAs(const QString &edits, const QUrl &url) {
+        return saveAsLive(QString(), edits, url);
+    }
+    Q_INVOKABLE QString saveAsLive(const QString &liveSnapshot, const QString &edits, const QUrl &url) {
         try {
-            const auto saved = text(save_as(snapshot, edits.toStdString(), url.toLocalFile().toStdString()));
+            const std::string owned = liveSnapshot.toStdString();
+            const rust::Str snap = liveSnapshot.isEmpty() ? snapshot : rust::Str(owned.data(), owned.size());
+            const auto saved = text(save_as(snap, edits.toStdString(), url.toLocalFile().toStdString()));
             if (!property("smoke").toBool()) emit savedProject(saved);
             return saved;
         } catch (const std::exception &e) {
@@ -602,8 +614,13 @@ public:
         }
     }
     Q_INVOKABLE QString save(const QString &edits) {
+        return saveLive(QString(), edits);
+    }
+    Q_INVOKABLE QString saveLive(const QString &liveSnapshot, const QString &edits) {
         try {
-            const auto saved = text(save_copy(snapshot, edits.toStdString()));
+            const std::string owned = liveSnapshot.toStdString();
+            const rust::Str snap = liveSnapshot.isEmpty() ? snapshot : rust::Str(owned.data(), owned.size());
+            const auto saved = text(save_copy(snap, edits.toStdString()));
             if (!property("smoke").toBool()) emit savedProject(saved);
             return saved;
         } catch (const std::exception &e) {
@@ -705,6 +722,52 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 QMetaObject::invokeMethod(window, "exerciseTheme", Q_RETURN_ARG(QVariant, ok));
                 qInfo() << "Theme settings verified:" << ok.toBool();
                 if (!ok.toBool()) return QCoreApplication::exit(1);
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_BLANK_DIR")) {
+                const auto dir = qEnvironmentVariable("LIVEDEBUG_SMOKE_BLANK_DIR");
+                const auto elfPath = qEnvironmentVariable("LIVEDEBUG_SMOKE_BLANK_ELF");
+                window->resize(1440, 900);
+                struct StepSpec { const char *name; int delayMs; const char *shot; };
+                const QList<StepSpec> steps{
+                    {"load_elf", 200, nullptr},
+                    {"open_plus_menu", 220, "blank_01_plus_menu.png"},
+                    {"spawn_before_connect", 480, "blank_02_pre_connect.png"},
+                    {"connect_and_add_vars", 750, "blank_03_live_wave_hud_menu.png"},
+                    {"bind_pose_and_verify", 600, "blank_04_live_pose3d_svd.png"},
+                    {"save_and_disconnect", 220, nullptr}
+                };
+                auto idx = std::make_shared<int>(0);
+                auto runStep = std::make_shared<std::function<void()>>();
+                *runStep = [window, dir, elfPath, steps, idx, runStep]() {
+                    if (*idx >= steps.size()) {
+                        QCoreApplication::exit(0);
+                        return;
+                    }
+                    const auto spec = steps.at(*idx);
+                    QVariant res;
+                    QMetaObject::invokeMethod(window, "exerciseBlankStep",
+                        Q_RETURN_ARG(QVariant, res),
+                        Q_ARG(QVariant, QVariant(QString::fromLatin1(spec.name))),
+                        Q_ARG(QVariant, QVariant(elfPath)),
+                        Q_ARG(QVariant, QVariant(dir)));
+                    qInfo() << "Blank step" << spec.name << "=>" << res.toString();
+                    if (!res.toString().startsWith(QStringLiteral("OK"))) {
+                        QCoreApplication::exit(1);
+                        return;
+                    }
+                    QTimer::singleShot(spec.delayMs, window, [window, dir, spec, idx, runStep]() {
+                        if (spec.shot) {
+                            const auto path = dir + "/" + QString::fromLatin1(spec.shot);
+                            const bool saved = window->grabWindow().save(path);
+                            qInfo() << "Blank shot:" << spec.shot << saved << path;
+                            if (!saved) { QCoreApplication::exit(1); return; }
+                        }
+                        (*idx)++;
+                        (*runStep)();
+                    });
+                };
+                QTimer::singleShot(250, window, [runStep]() { (*runStep)(); });
+                return;
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_AUDIT_DIR")) {
                 const auto dir = qEnvironmentVariable("LIVEDEBUG_SMOKE_AUDIT_DIR");

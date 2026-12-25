@@ -53,6 +53,12 @@ pub struct Stream {
 
 impl Stream {
     pub fn spawn(sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static) -> Self {
+        Self::spawn_paced(sample, 1.0)
+    }
+    pub fn spawn_paced(
+        sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
+        poll_ms: f64,
+    ) -> Self {
         Self::worker_with_ops(
             sample,
             |op| match op {
@@ -71,6 +77,7 @@ impl Stream {
             },
             true,
             false,
+            poll_ms.clamp(0.2, 5000.0),
         )
     }
     #[allow(dead_code)]
@@ -93,19 +100,28 @@ impl Stream {
             },
             false,
             false,
+            0.0,
         )
     }
     pub fn hardware_unpaced(
         sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
         on_op: impl FnMut(ProbeOp) + Send + 'static,
     ) -> Self {
-        Self::worker_with_ops(sample, on_op, false, true)
+        Self::worker_with_ops(sample, on_op, false, true, 0.0)
+    }
+    pub fn hardware_paced(
+        sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
+        on_op: impl FnMut(ProbeOp) + Send + 'static,
+        poll_ms: f64,
+    ) -> Self {
+        Self::worker_with_ops(sample, on_op, poll_ms > 0.0, true, poll_ms.clamp(0.0, 5000.0))
     }
     fn worker_with_ops(
         mut sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
         mut on_op: impl FnMut(ProbeOp) + Send + 'static,
         paced: bool,
         hardware: bool,
+        poll_ms: f64,
     ) -> Self {
         let (commands, control) = mpsc::channel::<Command>();
         let (tx, frames) = mpsc::sync_channel(2048);
@@ -173,9 +189,10 @@ impl Stream {
                 if generation == 0 || paused {
                     continue;
                 }
+                let iter_start = Instant::now();
                 let t = start.elapsed().saturating_sub(paused_total).as_secs_f64();
                 let frame = sample(t).map(|y| {
-                    let ts = if paced {
+                    let ts = if paced && !hardware {
                         t
                     } else {
                         start.elapsed().saturating_sub(paused_total).as_secs_f64()
@@ -186,8 +203,13 @@ impl Stream {
                 if tx.send(frame).is_err() || failed {
                     break;
                 }
-                if paced {
-                    thread::sleep(Duration::from_millis(1));
+                if paced && poll_ms > 0.0 {
+                    let period = Duration::from_secs_f64(poll_ms / 1000.0);
+                    if let Some(rem) = period.checked_sub(iter_start.elapsed()) {
+                        if rem >= Duration::from_micros(50) {
+                            thread::sleep(rem);
+                        }
+                    }
                 }
             }
         });
