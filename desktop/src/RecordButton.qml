@@ -63,10 +63,16 @@ PillButton {
         title: "CSV 录制"
         modal: true
         standardButtons: Dialog.Close
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.glassPopup
+            border.color: Theme.glassBorder
+        }
         contentItem: Label {
             id: details
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
+            color: Theme.fg
         }
     }
 }

@@ -882,4 +882,21 @@ desktop/src/watch.rs 新增 coalesce_read_blocks 与 Plan::sample_coalesced（�
 ## Rust 迁移进度补充 · MCP 扩展工具与安全影子控制引擎
 
 desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/triangle/step/chirp 信号发生器、LQR 矩阵控制律、多层 MLP 前向推理，全链路硬限幅且绝不写入目标内存）。desktop/src/mcp.rs 与 desktop/src/mcp/live/wave.rs 将 Rust MCP 从 6 个只读工具扩展至 12 个，新增 ld_list_svd_peripherals、ld_read_svd_register（默认跳过 readAction 读副作用）、ld_diagnose_fault、ld_read_rtt、ld_eval_shadow 以及实时模式下的 ld_fit_curve（复用 8 模型拟合）。
-已通过 67 项 Rust 单测、Clippy、probe-rs 特性编译检查、跨进程 --mcp --monitor=demo 端到端工具验证以及 164 项 Python 回归测试。当前已完成全部核心非 UI 功能与 7 类工作区窗口（wave/pose/xy/fft/svd/mem/rtt）的 Rust 只读/模拟迁移；剩余工作集中在 UI 主题与毛玻璃外壳、真机高刷/写入/多探针授权实测及打包发布（完成前保持在 feature/rust-qml，不合并 main）。
+已通过 67 项 Rust 单测、Clippy、probe-rs 特性编译检查、跨进程 --mcp --monitor=demo 端到端工具验证以及 164 项 Python 回归测试。
+
+## Rust 迁移进度补充 · 探针全链路、HTTP/MCP 桥接、Material 3 视觉重构与实机回归（核心迁移完成）
+
+1. **单会话 J-Link 全链路与探针发现（`desktop/src/stream.rs`, `desktop/src/jlink.rs`, `desktop/src/recording.rs`）**
+   - `jlink::discover_probes()` 自动扫描 USB SEGGER J-Link（`JLINKARM_EMU_GetList` + 活跃会话重入保护）与可选 `probe-rs` 探针，采集弹窗自动填充序列号。
+   - 在单一 `Stream::hardware_unpaced` 后台工作线程内通过 `ProbeOp` 串行复用 J-Link 句柄：支持连续块合并高速 SWD 采样、外设 SVD 寄存器实时读取（`SvdView.qml`）、任意地址内存页读取（`MemView.qml`）、无侵入 SCB HardFault 读取与可选深度栈帧解码（`FaultDialog.qml`）、安全锁保护下的标量与位域 RMW 在线写入、带时间轴无缝补偿的暂停/继续（退出前若处于暂停态自动恢复内核，遵循 §2.3 安全铁律）以及运行复位/复位暂停。
+2. **本地 HTTP/MCP 桥接与版本检查（`desktop/src/http_bridge.rs`, `desktop/src/updater.rs`, `desktop/src/mcp.rs`）**
+   - 新增 `--http=PORT [--monitor=demo|jlink:SERIAL]` 模式，严格绑定 `127.0.0.1`，提供 `GET /health`、`GET /state`、`POST /mcp`（Streamable HTTP JSON-RPC 2.0）与 `POST /controller/step`（外部控制器/影子策略步进）。
+   - MCP 工具扩展至 14 项（新增 `ld_discover_probes`、`ld_read_memory`）。`updater.rs` 提供语义化版本比较与 GitHub Release 解析。
+3. **Material Design 3 主题系统、设置窗口与桌面工作台外壳（`desktop/src/config.rs`, `Theme.qml`, `PillButton.qml`, `SettingsDialog.qml`, `HudCapsule.qml`, `SymbolPaletteDialog.qml`, `Project.qml`）**
+   - 完整移植原版 12 套 Material Design 3 深/浅护眼色板（`dark/neon/cyber/ide/crypto/forest/light/indigo/teal/ocean/paper/lavender`），原子持久化至 `~/.config/LiveDebug/quick_config.json`。
+   - 3 页签 `SettingsDialog.qml` 严格遵守“仅点击应用/确定生效、取消丢弃草稿”；统一圆角胶囊按钮与输入控件；全屏渐变/自定义壁纸桌面、磨砂玻璃子窗口、3D 地面网格与 XYZ 世界坐标轴、可拖动/折叠悬浮监视胶囊 `HudCapsule.qml`、以及 `Ctrl+K` 符号快搜弹窗 `SymbolPaletteDialog.qml`。
+4. **实机与全量回归结果（J-Link `29734569` + `HeavyEngineer_Gimbal.elf` / `STM32F407IG`，全程只读无侵入）**
+   - `cargo test --locked`：71 项通过、0 失败；`cargo clippy --all-targets -- -D warnings` 与 `cargo check --features probe-rs --all-targets` 全绿。
+   - `cargo test --locked real_hardware_readonly_smoke -- --ignored --nocapture` 通过：自动发现 `SAM-ICE (#29734569)`，SWD 实测采样率 **2249–2318 Hz**（`uwTick` 单调递增），实机 `RCC.CR=0x03037F83` / `RCC.CFGR=0x0000940A`，实机 SRAM `0x20000000` 256B 读取与无侵入 SCB Fault 体检全部通过。
+   - 实机 GUI + 真实 `STM32F407IG.svd`（46 外设）+ 实时 CSV 录制（~1670 帧）+ Python `import_watch_csv` 回读一致；实机 `--mcp --monitor=jlink:29734569` 14 项工具端到端通过；全量 Python `unittest` **164/164** 通过；退出后零残留探针进程。
+   - 启动方式：`./desktop/run.sh [工程.livedebug|固件.elf|数据.csv]`；当前保持在 `feature/rust-qml`，待用户确认后再决定是否合并 `main` 与发布打包。

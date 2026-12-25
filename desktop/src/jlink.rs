@@ -8,6 +8,9 @@ use crate::{
 use libloading::Library;
 use serde_json::json;
 use std::ffi::{c_char, CString};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static ACTIVE_JLINK_SERIAL: AtomicU32 = AtomicU32::new(0);
 
 type ReadFn = unsafe extern "C" fn(u32, u32, *mut u8, u32) -> i32;
 type WriteFn = unsafe extern "C" fn(u32, u32, *const u8) -> i32;
@@ -59,6 +62,17 @@ fn load_jlink_library() -> Result<Library, String> {
 /// Discover connected USB SEGGER J-Link probes without opening an exclusive debug session.
 pub fn discover_probes() -> String {
     let mut probes = Vec::new();
+    let active = ACTIVE_JLINK_SERIAL.load(Ordering::Relaxed);
+    if active != 0 {
+        probes.push(json!({
+            "driver": "jlink",
+            "serial": active.to_string(),
+            "mode": format!("jlink:{active}"),
+            "label": format!("J-Link #{active} (当前会话已连接)"),
+            "active": true,
+        }));
+        return json!(probes).to_string();
+    }
     if let Ok(lib) = load_jlink_library() {
         unsafe {
             if let Ok(get_list) = lib.get::<unsafe extern "C" fn(i32, *mut JLinkConnectInfo, i32) -> i32>(
@@ -113,6 +127,7 @@ pub fn discover_probes() -> String {
 
 struct Link {
     _library: Library,
+    serial: u32,
     close: unsafe extern "C" fn(),
     read: ReadFn,
     write: WriteFn,
@@ -126,6 +141,12 @@ impl Drop for Link {
     fn drop(&mut self) {
         // The library remains loaded until after the handle is closed.
         unsafe { (self.close)() }
+        let _ = ACTIVE_JLINK_SERIAL.compare_exchange(
+            self.serial,
+            0,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -181,6 +202,7 @@ impl Link {
             let error = open();
             let link = Self {
                 _library: lib,
+                serial,
                 close,
                 read,
                 write,
@@ -190,6 +212,7 @@ impl Link {
                 reset_no_halt,
                 read_reg,
             };
+            ACTIVE_JLINK_SERIAL.store(serial, Ordering::Relaxed);
             if !error.is_null() {
                 return Err("J-Link open failed".into());
             }
@@ -327,6 +350,7 @@ pub fn validate(plan: &Plan, serial: &str) -> Result<u32, String> {
 
 pub fn monitor(mut plan: Plan, serial: &str) -> Result<Recording, String> {
     let serial = validate(&plan, serial)?;
+    ACTIVE_JLINK_SERIAL.store(serial, Ordering::Relaxed);
     let device = plan.device.clone();
     let names = plan.names.clone();
     let session = std::sync::Arc::new(std::sync::Mutex::new(None::<Link>));
