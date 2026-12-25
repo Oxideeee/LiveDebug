@@ -554,6 +554,66 @@ ApplicationWindow {
         waveDialog.accept()
         return panels.count===size+1 && !!stage.snapshot()[size].newWave
     }
+    property int smokeSvdIndex: -1
+    property string smokeSvdFile: ""
+    function exerciseSvd(filePath) {
+        tabs.currentIndex=2
+        let idx=root.allWindows.findIndex((w,i)=>w.kind==="svd" && !stage.closed.includes(i))
+        if (idx<0) {
+            stage.addSvd()
+            idx=panels.count-1
+        }
+        stage.activate(idx)
+        smokeSvdIndex=idx
+        smokeSvdFile=filePath || ""
+        const svd=panels.itemAt(idx)?.svdViewItem
+        if (!svd) return false
+        if (smokeSvdFile.length>0) {
+            svd.requestLoad(smokeSvdFile,false)
+            svd.emitEdit()
+        }
+        return true
+    }
+    function verifySvd() {
+        const panel=panels.itemAt(smokeSvdIndex)
+        const svd=panel?.svdViewItem
+        if (!svd || !svd.device || svd.loadError.length>0) return false
+        const periphs=svd.device.peripherals || []
+        if (!periphs.length) return false
+        if (smokeSvdFile.length>0 || !svd.useMock) {
+            const first=periphs[0]
+            svd.selectedPeriph=first.name
+            svd.emitEdit()
+            return !svd.useMock && svd.svdPath.length>0 && svd.registerRows.length>0
+        }
+        svd.selectedPeriph="RCC"
+        svd.searchText="SWS"
+        svd.emitEdit()
+        const rows=svd.registerRows
+        const swsRow=rows.find(r=>r.kind==="field" && r.field.name==="SWS")
+        if (!swsRow) return false
+        if (svd.demoMode) {
+            svd.refreshRegisters()
+            const v=svd.regValues[String(swsRow.reg.addr)]
+            if (v===undefined || svd.formatFieldValue(svd.extractField(v,swsRow.field),swsRow.field)!=="PLL (2)")
+                return false
+            // Verify USART1.DR readAction=clear is skipped until includeSideEffects is toggled
+            svd.searchText=""
+            svd.selectedPeriph="USART1"
+            svd.includeSideEffects=false
+            svd.refreshRegisters()
+            const dr=svd.currentPeripheral.registers.find(r=>r.name==="DR")
+            if (!dr || svd.regValues[String(dr.addr)]!==undefined) return false
+            svd.includeSideEffects=true
+            svd.refreshRegisters()
+            if (svd.regValues[String(dr.addr)]===undefined) return false
+            svd.includeSideEffects=false
+        }
+        svd.searchText=""
+        svd.selectedPeriph="TIM1"
+        svd.emitEdit()
+        return !!stage.snapshot()[smokeSvdIndex]
+    }
     function exerciseSession(symbolName, replayUrl) {
         if (symbolName) {
             const row = data.symbols.find(s => s.name===symbolName && !s.ambiguous)
@@ -992,6 +1052,7 @@ ApplicationWindow {
                 Button { text: "＋ 3D"; onClicked: poseDialog.begin(null) }
                 Button { text: "＋ XY"; visible: root.live; onClicked: stage.addXY() }
                 Button { text: "＋ FFT"; visible: root.live; onClicked: stage.addSpectrum() }
+                Button { text: "＋ SVD"; onClicked: stage.addSvd() }
                 Button { text: "还原布局"; onClicked: stage.restore() }
                 Button {
                     id: arrangeButton
@@ -1211,6 +1272,16 @@ ApplicationWindow {
                     panelRows.append({slot:i})
                     activate(i)
                 }
+                function addSvd() {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some(w=>w.win_id==="svd-"+n)) ++n
+                    root.extraWindows=root.extraWindows.concat([{kind:"svd",win_id:"svd-"+n,short_tag:"SVD"+n,
+                        title:"外设寄存器 "+n,state:{svd_path:"",use_mock_svd:true,periph_name:"",search:"",auto:false,include_side_effects:false},
+                        float_rect:[38,28,740,460]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                }
                 function restore() {
                     if (root.extraWindows.length) panelRows.remove(root.profile.windows.length,root.extraWindows.length)
                     root.extraWindows=[]
@@ -1231,6 +1302,8 @@ ApplicationWindow {
                                 newWave:i>=root.profile.windows.length && w.kind==="wave" ? w.win_id : null,
                                 newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
                                 xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
+                                newSvd:i>=root.profile.windows.length && w.kind==="svd" ? w.win_id : null,
+                                svd:i>=root.profile.windows.length && w.kind==="svd" ? Object.assign({},w.state,p.svdEdits || {}) : p.svdEdits,
                                 newFft:i>=root.profile.windows.length && w.kind==="fft" ? w.win_id : null,
                                 fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots ?? (i>=root.profile.windows.length && w.kind==="wave" ? w.state : null), waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
@@ -1248,6 +1321,8 @@ ApplicationWindow {
                         readonly property var modelData: root.allWindows[index] || ({})
                         required property int index
                         property var xyEdits: null
+                        property var svdEdits: null
+                        readonly property var svdViewItem: svdLoader.item
                         function showXY() {
                             if (!body.xy) return false
                             stage.activate(index)
@@ -1322,6 +1397,8 @@ ApplicationWindow {
                         readonly property rect box: stage.rect(zone,saved)
                         function restore() {
                             xyEdits = null
+                            svdEdits = null
+                            if (svdLoader.item) svdLoader.item.restore()
                             fftEdits = null
                             axis = null
                             renderStyle = null
@@ -1567,6 +1644,22 @@ ApplicationWindow {
                             readonly property string style: panel.renderStyle ?? stateData.render_style ?? "阶跃"
                             readonly property bool wave: root.live && panel.modelData.kind === "wave"
                             readonly property bool xy: root.live && panel.modelData.kind==="xy"
+                            readonly property bool svd: panel.modelData.kind === "svd"
+                            Loader {
+                                id: svdLoader
+                                anchors.fill: parent
+                                active: body.svd
+                                visible: body.svd
+                                sourceComponent: SvdView {
+                                    backend: root.recording
+                                    projectSource: root.projectSource
+                                    initialState: body.stateData
+                                    panelIndex: panel.index
+                                    demoMode: root.live && !root.replay && root.channels.length > 0 && root.channels[0].startsWith("[模拟]")
+                                    collecting: root.collecting
+                                    onEdited: patch => { panel.svdEdits = patch; stage.dirty = true }
+                                }
+                            }
                             readonly property var xyConfig: Object.assign({x_var:"",y_var:"",win_secs:4,equal_aspect:false,
                                 lock_bounds:false,color:"#8AB4F8",xmin:-1,xmax:1,ymin:-1,ymax:1},stateData,panel.xyEdits || {})
                             function xyIndex(name) {

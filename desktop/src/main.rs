@@ -18,6 +18,8 @@ mod recent;
 use recent::recent_projects;
 mod recording;
 mod stream;
+mod svd;
+use svd::{demo_registers, load_svd};
 #[path = "../../native/src/symbols.rs"]
 mod symbols;
 mod watch;
@@ -33,6 +35,8 @@ mod ffi {
     extern "Rust" {
         fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
         fn load_meshes(source: &str, windows: &str) -> String;
+        fn load_svd(source: &str, path: &str) -> String;
+        fn demo_registers(elapsed_s: f64) -> String;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;

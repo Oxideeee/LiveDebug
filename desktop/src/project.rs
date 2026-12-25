@@ -281,6 +281,8 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 ("wave", "newWave", "波", "波形")
             } else if entry["newXY"].is_string() {
                 ("xy", "newXY", "XY", "XY 相图")
+            } else if entry["newSvd"].is_string() {
+                ("svd", "newSvd", "SVD", "外设寄存器")
             } else {
                 ("fft", "newFft", "频", "FFT 频谱")
             };
@@ -326,6 +328,22 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     ))
             {
                 return Err("invalid window geometry".into());
+            }
+            if !entry["svd"].is_null() {
+                if window["kind"] != "svd" || !window["state"].is_object() {
+                    return Err("invalid SVD window".into());
+                }
+                for (key, v) in entry["svd"].as_object().ok_or("invalid SVD edits")? {
+                    let valid = match key.as_str() {
+                        "svd_path" | "periph_name" | "search" => v.is_string(),
+                        "use_mock_svd" | "auto" | "include_side_effects" => v.is_boolean(),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err("invalid SVD setting".into());
+                    }
+                    window["state"][key] = v.clone();
+                }
             }
             if !entry["xy"].is_null() {
                 if window["kind"] != "xy" || !window["state"].is_object() {
@@ -832,6 +850,24 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(xy["windows"][1]["kind"], "xy");
     assert_eq!(xy["windows"][1]["state"]["equal_aspect"], true);
     assert_eq!(xy["windows"][1]["state"]["y_var"], "b");
+    let svd_copy = |state: Value| {
+        let old = json!({"float_rect":[0,0,640,300],"active":false,"minimized":false});
+        let svd = json!({"newSvd":"svd-1","float_rect":[10,20,740,460],"active":true,"minimized":false,"svd":state});
+        save_copy(&snapshot, &json!({"watch":[],"layout":[old,svd]}).to_string())
+    };
+    assert!(svd_copy(json!({"unknown_key": 1})).is_err());
+    let svd: Value = serde_json::from_reader(
+        std::fs::File::open(
+            svd_copy(json!({"svd_path":"mcu.svd","use_mock_svd":false,"periph_name":"TIM1","search":"CNT","auto":true,"include_side_effects":false})).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(svd["windows"][1]["kind"], "svd");
+    assert_eq!(svd["windows"][1]["win_id"], "svd-1");
+    assert_eq!(svd["windows"][1]["state"]["periph_name"], "TIM1");
+    assert_eq!(svd["windows"][1]["state"]["svd_path"], "mcu.svd");
+    assert_eq!(svd["windows"][1]["state"]["use_mock_svd"], false);
     assert_ne!(first, second);
     let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
     assert_eq!(saved["windows"], profile["windows"]);

@@ -18,6 +18,7 @@ fn main() {
         "src/desktop.qrc",
         "src/OpenProject.qml",
         "src/RecordButton.qml",
+        "src/SvdView.qml",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }

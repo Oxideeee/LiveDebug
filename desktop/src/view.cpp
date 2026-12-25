@@ -49,6 +49,20 @@ public:
             return text(load_meshes(source.toStdString(), windows.toStdString()));
         }));
     }
+    Q_SIGNAL void svdLoaded(int requestId, const QString &json);
+    Q_INVOKABLE void loadSvd(int requestId, const QString &source, const QString &path) {
+        auto *watcher = new QFutureWatcher<QString>(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, requestId] {
+            emit svdLoaded(requestId, watcher->result());
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([source, path] {
+            return text(load_svd(source.toStdString(), path.toStdString()));
+        }));
+    }
+    Q_INVOKABLE QString demoRegisters(double elapsedSeconds) const {
+        return text(demo_registers(elapsedSeconds));
+    }
     Q_SIGNAL void openFinished(const QString &error);
     Q_INVOKABLE void launchSession(const QString &snapshot, const QString &edits, const QString &mode) {
         const bool smoke = property("smokeOpen").toBool();
@@ -284,6 +298,7 @@ static void registerComponents() {
     Q_INIT_RESOURCE(desktop);
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RecordButton.qml")), "LiveDebug", 1, 0, "RecordButton");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/OpenProject.qml")), "LiveDebug", 1, 0, "OpenProject");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SvdView.qml")), "LiveDebug", 1, 0, "SvdView");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
 
@@ -448,6 +463,28 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 QVariant created;
                 QMetaObject::invokeMethod(window,"exercisePose",Q_RETURN_ARG(QVariant,created));
                 if (!created.toBool()) return QCoreApplication::exit(1);
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_SVD")) {
+                const auto svdFile = qEnvironmentVariable("LIVEDEBUG_SMOKE_SVD_FILE");
+                QVariant started;
+                QMetaObject::invokeMethod(window, "exerciseSvd", Q_RETURN_ARG(QVariant, started),
+                    Q_ARG(QVariant, QVariant(svdFile)));
+                if (!started.toBool()) return QCoreApplication::exit(1);
+                QTimer::singleShot(350, window, [window] {
+                    QVariant ok;
+                    QMetaObject::invokeMethod(window, "verifySvd", Q_RETURN_ARG(QVariant, ok));
+                    qInfo() << "SVD verified:" << ok.toBool();
+                    if (!ok.toBool()) return QCoreApplication::exit(1);
+                    if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_SAVE_AS")) {
+                        const auto url = QUrl::fromLocalFile(qEnvironmentVariable("LIVEDEBUG_SMOKE_SAVE_AS"));
+                        QVariant saved;
+                        QMetaObject::invokeMethod(window, "saveCopy", Q_RETURN_ARG(QVariant, saved), Q_ARG(QVariant, QVariant(url)));
+                        qInfo() << "Save as:" << saved.toString();
+                        if (saved.toString().isEmpty() || saved.toString().startsWith(QStringLiteral("保存失败"))) return QCoreApplication::exit(1);
+                    }
+                    QCoreApplication::exit(!window->grabWindow().isNull() ? 0 : 1);
+                });
+                return;
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_NEW_WAVE")) {
                 QVariant created;
