@@ -4,6 +4,8 @@ mod code;
 mod dwarf;
 #[path = "../../native/src/envelope.rs"]
 mod envelope;
+mod fault;
+use fault::diagnose_demo;
 mod jlink;
 mod layout;
 mod mcp;
@@ -54,6 +56,7 @@ mod ffi {
         fn export_memory(path: &str, base_addr: u32, raw_hex: &str, unit_bytes: u32) -> Result<String>;
         fn demo_rtt_poll(seq: u32, elapsed_s: f64, proto: &str, channels: u32) -> String;
         fn demo_rtt_send(text: &str, hex_mode: bool) -> String;
+        fn diagnose_demo(source: &str, elf_raw: &str, device: &str, scenario: &str) -> String;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;

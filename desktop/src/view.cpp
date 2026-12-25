@@ -92,6 +92,9 @@ public:
     Q_INVOKABLE QString demoRttSend(const QString &input, bool hexMode) const {
         return text(demo_rtt_send(input.toStdString(), hexMode));
     }
+    Q_INVOKABLE QString diagnoseFault(const QString &source, const QString &elfRaw, const QString &device, const QString &scenario) const {
+        return text(diagnose_demo(source.toStdString(), elfRaw.toStdString(), device.toStdString(), scenario.toStdString()));
+    }
     Q_SIGNAL void openFinished(const QString &error);
     Q_INVOKABLE void launchSession(const QString &snapshot, const QString &edits, const QString &mode) {
         const bool smoke = property("smokeOpen").toBool();
@@ -332,6 +335,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MemView.qml")), "LiveDebug", 1, 0, "MemView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RttView.qml")), "LiveDebug", 1, 0, "RttView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FitDialog.qml")), "LiveDebug", 1, 0, "FitDialog");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FaultDialog.qml")), "LiveDebug", 1, 0, "FaultDialog");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
 
@@ -518,6 +522,12 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     QCoreApplication::exit(!window->grabWindow().isNull() ? 0 : 1);
                 });
                 return;
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_FAULT")) {
+                QVariant ok;
+                QMetaObject::invokeMethod(window, "exerciseFault", Q_RETURN_ARG(QVariant, ok));
+                qInfo() << "Fault diagnosis verified:" << ok.toBool();
+                if (!ok.toBool()) return QCoreApplication::exit(1);
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_RTT")) {
                 QVariant ok;

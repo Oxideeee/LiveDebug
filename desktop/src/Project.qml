@@ -644,6 +644,20 @@ ApplicationWindow {
     }
     property int smokeSvdIndex: -1
     property string smokeSvdFile: ""
+    FaultDialog {
+        id: faultDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        backend: root.recording
+        projectSource: root.projectSource
+        elfRaw: root.profile.target?.elf || ""
+        deviceName: root.profile.target?.device || ""
+    }
+    function exerciseFault() {
+        const r = faultDialog.runDiagnose("bfsr_preciserr")
+        const ok = faultDialog.runDiagnose("healthy")
+        return !!r?.ok && r.in_fault && r.fault_addr === "0x40023800" && !!ok?.ok && !ok.in_fault
+    }
     function exerciseRtt() {
         tabs.currentIndex=2
         let idx=root.allWindows.findIndex((w,i)=>w.kind==="rtt" && !stage.closed.includes(i))
@@ -1132,6 +1146,12 @@ ApplicationWindow {
                 backend: root.recording
                 projectPath: root.projectSource
                 onReplayRequested: file => root.recording.launchSession(root.snapshot, root.currentEdits(), "replay:" + root.recording.localPath(file))
+            }
+            Button {
+                text: "故障诊断"
+                ToolTip.visible: hovered
+                ToolTip.text: "Cortex-M HardFault / BusFault / MemManage / UsageFault 诊断"
+                onClicked: faultDialog.open()
             }
             Button { text: "另存为…"; onClicked: saveDialog.open() }
             ToolButton {

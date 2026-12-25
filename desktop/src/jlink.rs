@@ -105,7 +105,7 @@ pub fn monitor(mut plan: Plan, serial: &str) -> Result<Recording, String> {
             session = Some(Link::open(serial)?);
         }
         let link = session.as_ref().unwrap();
-        plan.sample(|addr, out| link.read_exact(addr, out))
+        plan.sample_coalesced(|addr, out| link.read_exact(addr, out))
     });
     Ok(Recording::streaming(names, stream))
 }

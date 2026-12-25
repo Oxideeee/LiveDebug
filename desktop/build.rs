@@ -22,6 +22,7 @@ fn main() {
         "src/MemView.qml",
         "src/RttView.qml",
         "src/FitDialog.qml",
+        "src/FaultDialog.qml",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }

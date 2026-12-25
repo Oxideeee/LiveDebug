@@ -31,6 +31,51 @@ pub fn is_valid_pointer_addr(addr: u32) -> bool {
     )
 }
 
+pub struct ReadBlock {
+    pub start: u32,
+    pub len: usize,
+    pub members: Vec<(usize, usize)>, // (region_idx, byte_offset_in_block)
+}
+
+pub fn coalesce_read_blocks(regions: &[Region], max_gap: u32, max_span: u32) -> Vec<ReadBlock> {
+    let mut items: Vec<(u32, u32, usize)> = regions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.deref_offsets.is_empty() && !r.bytes.is_empty())
+        .map(|(i, r)| {
+            let start = r.address & !3;
+            let raw_end = r.address.saturating_add(r.bytes.len() as u32);
+            let aligned_end = raw_end.saturating_add(3) & !3;
+            (start, aligned_end, i)
+        })
+        .collect();
+    items.sort_by_key(|&(start, end, _)| (start, end));
+    let mut blocks: Vec<ReadBlock> = Vec::new();
+    for (start, end, idx) in items {
+        let can_merge = blocks.last().is_some_and(|b| {
+            let b_end = b.start.saturating_add(b.len as u32);
+            let merged_end = b_end.max(end);
+            start <= b_end.saturating_add(max_gap)
+                && merged_end.saturating_sub(b.start) <= max_span
+        });
+        if can_merge {
+            let b = blocks.last_mut().unwrap();
+            let b_end = b.start.saturating_add(b.len as u32).max(end);
+            b.len = (b_end - b.start) as usize;
+            let off = (regions[idx].address - b.start) as usize;
+            b.members.push((idx, off));
+        } else {
+            let off = (regions[idx].address - start) as usize;
+            blocks.push(ReadBlock {
+                start,
+                len: (end - start) as usize,
+                members: vec![(idx, off)],
+            });
+        }
+    }
+    blocks
+}
+
 impl Plan {
     pub fn project(snapshot: &str) -> Result<Self, String> {
         let data: Value = serde_json::from_str(snapshot).map_err(|e| e.to_string())?;
@@ -227,6 +272,109 @@ impl Plan {
             dtype: dtype.into(),
             width: width as usize,
         });
+        Ok(())
+    }
+    /// Sample static watches using 32-bit aligned contiguous block coalescing (#1) plus
+    /// per-cycle dynamic pointer chasing. Used by real SWD backends (`jlink.rs`) to cut USB round trips.
+    pub fn sample_coalesced(
+        &mut self,
+        mut read: impl FnMut(u32, &mut [u8]) -> Result<(), String>,
+    ) -> Result<Vec<f64>, String> {
+        let blocks = coalesce_read_blocks(&self.regions, 64, 256);
+        let mut scratch = Vec::new();
+        for block in &blocks {
+            scratch.resize(block.len, 0);
+            read(block.start, &mut scratch)?;
+            for &(idx, off) in &block.members {
+                let len = self.regions[idx].bytes.len();
+                self.regions[idx]
+                    .bytes
+                    .copy_from_slice(&scratch[off..off + len]);
+            }
+        }
+        let mut frame = Vec::with_capacity(self.names.len());
+        for region in &mut self.regions {
+            if !region.deref_offsets.is_empty() {
+                let mut cur = region.ptr_root;
+                let mut valid = true;
+                for &off in &region.deref_offsets {
+                    let mut pbuf = [0u8; 4];
+                    if read(cur, &mut pbuf).is_err() {
+                        valid = false;
+                        break;
+                    }
+                    let ptr = u32::from_le_bytes(pbuf);
+                    if !is_valid_pointer_addr(ptr) {
+                        valid = false;
+                        break;
+                    }
+                    let Some(next) = ptr.checked_add(off) else {
+                        valid = false;
+                        break;
+                    };
+                    cur = next;
+                }
+                if !valid {
+                    let n_ch = if region.bit_size > 0 {
+                        1
+                    } else {
+                        region.bytes.len() / region.width
+                    };
+                    for _ in 0..n_ch {
+                        frame.push(f64::NAN);
+                    }
+                    continue;
+                }
+                read(cur, &mut region.bytes)?;
+            }
+            Self::decode_region(region, &mut frame)?;
+        }
+        Ok(frame)
+    }
+    fn decode_region(region: &Region, frame: &mut Vec<f64>) -> Result<(), String> {
+        if region.bit_size > 0 {
+            let raw: u64 = match region.width {
+                1 => region.bytes[0] as u64,
+                2 => u16::from_le_bytes(region.bytes[..2].try_into().unwrap()) as u64,
+                4 => u32::from_le_bytes(region.bytes[..4].try_into().unwrap()) as u64,
+                _ => unreachable!(),
+            };
+            let shift = u32::from(region.bit_offset);
+            let bits = u32::from(region.bit_size);
+            let mask = if bits >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << bits) - 1
+            };
+            let unsigned = (raw >> shift) & mask;
+            let value = if region.dtype.starts_with('i')
+                && bits < 64
+                && (unsigned & (1u64 << (bits - 1))) != 0
+            {
+                (unsigned | (!0u64 << bits)) as i64 as f64
+            } else {
+                unsigned as f64
+            };
+            frame.push(value);
+            return Ok(());
+        }
+        for b in region.bytes.chunks_exact(region.width) {
+            let value = match region.dtype.as_str() {
+                "u8" => b[0] as f64,
+                "i8" => b[0] as i8 as f64,
+                "u16" => u16::from_le_bytes(b.try_into().unwrap()) as f64,
+                "i16" => i16::from_le_bytes(b.try_into().unwrap()) as f64,
+                "u32" => u32::from_le_bytes(b.try_into().unwrap()) as f64,
+                "i32" => i32::from_le_bytes(b.try_into().unwrap()) as f64,
+                "f32" => f32::from_le_bytes(b.try_into().unwrap()) as f64,
+                "f64" => f64::from_le_bytes(b.try_into().unwrap()),
+                _ => unreachable!(),
+            };
+            if !value.is_finite() {
+                return Err(format!("{}: non-finite sample", region.name));
+            }
+            frame.push(value);
+        }
         Ok(())
     }
     pub fn sample(
@@ -508,6 +656,38 @@ mod tests {
             .unwrap();
         assert_eq!(vals_null[0], 1.25);
         assert!(vals_null[1].is_nan());
+    }
+    #[test]
+    fn coalesces_nearby_static_regions_into_aligned_reads() {
+        let snapshot = json!({
+            "profile": {
+                "target": {"device": "STM32F407IG"},
+                "watch": [
+                    {"name": "a", "addr": 0x20000001u64, "size": 1, "count": 1, "dtype": "u8", "manual": true},
+                    {"name": "b", "addr": 0x20000008u64, "size": 4, "count": 1, "dtype": "f32", "manual": true},
+                    {"name": "far", "addr": 0x20000200u64, "size": 2, "count": 1, "dtype": "u16", "manual": true}
+                ]
+            },
+            "symbols": []
+        });
+        let mut plan = Plan::project(&snapshot.to_string()).unwrap();
+        let mut calls = Vec::new();
+        let vals = plan
+            .sample_coalesced(|addr, out| {
+                assert_eq!(addr % 4, 0);
+                assert_eq!(out.len() % 4, 0);
+                calls.push((addr, out.len()));
+                if addr == 0x2000_0000 {
+                    out[1] = 77;
+                    out[8..12].copy_from_slice(&2.25f32.to_le_bytes());
+                } else if addr == 0x2000_0200 {
+                    out[0..2].copy_from_slice(&1234u16.to_le_bytes());
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls, vec![(0x2000_0000, 12), (0x2000_0200, 4)]);
+        assert_eq!(vals, [77., 2.25, 1234.]);
     }
     #[cfg(feature = "probe-rs")]
     #[test]

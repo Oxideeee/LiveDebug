@@ -34,7 +34,7 @@ impl Code {
         self.functions.dedup_by_key(|row| row.0);
         self.lines.sort_by_key(|row| row.0);
     }
-    fn resolve(&self, addr: u64) -> Value {
+    pub(crate) fn resolve(&self, addr: u64) -> Value {
         let pc = addr & !1;
         let mut name = "";
         let mut offset = 0;
