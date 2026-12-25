@@ -76,6 +76,82 @@ impl Live {
             .collect();
         json!({"ok":true,"simulated":self.demo,"window_s":window,"truncated":truncated,"channels":channels,"missing":missing})
     }
+
+    pub fn fit(&self, data: &Value, a: &Value) -> Value {
+        let target = a["var"].as_str().unwrap_or("").trim();
+        if target.is_empty() {
+            return json!({"ok": false, "error": "missing var"});
+        }
+        let window = a["window_s"].as_f64().unwrap_or(5.);
+        let f = self.shared.frame.lock().unwrap();
+        if !f.error.is_empty() {
+            return json!({"ok": false, "error": f.error});
+        }
+        let cutoff = f.t - window;
+        let start = f.history.partition_point(|r| r.0 < cutoff);
+        let history: Vec<_> = f.history.range(start..).cloned().collect();
+        drop(f);
+        let mut index = 0usize;
+        let mut ts = Vec::new();
+        let mut ys = Vec::new();
+        let mut found = false;
+        for w in data["profile"]["watch"].as_array().unwrap() {
+            let name = w["name"].as_str().unwrap();
+            let count = w["count"].as_u64().unwrap_or(1);
+            let scale = super::display::scale(w);
+            if count > 1 && target == name {
+                found = true;
+                for (t, row) in &history {
+                    if let Some(v) = row.get(index..index + count as usize) {
+                        let y = v.iter().fold(0f64, |acc, &x| acc.hypot(x)) * scale;
+                        if y.is_finite() {
+                            ts.push(*t);
+                            ys.push(y);
+                        }
+                    }
+                }
+                break;
+            }
+            for i in 0..count {
+                let label = if count == 1 {
+                    name.to_owned()
+                } else {
+                    format!("{name}[{i}]")
+                };
+                if label == target {
+                    found = true;
+                    for (t, row) in &history {
+                        if let Some(&v) = row.get(index) {
+                            let y = v * scale;
+                            if y.is_finite() {
+                                ts.push(*t);
+                                ys.push(y);
+                            }
+                        }
+                    }
+                    break;
+                }
+                index += 1;
+            }
+            if found {
+                break;
+            }
+        }
+        if !found {
+            return json!({"ok": false, "error": format!("unknown watch variable: {target}")});
+        }
+        let mut out = crate::recording::fit::fit_xy(&ts, &ys, a);
+        if out["ok"] == true {
+            out["var"] = json!(target);
+            out["simulated"] = json!(self.demo);
+            // Omit dense plot grid from MCP JSON response to keep agent context compact
+            if let Some(obj) = out.as_object_mut() {
+                obj.remove("t_grid");
+                obj.remove("y_grid");
+            }
+        }
+        out
+    }
 }
 
 fn summary(

@@ -17,9 +17,32 @@ fn tools(active: bool) -> Value {
             "limit":{"type":"integer","minimum":1,"maximum":200,"default":40},
             "has_decl":{"type":"boolean"},"expand":{"type":"boolean"},
             "type_kind":{"type":"string","enum":["all","scalar","ptr","struct"]}
+        }}},
+        {"name":"ld_list_svd_peripherals","description":"列出工程或内置示例 CMSIS-SVD 的外设与寄存器概要（只读）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "svd_path":{"type":"string"},"query":{"type":"string","maxLength":128},"include_registers":{"type":"boolean","default":false}
+        }}},
+        {"name":"ld_read_svd_register","description":"只读解析 SVD 寄存器位域与枚举值（模拟/离线模式，默认跳过 readAction 副作用寄存器）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "svd_path":{"type":"string"},"peripheral":{"type":"string"},"register":{"type":"string"},"include_side_effects":{"type":"boolean","default":false}
+        }}},
+        {"name":"ld_diagnose_fault","description":"解码 Cortex-M HardFault / BusFault / MemManage / UsageFault 状态位并关联 ELF 源码位置（只读/模拟）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "scenario":{"type":"string","default":"bfsr_preciserr"}
+        }}},
+        {"name":"ld_read_rtt","description":"查看 _SEGGER_RTT 控制块信息并读取模拟 RTT 日志与二进制流预览（只读）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "proto":{"type":"string","enum":["justfloat","fixed"],"default":"justfloat"},"channels":{"type":"integer","minimum":1,"maximum":16,"default":3}
+        }}},
+        {"name":"ld_eval_shadow","description":"安全影子计算引擎：求值信号发生器(const/sine/square/triangle/step/chirp)、LQR 矩阵控制律或 MLP 策略，带硬限幅，不写入目标内存","inputSchema":{"type":"object","additionalProperties":true,"properties":{
+            "mode":{"type":"string","enum":["signal","lqr","mlp"],"default":"signal"}
         }}}
     ]});
     if active {
+        specs["tools"].as_array_mut().unwrap().push(json!({
+            "name":"ld_fit_curve","description":"对最近实时波形历史执行 8 模型时间函数拟合（linear/poly/sine/damped_sine/exp/log/power/gaussian）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+                "var":{"type":"string"},"method":{"type":"string","enum":["linear","poly","sine","damped_sine","exp","log","power","gaussian"],"default":"linear"},
+                "window_s":{"type":"number","default":5,"minimum":0.05,"maximum":60},
+                "degree":{"type":"integer","minimum":1,"maximum":10,"default":2},
+                "with_offset":{"type":"boolean"},"x_shift":{"type":"number"}
+            }}
+        }));
         specs["tools"].as_array_mut().unwrap().push(json!({
             "name":"ld_probe_control","description":"查询状态或启停主机采样。停止后保留缓存，重启从新时间轴采样，不改变目标运行状态。",
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string","default":"status","enum":["status","start_polling","stop_polling","start_poll","stop_poll"]}}}
@@ -185,8 +208,15 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
         .ok_or("unknown tool")?;
     let empty = json!({});
     let a = p.get("arguments").unwrap_or(&empty);
+    let allow_extra = spec["inputSchema"]["additionalProperties"] == true;
     for (key, v) in a.as_object().ok_or("expected arguments object")? {
         let field = &spec["inputSchema"]["properties"][key];
+        if field.is_null() {
+            if allow_extra {
+                continue;
+            }
+            return Err("invalid tool argument");
+        }
         let valid = match field["type"].as_str() {
             Some("string") => {
                 v.is_string()
@@ -202,7 +232,11 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
                 n >= field["minimum"].as_u64().unwrap_or(0)
                     && n <= field["maximum"].as_u64().unwrap_or(u64::MAX)
             }),
-            Some("number") => v.as_f64().is_some_and(|x| (0.05..=60.).contains(&x)),
+            Some("number") => v.as_f64().is_some_and(|x| {
+                x.is_finite()
+                    && x >= field["minimum"].as_f64().unwrap_or(f64::NEG_INFINITY)
+                    && x <= field["maximum"].as_f64().unwrap_or(f64::INFINITY)
+            }),
             None if field["type"].is_array() => v.is_string() || v.is_u64(),
             _ => false,
         };
@@ -215,6 +249,34 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
     }
     if p["name"] == "ld_get_state" {
         Ok(live.map_or_else(|| state(data), |l| l.state(state(data))))
+    } else if p["name"] == "ld_list_svd_peripherals" {
+        Ok(svd_list(data, a))
+    } else if p["name"] == "ld_read_svd_register" {
+        Ok(svd_read(data, a))
+    } else if p["name"] == "ld_diagnose_fault" {
+        let device = data["profile"]["target"]["device"]
+            .as_str()
+            .unwrap_or("STM32F407IG");
+        let scenario = a["scenario"].as_str().unwrap_or("bfsr_preciserr");
+        let ctx = crate::fault::mock_context(scenario, device);
+        Ok(crate::fault::decode_context(&ctx, Some(code)))
+    } else if p["name"] == "ld_read_rtt" {
+        let proto = a["proto"].as_str().unwrap_or("justfloat");
+        let channels = a["channels"].as_u64().unwrap_or(3) as u32;
+        let poll: Value =
+            serde_json::from_str(&crate::rtt::demo_rtt_poll(0, 0.5, proto, channels))
+                .unwrap_or_else(|_| json!({"ok": false}));
+        Ok(json!({
+            "ok": true,
+            "simulated": true,
+            "cb": crate::rtt::demo_rtt_cb_summary(),
+            "line": poll["line_plain"],
+            "stream": poll["stream"],
+        }))
+    } else if p["name"] == "ld_eval_shadow" {
+        Ok(crate::ai_engine::eval_shadow(a))
+    } else if p["name"] == "ld_fit_curve" {
+        Ok(live.ok_or("offline")?.fit(data, a))
     } else if p["name"] == "ld_probe_control" {
         Ok(live
             .ok_or("offline")?
@@ -226,6 +288,154 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
     } else {
         search(data, a)
     }
+}
+
+fn resolve_svd_path(data: &Value, a: &Value) -> String {
+    if let Some(p) = a["svd_path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return p.to_owned();
+    }
+    for w in data["profile"]["windows"].as_array().into_iter().flatten() {
+        if w["kind"] == "svd" {
+            if let Some(p) = w["state"]["svd_path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return p.to_owned();
+            }
+        }
+    }
+    String::new()
+}
+
+fn svd_list(data: &Value, a: &Value) -> Value {
+    let source = data["source"].as_str().unwrap_or("");
+    let svd_path = resolve_svd_path(data, a);
+    let dev: Value = serde_json::from_str(&crate::svd::load_svd(source, &svd_path))
+        .unwrap_or_else(|_| json!({"ok": false, "error": "SVD 解析失败"}));
+    if dev["ok"] != true {
+        return dev;
+    }
+    let q = a["query"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let include_regs = a["include_registers"] == true;
+    let mut out = Vec::new();
+    for p in dev["peripherals"].as_array().into_iter().flatten() {
+        let pname = p["name"].as_str().unwrap_or("");
+        let pdesc = p["description"].as_str().unwrap_or("");
+        if !q.is_empty()
+            && !pname.to_ascii_lowercase().contains(&q)
+            && !pdesc.to_ascii_lowercase().contains(&q)
+        {
+            continue;
+        }
+        let mut row = json!({
+            "name": pname,
+            "base_address": format!("0x{:08X}", p["base_address"].as_u64().unwrap_or(0)),
+            "description": pdesc,
+            "register_count": p["registers"].as_array().map_or(0, Vec::len),
+        });
+        if include_regs {
+            row["registers"] = json!(p["registers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| json!({
+                    "name": r["name"],
+                    "addr": format!("0x{:08X}", r["addr"].as_u64().unwrap_or(0)),
+                    "access": r["access"],
+                    "read_action": r["read_action"],
+                }))
+                .collect::<Vec<_>>());
+        }
+        out.push(row);
+    }
+    json!({
+        "ok": true,
+        "device": dev["name"],
+        "cpu_name": dev["cpu_name"],
+        "mock": dev["mock"],
+        "count": out.len(),
+        "peripherals": out,
+    })
+}
+
+fn svd_read(data: &Value, a: &Value) -> Value {
+    let source = data["source"].as_str().unwrap_or("");
+    let svd_path = resolve_svd_path(data, a);
+    let dev: Value = serde_json::from_str(&crate::svd::load_svd(source, &svd_path))
+        .unwrap_or_else(|_| json!({"ok": false, "error": "SVD 解析失败"}));
+    if dev["ok"] != true {
+        return dev;
+    }
+    let pname = a["peripheral"].as_str().unwrap_or("").trim();
+    let rname = a["register"].as_str().unwrap_or("").trim();
+    let include_side = a["include_side_effects"] == true;
+    let Some(periph) = dev["peripherals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(pname)))
+    else {
+        return json!({"ok": false, "error": format!("未找到外设: {pname}")});
+    };
+    let Some(reg) = periph["registers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(rname)))
+    else {
+        return json!({"ok": false, "error": format!("未找到寄存器: {pname}.{rname}")});
+    };
+    let access = reg["access"].as_str().unwrap_or("RW");
+    if matches!(access, "WO" | "WO1") {
+        return json!({"ok": false, "error": format!("{pname}.{rname} 为只写寄存器 ({access})")});
+    }
+    let read_action = reg["read_action"].as_str().unwrap_or("");
+    if !read_action.is_empty() && !include_side {
+        return json!({
+            "ok": false,
+            "error": format!("{pname}.{rname} 带有读副作用 ({read_action})，默认跳过；如需读取请传 include_side_effects=true")
+        });
+    }
+    let addr = reg["addr"].as_u64().unwrap_or(0);
+    let demo_vals: Value =
+        serde_json::from_str(&crate::svd::demo_registers(0.25)).unwrap_or(Value::Null);
+    let raw = demo_vals
+        .get(addr.to_string())
+        .and_then(Value::as_u64)
+        .or_else(|| reg["reset_value"].as_u64())
+        .unwrap_or(0);
+    let fields: Vec<Value> = reg["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            let bo = f["bit_offset"].as_u64().unwrap_or(0);
+            let bw = f["bit_width"].as_u64().unwrap_or(1).clamp(1, 64);
+            let mask = if bw >= 64 { u64::MAX } else { (1u64 << bw) - 1 };
+            let fv = (raw >> bo) & mask;
+            let enum_name = f["enums"].get(fv.to_string()).and_then(Value::as_str);
+            json!({
+                "name": f["name"],
+                "bits": if bw <= 1 { format!("[{bo}]") } else { format!("[{}:{bo}]", bo + bw - 1) },
+                "value": fv,
+                "enum": enum_name,
+                "access": f["access"],
+            })
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "simulated": true,
+        "peripheral": periph["name"],
+        "register": reg["name"],
+        "addr": format!("0x{addr:08X}"),
+        "raw": raw,
+        "hex": format!("0x{raw:08X}"),
+        "access": access,
+        "read_action": read_action,
+        "fields": fields,
+    })
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -367,5 +577,34 @@ bad
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn extended_readonly_and_shadow_mcp_tools() {
+        let data = json!({"source":"","profile":{"target":{"device":"STM32F407IG"},"watch":[],"windows":[]},"symbols":[]});
+        let code = Code::default();
+        let svds = call(&data, &code, None, &json!({"name":"ld_list_svd_peripherals","arguments":{"query":"RCC","include_registers":true}})).unwrap();
+        assert_eq!(svds["ok"], true);
+        assert_eq!(svds["count"], 1);
+
+        let cfgr = call(&data, &code, None, &json!({"name":"ld_read_svd_register","arguments":{"peripheral":"RCC","register":"CFGR"}})).unwrap();
+        assert_eq!(cfgr["ok"], true);
+        assert!(cfgr["fields"].as_array().unwrap().iter().any(|f| f["name"] == "SWS" && f["enum"] == "PLL"));
+
+        let dr_skip = call(&data, &code, None, &json!({"name":"ld_read_svd_register","arguments":{"peripheral":"USART1","register":"DR"}})).unwrap();
+        assert_eq!(dr_skip["ok"], false);
+        let dr_ok = call(&data, &code, None, &json!({"name":"ld_read_svd_register","arguments":{"peripheral":"USART1","register":"DR","include_side_effects":true}})).unwrap();
+        assert_eq!(dr_ok["ok"], true);
+
+        let fault = call(&data, &code, None, &json!({"name":"ld_diagnose_fault","arguments":{"scenario":"ufsr_divzero"}})).unwrap();
+        assert_eq!(fault["in_fault"], true);
+
+        let rtt = call(&data, &code, None, &json!({"name":"ld_read_rtt","arguments":{"proto":"justfloat","channels":3}})).unwrap();
+        assert_eq!(rtt["ok"], true);
+        assert_eq!(rtt["stream"].as_array().unwrap().len(), 3);
+
+        let shadow = call(&data, &code, None, &json!({"name":"ld_eval_shadow","arguments":{"mode":"lqr","K":[[1.0,2.0]],"state":[1.0,0.5]}})).unwrap();
+        assert_eq!(shadow["ok"], true);
+        assert_eq!(shadow["output"][0], -2.0);
     }
 }

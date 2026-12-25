@@ -1,3 +1,4 @@
+mod ai_engine;
 #[path = "../../native/src/code.rs"]
 mod code;
 #[path = "../../native/src/dwarf.rs"]

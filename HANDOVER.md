@@ -878,3 +878,8 @@ desktop/src/project.rs 与 Project.qml 支持保存动态指针监视、＋ 手�
 
 desktop/src/fault.rs 迁移 ARM Cortex-M HardFault / BusFault / MemManage / UsageFault 解码器，完整解析 HFSR、CFSR（MMFSR/BFSR/UFSR）、MMFAR/BFAR 地址区域提示、EXC_RETURN 主/线程栈与 FPU 帧标志及压栈上下文，并复用 native/src/code.rs 将 PC/LR 映射回 ELF 函数与源码行号，内置 6 种模拟故障场景（不含真机停核与复位）。desktop/src/FaultDialog.qml 接入顶栏「故障诊断」弹窗并支持复制完整诊断报告。
 desktop/src/watch.rs 新增 coalesce_read_blocks 与 Plan::sample_coalesced（按 32 位对齐合并间隔 ≤64B、跨度 ≤256B 的静态监视区间，减少 SWD/USB 往返次数），desktop/src/jlink.rs 已切换至合并读取。已通过 65 项 Rust 单测、Clippy、probe-rs 编译检查及 LIVEDEBUG_SMOKE_FAULT=1 离屏 QML 验证。
+
+## Rust 迁移进度补充 · MCP 扩展工具与安全影子控制引擎
+
+desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/triangle/step/chirp 信号发生器、LQR 矩阵控制律、多层 MLP 前向推理，全链路硬限幅且绝不写入目标内存）。desktop/src/mcp.rs 与 desktop/src/mcp/live/wave.rs 将 Rust MCP 从 6 个只读工具扩展至 12 个，新增 ld_list_svd_peripherals、ld_read_svd_register（默认跳过 readAction 读副作用）、ld_diagnose_fault、ld_read_rtt、ld_eval_shadow 以及实时模式下的 ld_fit_curve（复用 8 模型拟合）。
+已通过 67 项 Rust 单测、Clippy、probe-rs 特性编译检查、跨进程 --mcp --monitor=demo 端到端工具验证以及 164 项 Python 回归测试。当前已完成全部核心非 UI 功能与 7 类工作区窗口（wave/pose/xy/fft/svd/mem/rtt）的 Rust 只读/模拟迁移；剩余工作集中在 UI 主题与毛玻璃外壳、真机高刷/写入/多探针授权实测及打包发布（完成前保持在 feature/rust-qml，不合并 main）。
