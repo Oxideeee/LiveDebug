@@ -12,10 +12,11 @@ ApplicationWindow {
     readonly property var activeChannels: dynamicChannels !== null ? dynamicChannels : Array.from(channels)
     property bool inPlaceConnected: false
     property bool cliDisconnected: false
+    property int channelEpoch: 0
     readonly property var names: activeChannels.map(n => n.replace(/^\[模拟\] /,""))
-    readonly property var magnitudes: { const _t = tick; return Array.from(recording.magnitudeNames()) }
+    readonly property var magnitudes: { const _e = channelEpoch; const _c = activeChannels.length; return Array.from(recording.magnitudeNames()) }
     readonly property var waveNames: names.concat(magnitudes)
-    readonly property real archiveEnd: { const frame=tick; return recording.archiveEnd() }
+    readonly property real archiveEnd: { const frame = slowTick; return recording.archiveEnd() }
     readonly property bool cliLiveSession: !inPlaceConnected && !cliDisconnected && channels.length > 0 && recording.isLive()
     readonly property bool connected: inPlaceConnected || cliLiveSession
     readonly property bool replay: !inPlaceConnected && !cliDisconnected && channels.length > 0 && !recording.isLive()
@@ -103,16 +104,26 @@ ApplicationWindow {
         onTriggered: root.advance(Date.now())
     }
     property int tick: 0
+    property int slowTick: 0
+    property int statusTick: 0
     property real fraction: replay ? 0 : 1
     property string failure: ""
+    function bumpAllTicks() {
+        ++root.tick
+        ++root.slowTick
+        ++root.statusTick
+    }
     Timer {
-        interval: Math.max(8, Math.min(1000, Math.round(1000 / Math.max(1, Math.min(125, Number(Theme.config.wave_max_hz || 60))))))
+        // Cap live UI paint timer at monitor-friendly 60 Hz (16 ms) while pump() drains up to 16k frames/tick.
+        interval: Math.max(16, Math.min(1000, Math.round(1000 / Math.max(1, Math.min(60, Number(Theme.config.wave_max_hz || 60))))))
         repeat: true
         running: root.collecting
         onTriggered: {
             root.failure = root.recording.pump()
             if (root.failure) root.collecting = false
             ++root.tick
+            if ((root.tick & 3) === 0) ++root.slowTick
+            if ((root.tick % 12) === 0) ++root.statusTick
             ++root.frameCounter
             root.syncReview()
         }
@@ -162,7 +173,8 @@ ApplicationWindow {
         const res = root.recording.updateLiveWatches(buildLiveProjectJson())
         if (res.ok) {
             root.dynamicChannels = Array.from(res.channels || [])
-            ++root.tick
+            ++root.channelEpoch
+            root.bumpAllTicks()
         } else if (res.error) {
             root.notice = "更新监视列表失败 · " + res.error
         }
@@ -210,7 +222,8 @@ ApplicationWindow {
         root.collecting = !!autoRun
         root.failure = ""
         root.followLatest()
-        ++root.tick
+        ++root.channelEpoch
+        root.bumpAllTicks()
         const tag = mode === "demo" ? "Mock" : (resetAfter ? "Reset" : "Attach")
         root.notice = "已连接 · " + tag + (autoRun ? "" : "（点击 ▶ 运行 开始采集）")
         return true
@@ -227,7 +240,8 @@ ApplicationWindow {
         root.failure = ""
         root.inPlaceConnected = false
         root.cliDisconnected = true
-        ++root.tick
+        ++root.channelEpoch
+        root.bumpAllTicks()
         root.notice = "已断开"
     }
     function loadElfOnly(path) {
@@ -566,6 +580,7 @@ ApplicationWindow {
             root.targetPollMs = st.poll_ms
             root.autoReloadElf = st.auto_reload_elf
             root.adaptivePollPace = st.adaptive_poll_pace !== false
+            if (root.inPlaceConnected) root.recording.setLivePace(root.targetPollMs, root.adaptivePollPace)
             if (elfChanged) root.loadElfOnly(st.elf)
             else root.notice = "已更新目标配置 · " + root.targetDevice + " (" + root.targetSpeedKhz + " kHz)"
         }
@@ -655,7 +670,7 @@ ApplicationWindow {
             hudCapsule.savedX = 18; hudCapsule.savedY = 120
             root.auditHoverForced = true
             root.fraction = 0.55
-            ++root.tick
+            root.bumpAllTicks()
             return
         }
         if (name === "05_symbol_palette") {
@@ -679,7 +694,7 @@ ApplicationWindow {
             hudCapsule.collapsed = false
             hudCapsule.savedX = 18; hudCapsule.savedY = 110
             hudCapsule.expandedMap = ({ "VQF_INS": true })
-            ++root.tick
+            root.bumpAllTicks()
             return
         }
         if (name === "07_xy_drawer") {
@@ -2404,7 +2419,7 @@ ApplicationWindow {
                         topbarRow.hardwarePaused = false
                         root.collecting = true
                         root.exitTimeMachine(true)
-                        ++root.tick
+                        root.bumpAllTicks()
                         root.notice = "采集中"
                     }
                 }
@@ -2444,7 +2459,7 @@ ApplicationWindow {
                         topbarRow.hardwarePaused = false
                         root.recording.run(false)
                         if (root.recording.duration() > 0.002) root.tmBarVisible = true
-                        ++root.tick
+                        root.bumpAllTicks()
                         root.notice = "已停止采集（保持探针连接）"
                     }
                 }
@@ -3490,7 +3505,7 @@ ApplicationWindow {
                                 onVisibleChanged: if (visible) requestPaint()
                                 Connections {
                                     target: root
-                                    function onTickChanged() { if (trajectory.visible) trajectory.requestPaint() }
+                                    function onSlowTickChanged() { if (trajectory.visible) trajectory.requestPaint() }
                                     function onFractionChanged() { if (trajectory.visible) trajectory.requestPaint() }
                                 }
                                 Connections {
@@ -4113,25 +4128,47 @@ ApplicationWindow {
                                 visible: body.wave
                                 anchors.fill: parent
                                 z: 5
+                                property string lastPaintedAxisSig: ""
+                                function axisSignature() {
+                                    const ax = body.scales.axes
+                                    let sig = body.panes + "|" + body.bound.length
+                                    for (let p = 0; p < body.panes; ++p) {
+                                        const a = ax[p]
+                                        if (a) sig += "|" + root.fmtAxisTick(a.lo, a.hi - a.lo) + ":" + root.fmtAxisTick(a.hi, a.hi - a.lo)
+                                    }
+                                    return sig
+                                }
+                                function requestSmartPaint(force) {
+                                    if (!waveOverlay.visible) return
+                                    const sig = axisSignature()
+                                    if (force || sig !== lastPaintedAxisSig || root.browsing) {
+                                        lastPaintedAxisSig = sig
+                                        waveOverlay.requestPaint()
+                                    }
+                                }
                                 Connections {
                                     target: root
-                                    function onTickChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
+                                    function onSlowTickChanged() {
+                                        if (!waveOverlay.visible) return
+                                        if (timeline.marks.length > 0 || waveMouse.containsMouse || root.browsing)
+                                            waveOverlay.requestPaint()
+                                    }
                                     function onFractionChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
                                     function onBrowsingChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
                                 }
                                 Connections {
                                     target: body
-                                    function onScalesChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
-                                    function onPanesChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
+                                    function onScalesChanged() { waveOverlay.requestSmartPaint(false) }
+                                    function onPanesChanged() { waveOverlay.requestSmartPaint(true) }
                                 }
                                 Connections {
                                     target: timeline
-                                    function onZoomChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
-                                    function onPanChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
-                                    function onMarksChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
+                                    function onZoomChanged() { waveOverlay.requestSmartPaint(true) }
+                                    function onPanChanged() { waveOverlay.requestSmartPaint(true) }
+                                    function onMarksChanged() { waveOverlay.requestSmartPaint(true) }
                                 }
-                                onWidthChanged: if (visible) requestPaint()
-                                onHeightChanged: if (visible) requestPaint()
+                                onWidthChanged: if (visible) requestSmartPaint(true)
+                                onHeightChanged: if (visible) requestSmartPaint(true)
                                 onPaint: {
                                     const c = getContext("2d")
                                     c.clearRect(0, 0, width, height)
@@ -4846,7 +4883,11 @@ ApplicationWindow {
                                 }
                                 Connections {
                                     target: root
-                                    function onTickChanged() { if (scene.visible) scene.requestPaint() }
+                                    function onTickChanged() {
+                                        if (!scene.visible) return
+                                        if (root.collecting && root.targetPollMs <= 1.0 && (root.tick & 1) !== 0) return
+                                        scene.requestPaint()
+                                    }
                                     function onFractionChanged() { if (scene.visible) scene.requestPaint() }
                                 }
                                 onVisibleChanged: if (visible) requestPaint()
@@ -5731,7 +5772,7 @@ ApplicationWindow {
                                             spacing: 4
                                             PillButton {
                                                 compact: true; variant: "ghost"; text: "清空数据"
-                                                onClicked: { root.recording.clearSamples(); ++root.tick; root.notice = "已清空波形数据" }
+                                                onClicked: { root.recording.clearSamples(); root.bumpAllTicks(); root.notice = "已清空波形数据" }
                                             }
                                             PillButton {
                                                 compact: true; variant: "ghost"; text: "重置视角"
@@ -5836,7 +5877,7 @@ ApplicationWindow {
                     symbols: root.liveSymbols
                     live: root.live
                     hardwareConnected: (root.inPlaceConnected && root.targetProbe !== "mock") || (!root.inPlaceConnected && root.recording.isHardware())
-                    tick: root.tick
+                    tick: root.slowTick
                     formats: root.formats
                     typeFormatter: w => root.typeLabel(w)
                     windowBadgesFor: varName => {
@@ -5969,7 +6010,7 @@ ApplicationWindow {
                     onRemoveRequested: w => root.removeWatchEntry(w)
                     onClearPlotsRequested: {
                         root.recording.clearSamples()
-                        ++root.tick
+                        root.bumpAllTicks()
                         root.notice = "已清空采样历史"
                     }
                     onImportCsvRequested: csvImportDialog.open()
@@ -6136,8 +6177,8 @@ ApplicationWindow {
             color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.border }
             readonly property color tmAccent: Theme.isDark ? "#C084FC" : "#7C3AED"
-            readonly property real curTime: { const _t = root.tick; return root.recording.start() + root.recording.duration() * root.fraction }
-            readonly property real endTime: { const _t = root.tick; return root.recording.start() + root.recording.duration() }
+            readonly property real curTime: { if (!tmBar.visible) return 0; const _t = root.slowTick; return root.recording.start() + root.recording.duration() * root.fraction }
+            readonly property real endTime: { if (!tmBar.visible) return 0; const _t = root.slowTick; return root.recording.start() + root.recording.duration() }
             RowLayout {
                 anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
                 spacing: 8
@@ -6318,8 +6359,8 @@ ApplicationWindow {
                     font.pixelSize: 11
                     color: Theme.muted
                     text: {
-                        const _t = root.tick
-                        const fps = root.collecting ? Math.max(10, Math.min(120, root.uiFps * 2)) : root.uiFps
+                        const _t = root.statusTick
+                        const fps = root.collecting ? Math.max(1, Math.min(120, root.uiFps)) : root.uiFps
                         if (!root.live) return "FPS " + fps + " · 0 Hz"
                         const hz = Math.round(root.recording.rate())
                         const blks = root.recording.swdBlocks()

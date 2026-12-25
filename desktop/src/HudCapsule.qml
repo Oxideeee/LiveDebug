@@ -457,9 +457,10 @@ Rectangle {
                     color: rowHover.hovered ? Theme.withAlpha(Theme.hover, 0.72) : "transparent"
                     HoverHandler { id: rowHover }
 
-                    // Poll struct raw hex and expanded child values every 3rd tick (~10Hz) for 1:1 Python live preview
+                    // Poll struct raw hex and expanded child values every 3rd slowTick (~5Hz, non-blocking async cache)
                     readonly property int liveBucket: Math.floor(hud.tick / 3)
                     readonly property string valText: {
+                        if (hud.collapsed) return ""
                         if (!hud.live) return hud.typeFormatter(w)
                         if (isRoot) {
                             const _t = hud.tick

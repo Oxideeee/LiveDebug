@@ -12,6 +12,11 @@ pub enum ProbeOp {
         len: usize,
         reply: Sender<Result<Vec<u8>, String>>,
     },
+    ReadMemAsync {
+        addr: u32,
+        len: usize,
+        done: Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>,
+    },
     WriteMem {
         addr: u32,
         data: Vec<u8>,
@@ -35,6 +40,7 @@ pub enum ProbeOp {
 enum Command {
     Run(u64),
     SwapGeneration(u64),
+    SetPollMs(f64),
     Stop,
     StopAndConfirm,
     Pause,
@@ -73,6 +79,9 @@ impl Stream {
                 ProbeOp::ReadMem { reply, .. } => {
                     let _ = reply.send(Err("offline or demo stream".into()));
                 }
+                ProbeOp::ReadMemAsync { done, .. } => {
+                    done(Err("offline or demo stream".into()));
+                }
                 ProbeOp::WriteMem { reply, .. }
                 | ProbeOp::Halt { reply }
                 | ProbeOp::Resume { reply }
@@ -85,7 +94,7 @@ impl Stream {
             },
             true,
             false,
-            poll_ms.clamp(0.2, 5000.0),
+            poll_ms.clamp(0.1, 5000.0),
             start_running,
         )
     }
@@ -96,6 +105,9 @@ impl Stream {
             |op| match op {
                 ProbeOp::ReadMem { reply, .. } => {
                     let _ = reply.send(Err("probe side-channel unavailable".into()));
+                }
+                ProbeOp::ReadMemAsync { done, .. } => {
+                    done(Err("probe side-channel unavailable".into()));
                 }
                 ProbeOp::WriteMem { reply, .. }
                 | ProbeOp::Halt { reply }
@@ -145,76 +157,122 @@ impl Stream {
     fn worker_with_ops(
         mut sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
         mut on_op: impl FnMut(ProbeOp) + Send + 'static,
-        paced: bool,
+        mut paced: bool,
         hardware: bool,
-        poll_ms: f64,
+        mut poll_ms: f64,
         start_running: bool,
     ) -> Self {
         let (commands, control) = mpsc::channel::<Command>();
-        let (tx, frames) = mpsc::sync_channel(2048);
+        let (tx, frames) = mpsc::sync_channel(16384);
         let worker = thread::spawn(move || {
             let mut generation = if start_running { 1u64 } else { 0u64 };
             let mut paused = false;
             let mut paused_at: Option<Instant> = None;
             let mut paused_total = Duration::ZERO;
             let mut start = Instant::now();
-            loop {
+            'outer: loop {
                 let idle = generation == 0 || paused;
-                let command = if idle {
+                if idle {
                     match control.recv() {
-                        Ok(cmd) => Some(cmd),
-                        Err(_) => break,
-                    }
-                } else {
-                    control.try_recv().ok()
-                };
-                match command {
-                    Some(Command::Run(id)) => {
-                        generation = id;
-                        paused = false;
-                        paused_at = None;
-                        paused_total = Duration::ZERO;
-                        start = Instant::now();
-                    }
-                    Some(Command::SwapGeneration(id)) => {
-                        generation = id;
-                    }
-                    Some(Command::Stop) => {
-                        generation = 0;
-                        paused = false;
-                        paused_at = None;
-                        continue;
-                    }
-                    Some(Command::StopAndConfirm) => {
-                        generation = 0;
-                        paused = false;
-                        paused_at = None;
-                        if tx.send(Ok((0, 0., vec![]))).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    Some(Command::Pause) => {
-                        if !paused {
-                            paused = true;
-                            paused_at = Some(Instant::now());
-                        }
-                        continue;
-                    }
-                    Some(Command::Unpause) => {
-                        if paused {
-                            if let Some(at) = paused_at.take() {
-                                paused_total += at.elapsed();
+                        Ok(cmd) => match cmd {
+                            Command::Run(id) => {
+                                generation = id;
+                                paused = false;
+                                paused_at = None;
+                                paused_total = Duration::ZERO;
+                                start = Instant::now();
                             }
+                            Command::SwapGeneration(id) => {
+                                generation = id;
+                            }
+                            Command::SetPollMs(ms) => {
+                                poll_ms = ms;
+                                paced = ms > 0.0;
+                            }
+                            Command::Stop => {
+                                generation = 0;
+                                paused = false;
+                                paused_at = None;
+                            }
+                            Command::StopAndConfirm => {
+                                generation = 0;
+                                paused = false;
+                                paused_at = None;
+                                if tx.send(Ok((0, 0., vec![]))).is_err() {
+                                    break 'outer;
+                                }
+                            }
+                            Command::Pause => {
+                                if !paused {
+                                    paused = true;
+                                    paused_at = Some(Instant::now());
+                                }
+                            }
+                            Command::Unpause => {
+                                if paused {
+                                    if let Some(at) = paused_at.take() {
+                                        paused_total += at.elapsed();
+                                    }
+                                    paused = false;
+                                }
+                            }
+                            Command::Op(op) => {
+                                on_op(op);
+                            }
+                        },
+                        Err(_) => break 'outer,
+                    }
+                    continue;
+                }
+                // Drain all pending side-channel commands before polling the next sample so
+                // high-rate unpaced loops never starve Stop/Pause/ReadMem/HUD preview requests.
+                while let Ok(cmd) = control.try_recv() {
+                    match cmd {
+                        Command::Run(id) => {
+                            generation = id;
                             paused = false;
+                            paused_at = None;
+                            paused_total = Duration::ZERO;
+                            start = Instant::now();
                         }
-                        continue;
+                        Command::SwapGeneration(id) => {
+                            generation = id;
+                        }
+                        Command::SetPollMs(ms) => {
+                            poll_ms = ms;
+                            paced = ms > 0.0;
+                        }
+                        Command::Stop => {
+                            generation = 0;
+                            paused = false;
+                            paused_at = None;
+                        }
+                        Command::StopAndConfirm => {
+                            generation = 0;
+                            paused = false;
+                            paused_at = None;
+                            if tx.send(Ok((0, 0., vec![]))).is_err() {
+                                break 'outer;
+                            }
+                        }
+                        Command::Pause => {
+                            if !paused {
+                                paused = true;
+                                paused_at = Some(Instant::now());
+                            }
+                        }
+                        Command::Unpause => {
+                            if paused {
+                                if let Some(at) = paused_at.take() {
+                                    paused_total += at.elapsed();
+                                }
+                                paused = false;
+                            }
+                        }
+                        Command::Op(op) => {
+                            on_op(op);
+                        }
                     }
-                    Some(Command::Op(op)) => {
-                        on_op(op);
-                        continue;
-                    }
-                    None => {}
                 }
                 if generation == 0 || paused {
                     continue;
@@ -266,6 +324,26 @@ impl Stream {
             hardware,
             error: String::new(),
         }
+    }
+    pub fn set_poll_ms(&self, poll_ms: f64) {
+        let clamped = if self.hardware {
+            poll_ms.clamp(0.0, 5000.0)
+        } else {
+            poll_ms.clamp(0.1, 5000.0)
+        };
+        let _ = self.commands.send(Command::SetPollMs(clamped));
+    }
+    pub fn read_mem_async(
+        &self,
+        addr: u32,
+        len: usize,
+        done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static,
+    ) {
+        let _ = self.commands.send(Command::Op(ProbeOp::ReadMemAsync {
+            addr,
+            len,
+            done: Box::new(done),
+        }));
     }
     pub fn set_running(&mut self, run: bool) {
         if self.hardware && self.paused {

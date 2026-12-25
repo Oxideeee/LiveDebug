@@ -17,6 +17,8 @@ pub struct Plan {
     pub device: String,
     pub regions: Vec<Region>,
     pub names: Vec<String>,
+    cached_blocks: Vec<ReadBlock>,
+    scratch: Vec<u8>,
 }
 
 pub fn is_valid_pointer_addr(addr: u32) -> bool {
@@ -95,6 +97,8 @@ impl Plan {
             device,
             regions: vec![],
             names: vec![],
+            cached_blocks: vec![],
+            scratch: vec![],
         };
         let symbols = data["symbols"].as_array().ok_or("missing ELF symbols")?;
         for w in profile["watch"].as_array().ok_or("missing watch list")? {
@@ -205,7 +209,24 @@ impl Plan {
                 deref_offsets,
             )?;
         }
+        plan.rebuild_blocks();
         Ok(plan)
+    }
+    pub fn rebuild_blocks(&mut self) {
+        self.cached_blocks = coalesce_read_blocks(&self.regions, 64, 256);
+        let max_len = self.cached_blocks.iter().map(|b| b.len).max().unwrap_or(0);
+        if self.scratch.len() < max_len {
+            self.scratch.resize(max_len, 0);
+        }
+    }
+    pub fn swd_block_count(&self) -> u32 {
+        if self.regions.is_empty() {
+            return 0;
+        }
+        if !self.cached_blocks.is_empty() {
+            return self.cached_blocks.len() as u32;
+        }
+        coalesce_read_blocks(&self.regions, 64, 256).len() as u32
     }
     #[cfg(feature = "probe-rs")]
     fn push(
@@ -281,22 +302,31 @@ impl Plan {
         });
         Ok(())
     }
-    /// Sample static watches using 32-bit aligned contiguous block coalescing (#1) plus
-    /// per-cycle dynamic pointer chasing. Used by real SWD backends (`jlink.rs`) to cut USB round trips.
+    /// Sample static watches using pre-coalesced 32-bit aligned contiguous blocks (#1) plus
+    /// per-cycle dynamic pointer chasing, avoiding per-sample heap allocations at high rates.
     pub fn sample_coalesced(
         &mut self,
         mut read: impl FnMut(u32, &mut [u8]) -> Result<(), String>,
     ) -> Result<Vec<f64>, String> {
-        let blocks = coalesce_read_blocks(&self.regions, 64, 256);
-        let mut scratch = Vec::new();
-        for block in &blocks {
-            scratch.resize(block.len, 0);
-            read(block.start, &mut scratch)?;
+        if self.cached_blocks.is_empty()
+            && self
+                .regions
+                .iter()
+                .any(|r| r.deref_offsets.is_empty() && !r.bytes.is_empty())
+        {
+            self.rebuild_blocks();
+        }
+        for block in &self.cached_blocks {
+            if self.scratch.len() < block.len {
+                self.scratch.resize(block.len, 0);
+            }
+            let buf = &mut self.scratch[..block.len];
+            read(block.start, buf)?;
             for &(idx, off) in &block.members {
                 let len = self.regions[idx].bytes.len();
                 self.regions[idx]
                     .bytes
-                    .copy_from_slice(&scratch[off..off + len]);
+                    .copy_from_slice(&buf[off..off + len]);
             }
         }
         let mut frame = Vec::with_capacity(self.names.len());
@@ -384,6 +414,7 @@ impl Plan {
         }
         Ok(())
     }
+    #[cfg(any(test, feature = "probe-rs"))]
     pub fn sample(
         &mut self,
         mut read: impl FnMut(u32, &mut [u8]) -> Result<(), String>,
@@ -476,61 +507,33 @@ impl Plan {
         if self.regions.is_empty() {
             return Ok(vec![]);
         }
-        let types: Vec<_> = self
-            .regions
-            .iter()
-            .map(|r| {
-                (
-                    r.width,
-                    r.dtype.clone(),
-                    r.bit_offset,
-                    r.bit_size,
-                    r.deref_offsets.len(),
-                )
-            })
-            .collect();
-        let mut formats = types.iter();
-        let mut index = 0;
-        let mut pending_hops = 0usize;
-        let mut reading_leaf = false;
-        let mut cur_meta: Option<&(usize, String, u8, u8, usize)> = None;
-        self.sample(|_, bytes| {
-            if !reading_leaf && pending_hops == 0 {
-                let meta = formats.next().unwrap();
-                cur_meta = Some(meta);
-                if meta.4 > 0 {
-                    pending_hops = meta.4;
-                    reading_leaf = true;
-                }
-            }
-            if pending_hops > 0 {
-                pending_hops -= 1;
-                bytes.copy_from_slice(&0x2000_1000u32.to_le_bytes());
-                return Ok(());
-            }
-            reading_leaf = false;
-            let (width, dtype, bit_offset, bit_size, _) = cur_meta.unwrap();
-            if *bit_size > 0 {
-                let span = 1u64 << (*bit_size).min(5);
+        let mut frame = Vec::with_capacity(self.names.len());
+        let mut index = 0usize;
+        for region in &mut self.regions {
+            if region.bit_size > 0 {
+                let span = 1u64 << region.bit_size.min(5);
                 let raw = ((t * 2. + index as f64).floor() as u64) % span;
                 index += 1;
-                let packed = (raw << *bit_offset) as u32;
-                bytes.copy_from_slice(&packed.to_le_bytes()[..*width]);
-                return Ok(());
-            }
-            for cell in bytes.chunks_exact_mut(*width) {
-                let value = (t * 6. + index as f64).sin();
-                index += 1;
-                match dtype.as_str() {
-                    "f32" => cell.copy_from_slice(&(value as f32).to_le_bytes()),
-                    "f64" => cell.copy_from_slice(&value.to_le_bytes()),
-                    _ => cell.copy_from_slice(
-                        &(((value + 1.) * 60.) as u32).to_le_bytes()[..*width],
-                    ),
+                let packed = (raw << region.bit_offset) as u32;
+                let w = region.width;
+                region.bytes[..w].copy_from_slice(&packed.to_le_bytes()[..w]);
+            } else {
+                let w = region.width;
+                for cell in region.bytes.chunks_exact_mut(w) {
+                    let value = (t * 6. + index as f64).sin();
+                    index += 1;
+                    match region.dtype.as_str() {
+                        "f32" => cell.copy_from_slice(&(value as f32).to_le_bytes()),
+                        "f64" => cell.copy_from_slice(&value.to_le_bytes()),
+                        _ => cell.copy_from_slice(
+                            &(((value + 1.) * 60.) as u32).to_le_bytes()[..w],
+                        ),
+                    }
                 }
             }
-            Ok(())
-        })
+            Self::decode_region(region, &mut frame)?;
+        }
+        Ok(frame)
     }
     pub fn demo(mut self) -> crate::recording::Recording {
         use crate::{recording::Recording, stream::Stream};
@@ -543,6 +546,8 @@ impl Plan {
             device,
             regions: vec![],
             names: vec![],
+            cached_blocks: vec![],
+            scratch: vec![],
         };
         for a in addresses {
             if a % 4 != 0 {
@@ -550,6 +555,7 @@ impl Plan {
             }
             plan.push(&format!("0x{a:08X}"), a, "u32", 1, 4)?;
         }
+        plan.rebuild_blocks();
         Ok(plan)
     }
     pub fn validate_swd(&self) -> Result<(), String> {

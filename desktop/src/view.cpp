@@ -175,6 +175,7 @@ public:
         return res;
     }
     Q_INVOKABLE void disconnectInPlace() { data.disconnect_in_place(); }
+    Q_INVOKABLE void setLivePace(double pollMs, bool adaptivePace) { data.set_live_pace(pollMs, adaptivePace); }
     Q_INVOKABLE QVariantMap updateLiveWatches(const QString &projectJson) {
         QVariantMap res;
         try {
@@ -406,13 +407,17 @@ public:
         return data ? text(data->cursor(index, scale, offset, fraction)) : QString();
     }
     void refresh() {
-        if (!data || width() < 1) return;
-        auto samples = axis.empty() ? data->points(index, int(width()), scale, offset)
-            : data->scaled_points(index, int(width()), scale, offset, rust::Slice<const double>(axis.data(), axis.size()));
+        const double w = width();
+        if (!data || w < 1) return;
+        const double h = height();
+        auto samples = axis.empty() ? data->points(index, int(w), scale, offset)
+            : data->scaled_points(index, int(w), scale, offset, rust::Slice<const double>(axis.data(), axis.size()));
+        if (samples.empty() && line.isEmpty()) return;
         line.clear();
+        line.reserve(step ? int(samples.size()) * 2 : int(samples.size()));
         for (auto p : samples) {
-            if (step && !line.isEmpty()) line << QPointF(p.x * width(), line.last().y());
-            line << QPointF(p.x * width(), p.y * height());
+            if (step && !line.isEmpty()) line << QPointF(p.x * w, line.last().y());
+            line << QPointF(p.x * w, p.y * h);
         }
         update();
     }

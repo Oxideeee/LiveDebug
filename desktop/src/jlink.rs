@@ -8,7 +8,36 @@ use crate::{
 use libloading::Library;
 use serde_json::json;
 use std::ffi::{c_char, CString};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Lock-free single-slot plan swapper so the high-rate J-Link worker thread owns its
+/// active `Plan` locally without holding any mutex during SWD USB reads.
+pub struct PlanSlot {
+    dirty: AtomicBool,
+    pending: Mutex<Option<Plan>>,
+}
+
+impl PlanSlot {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            dirty: AtomicBool::new(false),
+            pending: Mutex::new(None),
+        })
+    }
+    pub fn replace(&self, plan: Plan) {
+        *self.pending.lock().unwrap() = Some(plan);
+        self.dirty.store(true, Ordering::Release);
+    }
+    #[inline]
+    pub fn poll_into(&self, active: &mut Plan) {
+        if self.dirty.swap(false, Ordering::Acquire) {
+            if let Some(next) = self.pending.lock().unwrap().take() {
+                *active = next;
+            }
+        }
+    }
+}
 
 static ACTIVE_JLINK_SERIAL: AtomicU32 = AtomicU32::new(0);
 
@@ -271,6 +300,11 @@ impl Link {
                 let res = self.read_exact(addr, &mut buf).map(|_| buf);
                 let _ = reply.send(res);
             }
+            ProbeOp::ReadMemAsync { addr, len, done } => {
+                let mut buf = vec![0u8; len.clamp(1, 4096)];
+                let res = self.read_exact(addr, &mut buf).map(|_| buf);
+                done(res);
+            }
             ProbeOp::WriteMem { addr, data, reply } => {
                 let _ = reply.send(self.write_exact(addr, &data));
             }
@@ -348,51 +382,56 @@ pub fn validate(plan: &Plan, serial: &str) -> Result<u32, String> {
         .ok_or_else(|| "expected numeric J-Link serial".to_owned())
 }
 
+pub struct DynamicConfig<'a> {
+    pub serial: &'a str,
+    pub device: &'a str,
+    pub speed_khz: u32,
+    pub poll_ms: f64,
+    pub adaptive_pace: bool,
+    pub start_running: bool,
+}
+
 /// Connect a live single-window J-Link stream whose watch `Plan` can be hot-swapped while connected.
 pub fn connect_dynamic(
-    plan: std::sync::Arc<std::sync::Mutex<Plan>>,
-    serial: &str,
-    device: &str,
-    speed_khz: u32,
-    poll_ms: f64,
-    adaptive_pace: bool,
-    start_running: bool,
+    mut active_plan: Plan,
+    plan_slot: Arc<PlanSlot>,
+    cfg: DynamicConfig<'_>,
 ) -> Result<Stream, String> {
-    let sn = serial
+    let sn = cfg
+        .serial
         .trim()
         .parse::<u32>()
         .ok()
         .filter(|s| *s > 0)
         .ok_or_else(|| "需要有效的 J-Link USB 序列号".to_owned())?;
-    let dev = sanitize_device(device);
-    let khz = speed_khz.clamp(100, 50000);
+    let dev = sanitize_device(cfg.device);
+    let khz = cfg.speed_khz.clamp(100, 50000);
     // Open synchronously before returning so connection errors surface immediately in the UI.
     let link = Link::open(sn, &dev, khz)?;
-    let session = std::sync::Arc::new(std::sync::Mutex::new(link));
+    let session = Arc::new(Mutex::new(link));
     let sample_sess = session.clone();
     let op_sess = session;
-    let effective_poll_ms = if adaptive_pace && poll_ms <= 0.15 {
+    let effective_poll_ms = if cfg.adaptive_pace && cfg.poll_ms <= 0.15 {
         0.0
     } else {
-        poll_ms.clamp(0.1, 5000.0)
+        cfg.poll_ms.clamp(0.1, 5000.0)
     };
     Ok(Stream::hardware_paced_with_start(
         move |_| {
-            let mut p = plan.lock().unwrap();
-            if p.regions.is_empty() {
-                drop(p);
+            plan_slot.poll_into(&mut active_plan);
+            if active_plan.regions.is_empty() {
                 std::thread::sleep(std::time::Duration::from_millis(8));
                 return Ok(vec![]);
             }
             let link = sample_sess.lock().unwrap();
-            p.sample_coalesced(|addr, out| link.read_exact(addr, out))
+            active_plan.sample_coalesced(|addr, out| link.read_exact(addr, out))
         },
         move |op| {
             let link = op_sess.lock().unwrap();
             link.handle_op(op);
         },
         effective_poll_ms,
-        start_running,
+        cfg.start_running,
     ))
 }
 
@@ -427,6 +466,9 @@ pub fn monitor(mut plan: Plan, serial: &str) -> Result<Recording, String> {
                 match op {
                     ProbeOp::ReadMem { reply, .. } => {
                         let _ = reply.send(Err("J-Link 未连接".into()));
+                    }
+                    ProbeOp::ReadMemAsync { done, .. } => {
+                        done(Err("J-Link 未连接".into()));
                     }
                     ProbeOp::WriteMem { reply, .. }
                     | ProbeOp::Halt { reply }
@@ -546,4 +588,54 @@ fn real_hardware_readonly_smoke() {
     eprintln!("Real SCB Fault check: summary={}, vect={}", fault["summary"], fault["vect_name"]);
     assert_eq!(fault["ok"], true);
     assert_eq!(fault["in_fault"], false);
+    drop(rec);
+
+    // Verify 10,000 Hz (poll_ms = 0.10, adaptive_pace = true) unpaced max-rate UI latency:
+    // swd_blocks() & read_raw_hex() must NEVER stall the UI thread while J-Link runs flat-out.
+    let mut live_rec = Recording::default();
+    let chs = live_rec
+        .connect_in_place(
+            &format!("jlink:{serial}"),
+            &doc.to_string(),
+            4000,
+            0.10,
+            true,
+            true,
+        )
+        .expect("connect_in_place 10kHz");
+    assert!(!chs.is_empty());
+    let mut max_ui_frame_ms = 0.0_f64;
+    let mut got_hex = String::new();
+    for tick in 0..45 {
+        let t0 = std::time::Instant::now();
+        let err = live_rec.pump();
+        assert!(err.is_empty(), "10kHz pump error: {err}");
+        let blks = live_rec.swd_blocks();
+        assert!(blks >= 1);
+        let hex = live_rec.read_raw_hex(0x2000_0000, 8);
+        if !hex.is_empty() {
+            got_hex = hex;
+        }
+        for i in 0..chs.len() {
+            let _ = live_rec.bounds(i, 1.0, 0.0, false);
+            let _ = live_rec.scaled_points(i, 1440, 1.0, 0.0, &[-10.0, 10.0]);
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if tick >= 2 {
+            max_ui_frame_ms = max_ui_frame_ms.max(elapsed_ms);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    let hz_10k = live_rec.rate();
+    eprintln!(
+        "10kHz hardware UI loop: rate={hz_10k:.1} Hz, max_ui_frame={max_ui_frame_ms:.3} ms, async_hex={got_hex}"
+    );
+    assert!(hz_10k > 500.0, "expected high-speed SWD sampling, got {hz_10k}");
+    assert!(
+        max_ui_frame_ms < 5.0,
+        "UI frame must not stall during 10kHz sampling, got {max_ui_frame_ms:.3} ms"
+    );
+    assert_eq!(got_hex.len(), 16, "async HUD hex cache must populate cleanly");
+    live_rec.set_live_pace(5.0, false);
+    live_rec.disconnect_in_place();
 }

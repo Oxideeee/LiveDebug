@@ -204,6 +204,9 @@ impl Magnitude {
         }
     }
 }
+type HexCacheMap =
+    std::collections::HashMap<(u32, u32), (std::time::Instant, bool, String)>;
+
 #[derive(Default)]
 pub struct Recording {
     pub keep_history: bool,
@@ -211,7 +214,9 @@ pub struct Recording {
     capture: Option<Capture>,
     trail_history: f64,
     stream: Option<crate::stream::Stream>,
-    live_plan: Option<std::sync::Arc<std::sync::Mutex<crate::watch::Plan>>>,
+    live_plan_slot: Option<std::sync::Arc<crate::jlink::PlanSlot>>,
+    swd_block_count: u32,
+    hex_cache: std::sync::Arc<std::sync::Mutex<HexCacheMap>>,
     demo_stream: bool,
     shared_t: Vec<f64>,
     shared_t_origin: usize,
@@ -388,6 +393,7 @@ impl Recording {
     }
 
     pub fn streaming(names: Vec<String>, stream: crate::stream::Stream) -> Self {
+        let block_cnt = u32::from(!names.is_empty());
         Self {
             channels: names
                 .into_iter()
@@ -398,7 +404,9 @@ impl Recording {
             capture: None,
             trail_history: 0.,
             stream: Some(stream),
-            live_plan: None,
+            live_plan_slot: None,
+            swd_block_count: block_cnt,
+            hex_cache: Default::default(),
             demo_stream: false,
             shared_t: Vec::new(),
             shared_t_origin: 0,
@@ -419,7 +427,7 @@ impl Recording {
         auto_run: bool,
     ) -> Result<Vec<String>, String> {
         self.disconnect_in_place();
-        let plan = crate::watch::Plan::project_allow_empty(project_json)?;
+        let mut plan = crate::watch::Plan::project_allow_empty(project_json)?;
         let device = if plan.device.is_empty() {
             "STM32F407IG".to_owned()
         } else {
@@ -431,26 +439,30 @@ impl Recording {
         } else {
             plan.names.clone()
         };
-        let shared = std::sync::Arc::new(std::sync::Mutex::new(plan));
+        let swd_blocks = plan.swd_block_count();
+        let slot = crate::jlink::PlanSlot::new();
         let stream = if is_demo {
-            let p_clone = shared.clone();
+            let slot_clone = slot.clone();
             crate::stream::Stream::spawn_paced_with_start(
                 move |t| {
-                    let mut p = p_clone.lock().unwrap();
-                    p.sample_demo_frame(t)
+                    slot_clone.poll_into(&mut plan);
+                    plan.sample_demo_frame(t)
                 },
-                poll_ms.clamp(0.5, 5000.0),
+                poll_ms.clamp(0.1, 5000.0),
                 auto_run,
             )
         } else if let Some(serial) = mode.strip_prefix("jlink:") {
             crate::jlink::connect_dynamic(
-                shared.clone(),
-                serial,
-                &device,
-                speed_khz,
-                poll_ms,
-                adaptive_pace,
-                auto_run,
+                plan,
+                slot.clone(),
+                crate::jlink::DynamicConfig {
+                    serial,
+                    device: &device,
+                    speed_khz,
+                    poll_ms,
+                    adaptive_pace,
+                    start_running: auto_run,
+                },
             )?
         } else {
             return Err(format!("暂不支持的探针模式: {mode}"));
@@ -470,14 +482,19 @@ impl Recording {
         self.start = 0.;
         self.end = 0.001;
         self.stream = Some(stream);
-        self.live_plan = Some(shared);
+        self.live_plan_slot = Some(slot);
+        self.swd_block_count = swd_blocks;
         self.demo_stream = is_demo;
         Ok(raw_names)
     }
     pub fn disconnect_in_place(&mut self) {
         let _ = self.end_capture();
         self.stream = None;
-        self.live_plan = None;
+        self.live_plan_slot = None;
+        self.swd_block_count = 0;
+        if let Ok(mut cache) = self.hex_cache.lock() {
+            cache.clear();
+        }
         self.demo_stream = false;
         self.reset_shared_t();
         self.channels.clear();
@@ -485,12 +502,24 @@ impl Recording {
         self.start = 0.;
         self.end = 0.001;
     }
+    pub fn set_live_pace(&mut self, poll_ms: f64, adaptive_pace: bool) {
+        let Some(stream) = self.stream.as_ref() else {
+            return;
+        };
+        let effective = if stream.hardware && adaptive_pace && poll_ms <= 0.15 {
+            0.0
+        } else {
+            poll_ms.clamp(0.1, 5000.0)
+        };
+        stream.set_poll_ms(effective);
+    }
     /// Hot-swap the active watch list on an open live session without disconnecting the probe.
     pub fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>, String> {
-        let Some(shared) = self.live_plan.as_ref() else {
+        let Some(slot) = self.live_plan_slot.as_ref() else {
             return Ok(self.names());
         };
         let new_plan = crate::watch::Plan::project_allow_empty(project_json)?;
+        let swd_blocks = new_plan.swd_block_count();
         let raw_names: Vec<String> = if self.demo_stream {
             new_plan
                 .names
@@ -500,7 +529,8 @@ impl Recording {
         } else {
             new_plan.names.clone()
         };
-        *shared.lock().unwrap() = new_plan;
+        slot.replace(new_plan);
+        self.swd_block_count = swd_blocks;
         if let Some(s) = self.stream.as_mut() {
             s.swap_generation();
         }
@@ -541,35 +571,55 @@ impl Recording {
         self.end = 0.001;
     }
     pub fn swd_blocks(&self) -> u32 {
-        if let Some(plan) = &self.live_plan {
-            if let Ok(p) = plan.lock() {
-                if p.regions.is_empty() {
-                    return 0;
-                }
-                return crate::watch::coalesce_read_blocks(&p.regions, 64, 256).len() as u32;
-            }
-        }
-        if self.channels.is_empty() {
-            0
-        } else {
-            1
-        }
+        self.swd_block_count
     }
     pub fn read_raw_hex(&self, addr: u32, len: u32) -> String {
-        let clamped = len.clamp(1, 256) as usize;
+        let clamped = len.clamp(1, 256);
         if let Some(stream) = self.stream.as_ref() {
             if stream.hardware {
-                if let Ok(bytes) = stream.read_mem(addr, clamped) {
-                    return bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+                // Non-blocking cached read: never stall the Qt UI main thread on USB SWD I/O.
+                let key = (addr, clamped);
+                let now = std::time::Instant::now();
+                let mut need_fetch = false;
+                let cached = if let Ok(mut map) = self.hex_cache.lock() {
+                    if let Some((ts, in_flight, hex)) = map.get_mut(&key) {
+                        if !*in_flight && now.duration_since(*ts) >= std::time::Duration::from_millis(180) {
+                            *in_flight = true;
+                            need_fetch = true;
+                        }
+                        hex.clone()
+                    } else {
+                        if map.len() > 256 {
+                            map.clear();
+                        }
+                        map.insert(key, (now, true, String::new()));
+                        need_fetch = true;
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+                if need_fetch {
+                    let cache_ref = self.hex_cache.clone();
+                    stream.read_mem_async(addr, clamped as usize, move |res| {
+                        let hex = res
+                            .map(|bytes| {
+                                bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()
+                            })
+                            .unwrap_or_default();
+                        if let Ok(mut map) = cache_ref.lock() {
+                            map.insert(key, (std::time::Instant::now(), false, hex));
+                        }
+                    });
                 }
-                return String::new();
+                return cached;
             }
         }
         // Deterministic demo bytes when connected to mock backend
-        let mut out = String::with_capacity(clamped * 2);
+        let mut out = String::with_capacity(clamped as usize * 2);
         let t_bits = (self.end * 10.0) as u32;
         for i in 0..clamped {
-            let b = ((addr.wrapping_add(i as u32).wrapping_mul(31)) ^ t_bits.wrapping_add(i as u32)) as u8;
+            let b = ((addr.wrapping_add(i).wrapping_mul(31)) ^ t_bits.wrapping_add(i)) as u8;
             out.push_str(&format!("{b:02X}"));
         }
         out
@@ -1110,7 +1160,10 @@ impl Recording {
         let Some(mut stream) = self.stream.take() else {
             return String::new();
         };
-        for frame in stream.frames.try_iter().take(2048) {
+        let drain_start = std::time::Instant::now();
+        let mut drained = 0usize;
+        for frame in stream.frames.try_iter().take(16384) {
+            drained += 1;
             match frame {
                 Ok((id, t, y)) if stream.running && id == stream.generation => {
                     if let Some(Err(e)) = self.capture.as_mut().map(|file| file.append(t, &y)) {
@@ -1139,6 +1192,11 @@ impl Recording {
                     stream.running = false;
                 }
                 _ => {}
+            }
+            // Cap wall-clock drain time per UI frame so bursts never stall Qt input events.
+            if (drained & 255) == 0 && drain_start.elapsed() >= std::time::Duration::from_millis(8)
+            {
+                break;
             }
         }
         let cutoff = self.end - 10. - self.trail_history;
@@ -1199,7 +1257,9 @@ impl Recording {
             capture: None,
             trail_history: 0.,
             stream: None,
-            live_plan: None,
+            live_plan_slot: None,
+            swd_block_count: 0,
+            hex_cache: Default::default(),
             demo_stream: false,
             shared_t,
             shared_t_origin: 0,

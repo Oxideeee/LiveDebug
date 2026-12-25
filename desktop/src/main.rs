@@ -117,6 +117,7 @@ mod ffi {
             auto_run: bool,
         ) -> Result<Vec<String>>;
         fn disconnect_in_place(&mut self);
+        fn set_live_pace(&mut self, poll_ms: f64, adaptive_pace: bool);
         fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>>;
         fn clear_samples(&mut self);
         fn swd_blocks(&self) -> u32;
