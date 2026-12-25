@@ -44,6 +44,8 @@ Rectangle {
     property real savedY: 44
     property var expandedMap: ({})
     property var colorTargetWatch: null
+    property var menuTargetRow: null
+    property var menuTargetItem: null
     readonly property var fallbackColors: ["#A8C7FA", "#FFB787", "#81C995", "#D0BCFF", "#7BDFF2", "#F48FB1", "#FDD663"]
 
     function parentOfName(sn) {
@@ -273,12 +275,14 @@ Rectangle {
     function openRowMenu(idx) {
         treeList.forceLayout()
         const item = treeList.itemAtIndex(idx)
-        if (item) { item.popupRowMenu(); return true }
-        return false
+        if (!item) return false
+        hud.menuTargetRow = item.modelData
+        hud.menuTargetItem = item
+        rowMenu.popup(item, Math.min(180, item.width * 0.65), item.height * 0.5)
+        return true
     }
     function closeRowMenu(idx) {
-        const item = treeList.itemAtIndex(idx)
-        if (item) item.dismissRowMenu()
+        rowMenu.close()
     }
     function caretPointForKey(key) {
         treeList.forceLayout()
@@ -321,6 +325,102 @@ Rectangle {
         title: "选择曲线颜色"
         onAccepted: {
             if (hud.colorTargetWatch) hud.watchColorPicked(hud.colorTargetWatch, selectedColor.toString())
+        }
+    }
+
+    // Single shared context menu hosted outside ListView delegates so rapid expand/collapse
+    // model updates never cancel a half-incubated nested QQuickMenu (prevents Qt 6.9 SIGSEGV).
+    ThemedMenu {
+        id: rowMenu
+        readonly property var targetW: hud.menuTargetRow ? hud.menuTargetRow.item : ({})
+        readonly property bool targetIsRoot: !!(hud.menuTargetRow && hud.menuTargetRow.isRoot)
+        readonly property int targetRootIdx: hud.menuTargetRow ? Number(hud.menuTargetRow.rootIdx) : -1
+        ThemedMenuItem {
+            visible: hud.hardwareConnected && !rowMenu.targetW.is_struct && Number(rowMenu.targetW.count || 1) <= 1
+            text: "在线修改变量值…"
+            onTriggered: {
+                if (hud.menuTargetItem) hud.menuTargetItem.beginInlineEdit()
+            }
+        }
+        ThemedMenu {
+            id: fmtSubMenu
+            enabled: rowMenu.targetIsRoot
+            title: "显示格式"
+            Instantiator {
+                model: hud.formats
+                delegate: ThemedMenuItem {
+                    required property string modelData
+                    text: modelData
+                    checkable: true
+                    checked: (rowMenu.targetW.fmt || "auto") === modelData
+                    onTriggered: if (hud.menuTargetRow) hud.formatChanged(rowMenu.targetW, modelData)
+                }
+                onObjectAdded: (i, item) => fmtSubMenu.insertItem(i, item)
+                onObjectRemoved: (i, item) => fmtSubMenu.removeItem(item)
+            }
+        }
+        ThemedMenu {
+            enabled: !rowMenu.targetW.is_struct
+            title: "分配到波形子图"
+            ThemedMenuItem { text: "图 1"; onTriggered: if (hud.menuTargetRow) hud.subplotAssigned(rowMenu.targetW, 0) }
+            ThemedMenuItem { text: "图 2"; onTriggered: if (hud.menuTargetRow) hud.subplotAssigned(rowMenu.targetW, 1) }
+            ThemedMenuItem { text: "图 3"; onTriggered: if (hud.menuTargetRow) hud.subplotAssigned(rowMenu.targetW, 2) }
+            ThemedMenuItem { text: "图 4"; onTriggered: if (hud.menuTargetRow) hud.subplotAssigned(rowMenu.targetW, 3) }
+        }
+        ThemedMenuItem {
+            visible: rowMenu.targetIsRoot && !rowMenu.targetW.is_struct
+            text: "切换归一化 (0–1)"
+            onTriggered: if (hud.menuTargetRow) hud.normalizeToggled(rowMenu.targetW)
+        }
+        ThemedMenuItem {
+            visible: rowMenu.targetIsRoot
+            text: "更改曲线颜色…"
+            onTriggered: {
+                if (!hud.menuTargetRow) return
+                hud.colorTargetWatch = rowMenu.targetW
+                rowColorDialog.open()
+            }
+        }
+        ThemedMenu {
+            title: "绑定 3D 位姿"
+            ThemedMenu {
+                title: "位置"
+                ThemedMenuItem { text: "X"; onTriggered: if (hud.menuTargetRow) hud.bindPoseRequested("px", rowMenu.targetW) }
+                ThemedMenuItem { text: "Y"; onTriggered: if (hud.menuTargetRow) hud.bindPoseRequested("py", rowMenu.targetW) }
+                ThemedMenuItem { text: "Z"; onTriggered: if (hud.menuTargetRow) hud.bindPoseRequested("pz", rowMenu.targetW) }
+            }
+            ThemedMenu {
+                title: "姿态"
+                ThemedMenuItem { text: "四元数 wxyz"; onTriggered: if (hud.menuTargetRow) hud.bindPoseRequested("q", rowMenu.targetW) }
+                ThemedMenuItem { text: "欧拉角 RYP"; onTriggered: if (hud.menuTargetRow) hud.bindPoseRequested("e", rowMenu.targetW) }
+                ThemedMenuItem { text: "旋转矩阵 3×3"; onTriggered: if (hud.menuTargetRow) hud.bindPoseRequested("r9", rowMenu.targetW) }
+                ThemedMenuItem { text: "齐次矩阵 4×4"; onTriggered: if (hud.menuTargetRow) hud.bindPoseRequested("m4", rowMenu.targetW) }
+            }
+        }
+        ThemedMenuSeparator {}
+        ThemedMenuItem {
+            visible: rowMenu.targetIsRoot && rowMenu.targetRootIdx > 0
+            text: "上移一项"
+            onTriggered: if (rowMenu.targetRootIdx > 0) hud.watchReordered(rowMenu.targetRootIdx, rowMenu.targetRootIdx - 1)
+        }
+        ThemedMenuItem {
+            visible: rowMenu.targetIsRoot && rowMenu.targetRootIdx >= 0 && rowMenu.targetRootIdx + 1 < (hud.watches || []).length
+            text: "下移一项"
+            onTriggered: if (rowMenu.targetRootIdx >= 0) hud.watchReordered(rowMenu.targetRootIdx, rowMenu.targetRootIdx + 1)
+        }
+        ThemedMenuItem {
+            text: "在内存视图中查看地址"
+            onTriggered: if (hud.menuTargetRow) hud.jumpMemoryRequested(rowMenu.targetW)
+        }
+        ThemedMenuItem {
+            visible: !!rowMenu.targetW.decl_file && rowMenu.targetW.decl_line > 0
+            text: "查看源码声明"
+            onTriggered: if (hud.menuTargetRow) hud.sourceRequested(rowMenu.targetW)
+        }
+        ThemedMenuItem {
+            visible: rowMenu.targetIsRoot
+            text: "移除监视项"
+            onTriggered: if (hud.menuTargetRow) hud.removeRequested(rowMenu.targetW)
         }
     }
 
@@ -625,101 +725,17 @@ Rectangle {
 
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: rowMenu.popup()
+                        onTapped: {
+                            hud.menuTargetRow = modelData
+                            hud.menuTargetItem = rowItem
+                            rowMenu.popup(rowItem, Math.min(180, rowItem.width * 0.65), rowItem.height * 0.5)
+                        }
                     }
-                    function popupRowMenu() { rowMenu.popup(rowItem, Math.min(180, rowItem.width * 0.65), rowItem.height * 0.5) }
-                    function dismissRowMenu() { rowMenu.close() }
-                    ThemedMenu {
-                        id: rowMenu
-                        ThemedMenuItem {
-                            visible: hud.hardwareConnected && !rowItem.w.is_struct && Number(rowItem.w.count || 1) <= 1
-                            text: "在线修改变量值…"
-                            onTriggered: {
-                                inlineEdit.text = rowItem.valText
-                                rowItem.editingInline = true
-                                inlineEdit.forceActiveFocus()
-                                inlineEdit.selectAll()
-                            }
-                        }
-                        ThemedMenu {
-                            id: fmtSubMenu
-                            enabled: rowItem.isRoot
-                            title: "显示格式"
-                            Instantiator {
-                                model: hud.formats
-                                delegate: ThemedMenuItem {
-                                    required property string modelData
-                                    text: modelData
-                                    checkable: true
-                                    checked: (rowItem.w.fmt || "auto") === modelData
-                                    onTriggered: hud.formatChanged(rowItem.w, modelData)
-                                }
-                                onObjectAdded: (i, item) => fmtSubMenu.insertItem(i, item)
-                                onObjectRemoved: (i, item) => fmtSubMenu.removeItem(item)
-                            }
-                        }
-                        ThemedMenu {
-                            enabled: !rowItem.w.is_struct
-                            title: "分配到波形子图"
-                            ThemedMenuItem { text: "图 1"; onTriggered: hud.subplotAssigned(rowItem.w, 0) }
-                            ThemedMenuItem { text: "图 2"; onTriggered: hud.subplotAssigned(rowItem.w, 1) }
-                            ThemedMenuItem { text: "图 3"; onTriggered: hud.subplotAssigned(rowItem.w, 2) }
-                            ThemedMenuItem { text: "图 4"; onTriggered: hud.subplotAssigned(rowItem.w, 3) }
-                        }
-                        ThemedMenuItem {
-                            visible: rowItem.isRoot && !rowItem.w.is_struct
-                            text: "切换归一化 (0–1)"
-                            onTriggered: hud.normalizeToggled(rowItem.w)
-                        }
-                        ThemedMenuItem {
-                            visible: rowItem.isRoot
-                            text: "更改曲线颜色…"
-                            onTriggered: {
-                                hud.colorTargetWatch = rowItem.w
-                                rowColorDialog.open()
-                            }
-                        }
-                        ThemedMenu {
-                            title: "绑定 3D 位姿"
-                            ThemedMenu {
-                                title: "位置"
-                                ThemedMenuItem { text: "X"; onTriggered: hud.bindPoseRequested("px", rowItem.w) }
-                                ThemedMenuItem { text: "Y"; onTriggered: hud.bindPoseRequested("py", rowItem.w) }
-                                ThemedMenuItem { text: "Z"; onTriggered: hud.bindPoseRequested("pz", rowItem.w) }
-                            }
-                            ThemedMenu {
-                                title: "姿态"
-                                ThemedMenuItem { text: "四元数 wxyz"; onTriggered: hud.bindPoseRequested("q", rowItem.w) }
-                                ThemedMenuItem { text: "欧拉角 RYP"; onTriggered: hud.bindPoseRequested("e", rowItem.w) }
-                                ThemedMenuItem { text: "旋转矩阵 3×3"; onTriggered: hud.bindPoseRequested("r9", rowItem.w) }
-                                ThemedMenuItem { text: "齐次矩阵 4×4"; onTriggered: hud.bindPoseRequested("m4", rowItem.w) }
-                            }
-                        }
-                        ThemedMenuSeparator {}
-                        ThemedMenuItem {
-                            visible: rowItem.isRoot && modelData.rootIdx > 0
-                            text: "上移一项"
-                            onTriggered: hud.watchReordered(modelData.rootIdx, modelData.rootIdx - 1)
-                        }
-                        ThemedMenuItem {
-                            visible: rowItem.isRoot && modelData.rootIdx + 1 < (hud.watches || []).length
-                            text: "下移一项"
-                            onTriggered: hud.watchReordered(modelData.rootIdx, modelData.rootIdx + 1)
-                        }
-                        ThemedMenuItem {
-                            text: "在内存视图中查看地址"
-                            onTriggered: hud.jumpMemoryRequested(rowItem.w)
-                        }
-                        ThemedMenuItem {
-                            visible: !!rowItem.w.decl_file && rowItem.w.decl_line > 0
-                            text: "查看源码声明"
-                            onTriggered: hud.sourceRequested(rowItem.w)
-                        }
-                        ThemedMenuItem {
-                            visible: rowItem.isRoot
-                            text: "移除监视项"
-                            onTriggered: hud.removeRequested(rowItem.w)
-                        }
+                    function beginInlineEdit() {
+                        inlineEdit.text = rowItem.valText
+                        rowItem.editingInline = true
+                        inlineEdit.forceActiveFocus()
+                        inlineEdit.selectAll()
                     }
                 }
             }

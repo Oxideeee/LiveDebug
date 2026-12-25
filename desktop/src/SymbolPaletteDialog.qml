@@ -391,6 +391,22 @@ Popup {
                         currentIndex: dlg.selectedIndex
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+                        // Single shared context menu hosted outside ListView delegates (prevents Qt 6.9 QQuickMenu incubator SIGSEGV)
+                        ThemedMenu {
+                            id: symMenu
+                            property var targetModel: null
+                            readonly property var targetRow: targetModel ? targetModel.row : ({})
+                            ThemedMenuItem {
+                                text: "添加到监视列表"
+                                onTriggered: if (symMenu.targetModel) dlg.addRowItem(symMenu.targetModel)
+                            }
+                            ThemedMenuItem {
+                                visible: !!symMenu.targetRow.decl_file && symMenu.targetRow.decl_line > 0
+                                text: "查看源码声明"
+                                onTriggered: if (symMenu.targetModel) dlg.sourceRequested(symMenu.targetRow)
+                            }
+                        }
+
                         delegate: Rectangle {
                             id: symRow
                             required property var modelData
@@ -416,7 +432,10 @@ Popup {
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 onClicked: mouse => {
                                     dlg.selectedIndex = index
-                                    if (mouse.button === Qt.RightButton) symMenu.popup()
+                                    if (mouse.button === Qt.RightButton) {
+                                        symMenu.targetModel = modelData
+                                        symMenu.popup(symRow, mouse.x, mouse.y)
+                                    }
                                 }
                                 onDoubleClicked: {
                                     dlg.selectedIndex = index
@@ -492,16 +511,6 @@ Popup {
                                     font.pixelSize: 12
                                     color: symRow.selected ? Theme.containerText : Theme.fg
                                     text: dlg.formatTypeCol(r)
-                                }
-                            }
-
-                            ThemedMenu {
-                                id: symMenu
-                                ThemedMenuItem { text: "添加到监视列表"; onTriggered: dlg.addRowItem(modelData) }
-                                ThemedMenuItem {
-                                    visible: !!symRow.r.decl_file && symRow.r.decl_line > 0
-                                    text: "查看源码声明"
-                                    onTriggered: dlg.sourceRequested(symRow.r)
                                 }
                             }
                         }

@@ -122,7 +122,7 @@ ApplicationWindow {
             root.failure = root.recording.pump()
             if (root.failure) root.collecting = false
             ++root.tick
-            if ((root.tick & 3) === 0) ++root.slowTick
+            if ((root.tick % 4) === 0) ++root.slowTick
             if ((root.tick % 12) === 0) ++root.statusTick
             ++root.frameCounter
             root.syncReview()
@@ -2259,6 +2259,37 @@ ApplicationWindow {
                         Row {
                             id: chipRow
                             spacing: 3
+                            // Single shared context menu hosted outside Repeater delegates
+                            ThemedMenu {
+                                id: sharedChipMenu
+                                property int targetIndex: -1
+                                readonly property var targetPanel: targetIndex >= 0 ? panels.itemAt(targetIndex) : null
+                                ThemedMenuItem { text: "置于顶层"; onTriggered: if (sharedChipMenu.targetIndex >= 0) stage.activate(sharedChipMenu.targetIndex) }
+                                ThemedMenuItem {
+                                    text: sharedChipMenu.targetPanel?.zone === "full" ? "还原窗口" : "最大化"
+                                    onTriggered: if (sharedChipMenu.targetIndex >= 0 && sharedChipMenu.targetPanel) stage.snap(sharedChipMenu.targetIndex, sharedChipMenu.targetPanel.zone === "full" ? "" : "full")
+                                }
+                                ThemedMenuItem { text: "最小化"; onTriggered: if (sharedChipMenu.targetIndex >= 0) stage.minimize(sharedChipMenu.targetIndex) }
+                                ThemedMenu {
+                                    id: sharedSnapMenu
+                                    title: "贴靠分屏"
+                                    Instantiator {
+                                        model: stage.zoneLabels
+                                        delegate: ThemedMenuItem {
+                                            required property int index
+                                            required property string modelData
+                                            text: modelData
+                                            checkable: true
+                                            checked: sharedChipMenu.targetPanel?.zone === stage.zones[index]
+                                            onTriggered: if (sharedChipMenu.targetIndex >= 0) stage.snap(sharedChipMenu.targetIndex, stage.zones[index])
+                                        }
+                                        onObjectAdded: (i, item) => sharedSnapMenu.insertItem(i, item)
+                                        onObjectRemoved: (i, item) => sharedSnapMenu.removeItem(item)
+                                    }
+                                }
+                                ThemedMenuSeparator {}
+                                ThemedMenuItem { text: "关闭窗口"; onTriggered: if (sharedChipMenu.targetIndex >= 0) stage.closeWindow(sharedChipMenu.targetIndex) }
+                            }
                             Repeater {
                                 id: chips
                                 model: panels.count
@@ -2276,38 +2307,17 @@ ApplicationWindow {
                                     ToolTip.text: (root.allWindows[index]?.title || "")+"（左键置顶/最小化，右键分屏/关闭）"
                                     onClicked: { tabs.currentIndex = 2; stage.toggle(index) }
                                     function testSnap() {
-                                        chipMenu.popup()
-                                        snapMenu.itemAt(8).triggered()
-                                        chipMenu.close()
+                                        sharedChipMenu.targetIndex = chip.index
+                                        sharedChipMenu.popup(chip, 0, chip.height)
+                                        sharedSnapMenu.itemAt(8).triggered()
+                                        sharedChipMenu.close()
                                     }
-                                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: chipMenu.popup() }
-                                    ThemedMenu {
-                                        id: chipMenu
-                                        ThemedMenuItem { text: "置于顶层"; onTriggered: stage.activate(chip.index) }
-                                        ThemedMenuItem {
-                                            text: chip.panel?.zone==="full" ? "还原窗口" : "最大化"
-                                            onTriggered: stage.snap(chip.index,chip.panel.zone==="full" ? "" : "full")
+                                    TapHandler {
+                                        acceptedButtons: Qt.RightButton
+                                        onTapped: {
+                                            sharedChipMenu.targetIndex = chip.index
+                                            sharedChipMenu.popup(chip, 0, chip.height)
                                         }
-                                        ThemedMenuItem { text: "最小化"; onTriggered: stage.minimize(chip.index) }
-                                        ThemedMenu {
-                                            id: snapMenu
-                                            title: "贴靠分屏"
-                                            Instantiator {
-                                                model: stage.zoneLabels
-                                                delegate: ThemedMenuItem {
-                                                    required property int index
-                                                    required property string modelData
-                                                    text: modelData
-                                                    checkable: true
-                                                    checked: chip.panel?.zone===stage.zones[index]
-                                                    onTriggered: stage.snap(chip.index,stage.zones[index])
-                                                }
-                                                onObjectAdded: (i,item)=>snapMenu.insertItem(i,item)
-                                                onObjectRemoved: (i,item)=>snapMenu.removeItem(item)
-                                            }
-                                        }
-                                        ThemedMenuSeparator {}
-                                        ThemedMenuItem { text: "关闭窗口"; onTriggered: stage.closeWindow(chip.index) }
                                     }
                                 }
                             }
@@ -4885,7 +4895,7 @@ ApplicationWindow {
                                     target: root
                                     function onTickChanged() {
                                         if (!scene.visible) return
-                                        if (root.collecting && root.targetPollMs <= 1.0 && (root.tick & 1) !== 0) return
+                                        if (root.collecting && root.targetPollMs <= 1.0 && (root.tick % 2) !== 0) return
                                         scene.requestPaint()
                                     }
                                     function onFractionChanged() { if (scene.visible) scene.requestPaint() }

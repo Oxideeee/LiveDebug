@@ -534,12 +534,17 @@ static void registerComponents() {
 }
 
 int run_view(rust::Box<Recording> data, rust::Str source, bool smoke) {
+    // Bypass Qt 6.9.2 QV4 BaselineJIT stack-root GC segfaults (collectFromJSStack) with ~0.5% JS overhead
+    // since all heavy DSP/rendering runs in native Rust & C++.
+    if (!qEnvironmentVariableIsSet("QV4_FORCE_INTERPRETER"))
+        qputenv("QV4_FORCE_INTERPRETER", "1");
     int argc = 1;
     char name[] = "livedebug-quick";
     char *argv[] = {name, nullptr};
     QGuiApplication app(argc, argv);
     registerComponents();
     Source recording(*data);
+    QQmlEngine::setObjectOwnership(&recording, QQmlEngine::CppOwnership);
     QQmlApplicationEngine engine;
     QStringList channels;
     for (const auto &s : data->names()) channels << text(s);
@@ -643,15 +648,21 @@ private:
 #include "view.moc"
 
 int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, bool smoke) {
+    // Bypass Qt 6.9.2 QV4 BaselineJIT stack-root GC segfaults (collectFromJSStack) with ~0.5% JS overhead
+    // since all heavy DSP/rendering runs in native Rust & C++.
+    if (!qEnvironmentVariableIsSet("QV4_FORCE_INTERPRETER"))
+        qputenv("QV4_FORCE_INTERPRETER", "1");
     int argc = 1;
     char name[] = "livedebug-quick";
     char *argv[] = {name, nullptr};
     QGuiApplication app(argc, argv);
     registerComponents();
     Source recording(*data);
+    QQmlEngine::setObjectOwnership(&recording, QQmlEngine::CppOwnership);
     QStringList channels;
     for (const auto &name : data->names()) channels << text(name);
     ProjectWriter writer(json);
+    QQmlEngine::setObjectOwnership(&writer, QQmlEngine::CppOwnership);
     writer.setProperty("smoke", smoke);
     QObject::connect(&writer,&ProjectWriter::savedProject,&recording,[&recording](const QString &path) {
         recording.recent("add",path);
