@@ -118,6 +118,7 @@ mod ffi {
         ) -> Result<Vec<String>>;
         fn disconnect_in_place(&mut self);
         fn set_live_pace(&mut self, poll_ms: f64, adaptive_pace: bool);
+        fn set_retention(&mut self, exact_cache_secs: f64, archive_compress: bool);
         fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>>;
         fn clear_samples(&mut self);
         fn swd_blocks(&self) -> u32;
@@ -378,6 +379,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let status = if workspace {
                     if recording.live() {
                         recording.keep_history = true;
+                        if let Ok(cfg) =
+                            serde_json::from_str::<serde_json::Value>(&load_ui_config())
+                        {
+                            let secs = cfg["config"]["exact_cache_s"].as_f64().unwrap_or(300.0);
+                            let comp = cfg["config"]["archive_compress"].as_bool().unwrap_or(false);
+                            recording.set_retention(secs, comp);
+                        }
                         recording.bind_arrays(watches);
                     }
                     if let Some((file, warning)) = replay_info {

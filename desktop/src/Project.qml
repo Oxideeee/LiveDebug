@@ -199,6 +199,10 @@ ApplicationWindow {
             }
             mode = "jlink:" + sn
         }
+        root.recording.setRetention(
+            Number(Theme.config.exact_cache_s || 300),
+            !!Theme.config.archive_compress
+        )
         const res = root.recording.connectInPlace(
             mode,
             buildLiveProjectJson(),
@@ -543,6 +547,10 @@ ApplicationWindow {
                 if (typeof payload.config.hud_x === "number") hudCapsule.savedX = payload.config.hud_x
                 if (typeof payload.config.hud_y === "number") hudCapsule.savedY = payload.config.hud_y
                 hudCapsule.collapsed = !!payload.config.hud_collapsed
+                root.recording.setRetention(
+                    Number(payload.config.exact_cache_s || 300),
+                    !!payload.config.archive_compress
+                )
             }
         } catch (e) {}
     }
@@ -611,6 +619,7 @@ ApplicationWindow {
         backend: root.recording
         onConfigApplied: cfg => {
             if (cfg && cfg.auto_reload_elf !== undefined) root.autoReloadElf = !!cfg.auto_reload_elf
+            if (cfg) root.recording.setRetention(Number(cfg.exact_cache_s || 300), !!cfg.archive_compress)
             root.notice = "已应用主题与系统设置 (" + Theme.themeId + ")"
         }
     }
@@ -4558,7 +4567,7 @@ ApplicationWindow {
                                 }
                                 readonly property real duration: { const tick = root.tick; return Math.max(1e-12,root.recording.duration()) }
                                 readonly property real start: { const tick = root.tick; return root.recording.start() }
-                                readonly property real zoom: seconds > 0 ? Math.min(1024,Math.max(1,duration/seconds)) : 1
+                                readonly property real zoom: seconds > 0 ? Math.min(1e6,Math.max(1,duration/seconds)) : 1
                                 readonly property real span: duration/zoom
                                 readonly property real viewStart: start+(duration-span)*pan
                                 readonly property real pointer: (start+duration*root.fraction-viewStart)/span
@@ -4570,7 +4579,7 @@ ApplicationWindow {
                                 function reset() { seconds = 0; pan = 1 }
                                 function resizeAt(x, factor) {
                                     const t = timeAt(x)
-                                    seconds = Math.max(duration/1024,Math.min(duration,span*factor))
+                                    seconds = Math.max(duration/1e6,Math.min(duration,span*factor))
                                     pan = zoom===1 ? 1 : clamp((t-start-x*span)/(duration-span))
                                 }
                                 function moveMarker(i,t) {

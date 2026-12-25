@@ -176,6 +176,7 @@ public:
     }
     Q_INVOKABLE void disconnectInPlace() { data.disconnect_in_place(); }
     Q_INVOKABLE void setLivePace(double pollMs, bool adaptivePace) { data.set_live_pace(pollMs, adaptivePace); }
+    Q_INVOKABLE void setRetention(double exactCacheSecs, bool archiveCompress) { data.set_retention(exactCacheSecs, archiveCompress); }
     Q_INVOKABLE QVariantMap updateLiveWatches(const QString &projectJson) {
         QVariantMap res;
         try {
@@ -681,6 +682,7 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     if (smoke && (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_OPEN") || qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MONITOR"))) return smokeOpen(app,window,recording);
     if (smoke) {
         const bool history = qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_HISTORY") == 1;
+        if (history) recording.setRetention(10.0, true);
         QTimer::singleShot(history ? 13000 : 700, window, [window, &recording, history] {
             if (history) {
                 qInfo() << "Archived through" << recording.archiveEnd() << "of" << recording.duration();

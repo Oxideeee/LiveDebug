@@ -1,24 +1,33 @@
-//! 64-sample L1 Min/Max mipmap pyramid and streaming pixel-bucket envelope reducer.
+//! Two-level Min/Max mipmap pyramid (L1 = 64 samples, L2 = 1024 samples) and streaming
+//! pixel-bucket envelope reducer for multi-million-point lossless waveform rendering.
 use super::archive;
 
 pub(super) const MIP_STRIDE: usize = 64;
+pub(super) const MIP2_STRIDE: usize = 1024; // 64 * 16
+const L2_RATIO: usize = MIP2_STRIDE / MIP_STRIDE;
 
 #[derive(Default)]
 pub(super) struct MipMap {
-    /// Index into `Channel::y` where block 0 begins (`0..MIP_STRIDE`).
-    /// Keeping this phase offset lets `trim()` drop prefix blocks in O(trimmed / 64)
-    /// without rebuilding surviving blocks, and keeps synced channels aligned to
-    /// `Recording::shared_mip_t1`.
+    /// Index into `Channel::y` where L1 block 0 begins (`0..MIP_STRIDE`).
     pub head_offset: usize,
     pub lo: Vec<f64>,
     pub hi: Vec<f64>,
-    /// Packed intra-block offsets: low byte = first argmin (`0..64`), high byte = first argmax (`0..64`).
+    /// Packed intra-block offsets for L1: low byte = first argmin (`0..64`), high byte = first argmax (`0..64`).
     /// `0xFFFF` indicates a block containing no finite samples.
     pub idx: Vec<u16>,
+
+    /// Index into `Channel::y` where L2 block 0 begins (`0..MIP2_STRIDE`).
+    /// Always satisfies `head2_offset >= head_offset` and `(head2_offset - head_offset) % 64 == 0`.
+    pub head2_offset: usize,
+    pub lo2: Vec<f64>,
+    pub hi2: Vec<f64>,
+    /// Packed intra-block offsets for L2: low 16 bits = first argmin (`0..1024`), high 16 bits = first argmax (`0..1024`).
+    /// `0xFFFF_FFFF` indicates a block containing no finite samples.
+    pub idx2: Vec<u32>,
 }
 
 #[inline]
-fn compute_block(slice: &[f64]) -> (f64, f64, u16) {
+fn compute_l1_block(slice: &[f64]) -> (f64, f64, u16) {
     debug_assert_eq!(slice.len(), MIP_STRIDE);
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
@@ -40,74 +49,195 @@ fn compute_block(slice: &[f64]) -> (f64, f64, u16) {
     (lo, hi, (i_lo as u16) | ((i_hi as u16) << 8))
 }
 
+#[inline]
+fn compute_l2_from_l1(lo1: &[f64], hi1: &[f64], idx1: &[u16]) -> (f64, f64, u32) {
+    debug_assert_eq!(lo1.len(), L2_RATIO);
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut i_lo = 0xFFFFu16;
+    let mut i_hi = 0xFFFFu16;
+    for sub in 0..L2_RATIO {
+        let p = idx1[sub];
+        if p == 0xFFFF {
+            continue;
+        }
+        let vlo = lo1[sub];
+        let vhi = hi1[sub];
+        if vlo < lo {
+            lo = vlo;
+            i_lo = (sub as u16) * (MIP_STRIDE as u16) + (p & 0xFF);
+        }
+        if vhi > hi {
+            hi = vhi;
+            i_hi = (sub as u16) * (MIP_STRIDE as u16) + (p >> 8);
+        }
+    }
+    (lo, hi, (i_lo as u32) | ((i_hi as u32) << 16))
+}
+
 impl MipMap {
-    pub fn clear_with_head(&mut self, head_offset: usize) {
-        debug_assert!(head_offset < MIP_STRIDE);
-        self.head_offset = head_offset;
+    pub fn with_heads(head1: usize, head2: usize) -> Self {
+        debug_assert!(head1 < MIP_STRIDE);
+        debug_assert!(head2 < MIP2_STRIDE);
+        debug_assert!(head2 >= head1 && (head2 - head1).is_multiple_of(MIP_STRIDE));
+        Self {
+            head_offset: head1,
+            head2_offset: head2,
+            ..Default::default()
+        }
+    }
+
+    pub fn clear_with_heads(&mut self, head1: usize, head2: usize) {
+        debug_assert!(head1 < MIP_STRIDE);
+        debug_assert!(head2 < MIP2_STRIDE);
+        debug_assert!(head2 >= head1 && (head2 - head1).is_multiple_of(MIP_STRIDE));
+        self.head_offset = head1;
         self.lo.clear();
         self.hi.clear();
         self.idx.clear();
+        self.head2_offset = head2;
+        self.lo2.clear();
+        self.hi2.clear();
+        self.idx2.clear();
     }
 
-    /// Incrementally append one block if `y` just completed the next 64-sample block.
+    /// Incrementally append one L1 block (and one L2 block every 64 L1 blocks) as `y` grows.
     #[inline]
     pub fn on_push(&mut self, y: &[f64]) {
         let next_end = self.head_offset + (self.lo.len() + 1) * MIP_STRIDE;
         if y.len() == next_end {
-            let (lo, hi, idx) = compute_block(&y[next_end - MIP_STRIDE..next_end]);
+            let (lo, hi, idx) = compute_l1_block(&y[next_end - MIP_STRIDE..next_end]);
             self.lo.push(lo);
             self.hi.push(hi);
             self.idx.push(idx);
+
+            let next_end2 = self.head2_offset + (self.lo2.len() + 1) * MIP2_STRIDE;
+            if y.len() == next_end2 {
+                let l1_end = self.lo.len();
+                let l1_start = l1_end - L2_RATIO;
+                let (lo2, hi2, idx2) = compute_l2_from_l1(
+                    &self.lo[l1_start..l1_end],
+                    &self.hi[l1_start..l1_end],
+                    &self.idx[l1_start..l1_end],
+                );
+                self.lo2.push(lo2);
+                self.hi2.push(hi2);
+                self.idx2.push(idx2);
+            }
         }
     }
 
-    /// Rebuild all full 64-sample blocks starting from `head_offset`.
-    pub fn rebuild(&mut self, head_offset: usize, y: &[f64]) {
-        debug_assert!(head_offset < MIP_STRIDE);
-        self.head_offset = head_offset;
-        self.lo.clear();
-        self.hi.clear();
-        self.idx.clear();
-        if y.len() < head_offset + MIP_STRIDE {
+    /// Rebuild all L1 and L2 blocks from scratch.
+    pub fn rebuild(&mut self, head1: usize, head2: usize, y: &[f64]) {
+        self.clear_with_heads(head1, head2);
+        if y.len() < head1 + MIP_STRIDE {
             return;
         }
-        let n_blocks = (y.len() - head_offset) / MIP_STRIDE;
+        let n_blocks = (y.len() - head1) / MIP_STRIDE;
         self.lo.reserve(n_blocks);
         self.hi.reserve(n_blocks);
         self.idx.reserve(n_blocks);
         for k in 0..n_blocks {
-            let s = head_offset + k * MIP_STRIDE;
-            let (lo, hi, idx) = compute_block(&y[s..s + MIP_STRIDE]);
+            let s = head1 + k * MIP_STRIDE;
+            let (lo, hi, idx) = compute_l1_block(&y[s..s + MIP_STRIDE]);
             self.lo.push(lo);
             self.hi.push(hi);
             self.idx.push(idx);
         }
+        self.rebuild_l2_from_l1();
     }
 
-    /// Update blocks after draining `..n` samples from `Channel::y`.
+    fn rebuild_l2_from_l1(&mut self) {
+        self.lo2.clear();
+        self.hi2.clear();
+        self.idx2.clear();
+        debug_assert!(
+            self.head2_offset >= self.head_offset
+                && (self.head2_offset - self.head_offset).is_multiple_of(MIP_STRIDE)
+        );
+        let l1_skip = (self.head2_offset - self.head_offset) / MIP_STRIDE;
+        if self.lo.len() < l1_skip + L2_RATIO {
+            return;
+        }
+        let n_l2 = (self.lo.len() - l1_skip) / L2_RATIO;
+        self.lo2.reserve(n_l2);
+        self.hi2.reserve(n_l2);
+        self.idx2.reserve(n_l2);
+        for j in 0..n_l2 {
+            let s = l1_skip + j * L2_RATIO;
+            let (lo2, hi2, idx2) = compute_l2_from_l1(
+                &self.lo[s..s + L2_RATIO],
+                &self.hi[s..s + L2_RATIO],
+                &self.idx[s..s + L2_RATIO],
+            );
+            self.lo2.push(lo2);
+            self.hi2.push(hi2);
+            self.idx2.push(idx2);
+        }
+    }
+
+    /// Update L1 and L2 blocks after draining `..n` samples from `Channel::y`.
     pub fn trim_front(&mut self, n: usize, remaining_y: &[f64]) {
         if n == 0 {
             return;
         }
+        // 1. Update L1
+        let l1_rebuilt;
         if n <= self.head_offset {
             self.head_offset -= n;
-            return;
-        }
-        let rem = n - self.head_offset;
-        let drop_blocks = rem.div_ceil(MIP_STRIDE);
-        let new_head = (self.head_offset + drop_blocks * MIP_STRIDE) - n;
-        debug_assert!(new_head < MIP_STRIDE);
-        if drop_blocks < self.lo.len() {
-            self.lo.drain(..drop_blocks);
-            self.hi.drain(..drop_blocks);
-            self.idx.drain(..drop_blocks);
-            self.head_offset = new_head;
+            l1_rebuilt = false;
         } else {
-            self.rebuild(new_head, remaining_y);
+            let rem = n - self.head_offset;
+            let drop_blocks = rem.div_ceil(MIP_STRIDE);
+            let new_head = (self.head_offset + drop_blocks * MIP_STRIDE) - n;
+            debug_assert!(new_head < MIP_STRIDE);
+            if drop_blocks < self.lo.len() {
+                self.lo.drain(..drop_blocks);
+                self.hi.drain(..drop_blocks);
+                self.idx.drain(..drop_blocks);
+                self.head_offset = new_head;
+                l1_rebuilt = false;
+            } else {
+                self.head_offset = new_head;
+                self.lo.clear();
+                self.hi.clear();
+                self.idx.clear();
+                if remaining_y.len() >= new_head + MIP_STRIDE {
+                    let nb = (remaining_y.len() - new_head) / MIP_STRIDE;
+                    for k in 0..nb {
+                        let s = new_head + k * MIP_STRIDE;
+                        let (lo, hi, idx) = compute_l1_block(&remaining_y[s..s + MIP_STRIDE]);
+                        self.lo.push(lo);
+                        self.hi.push(hi);
+                        self.idx.push(idx);
+                    }
+                }
+                l1_rebuilt = true;
+            }
+        }
+        // 2. Update L2
+        if n <= self.head2_offset {
+            self.head2_offset -= n;
+            if l1_rebuilt {
+                self.rebuild_l2_from_l1();
+            }
+        } else {
+            let rem2 = n - self.head2_offset;
+            let drop2 = rem2.div_ceil(MIP2_STRIDE);
+            let new_head2 = (self.head2_offset + drop2 * MIP2_STRIDE) - n;
+            debug_assert!(new_head2 < MIP2_STRIDE);
+            self.head2_offset = new_head2;
+            if !l1_rebuilt && drop2 < self.lo2.len() {
+                self.lo2.drain(..drop2);
+                self.hi2.drain(..drop2);
+                self.idx2.drain(..drop2);
+            } else {
+                self.rebuild_l2_from_l1();
+            }
         }
     }
 
-    /// Return `(m0, m1)` of full blocks completely covered by raw range `[a..b]`.
+    /// Return `(m0, m1)` of full L1 blocks completely covered by raw range `[a..b]`.
     #[inline]
     pub fn covered_blocks(&self, a: usize, b: usize) -> (usize, usize) {
         if self.lo.is_empty() || b <= a {
@@ -130,8 +260,30 @@ impl MipMap {
         }
     }
 
-    /// Exact finite `(min, max)` over raw slice `y[a..b]` using the L1 pyramid when large.
-    pub fn bounds_range(&self, y: &[f64], a: usize, b: usize) -> (f64, f64) {
+    /// Return `(m0, m1)` of full L2 blocks completely covered by raw range `[a..b]`.
+    #[inline]
+    pub fn covered_l2_blocks(&self, a: usize, b: usize) -> (usize, usize) {
+        if self.lo2.is_empty() || b <= a {
+            return (0, 0);
+        }
+        let m0 = if a <= self.head2_offset {
+            0
+        } else {
+            (a - self.head2_offset).div_ceil(MIP2_STRIDE)
+        };
+        let m1 = if b <= self.head2_offset {
+            0
+        } else {
+            ((b - self.head2_offset) / MIP2_STRIDE).min(self.lo2.len())
+        };
+        if m0 < m1 {
+            (m0, m1)
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn bounds_range_l1(&self, y: &[f64], a: usize, b: usize) -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
         if b.saturating_sub(a) < MIP_STRIDE * 4 || self.lo.is_empty() {
@@ -175,10 +327,33 @@ impl MipMap {
         }
         (lo, hi)
     }
+
+    /// Exact finite `(min, max)` over raw slice `y[a..b]` using L2 -> L1 -> raw hierarchy.
+    pub fn bounds_range(&self, y: &[f64], a: usize, b: usize) -> (f64, f64) {
+        if b.saturating_sub(a) >= MIP2_STRIDE * 4 && !self.lo2.is_empty() {
+            let (m0, m1) = self.covered_l2_blocks(a, b);
+            if m0 < m1 {
+                let prefix_end = self.head2_offset + m0 * MIP2_STRIDE;
+                let suffix_start = self.head2_offset + m1 * MIP2_STRIDE;
+                let (plo, phi) = self.bounds_range_l1(y, a, prefix_end);
+                let (slo, shi) = self.bounds_range_l1(y, suffix_start, b);
+                let mut lo = plo.min(slo);
+                let mut hi = phi.max(shi);
+                for &v in &self.lo2[m0..m1] {
+                    lo = lo.min(v);
+                }
+                for &v in &self.hi2[m0..m1] {
+                    hi = hi.max(v);
+                }
+                return (lo, hi);
+            }
+        }
+        self.bounds_range_l1(y, a, b)
+    }
 }
 
 /// Streaming single-pass pixel-bucket envelope reducer supporting archive bins,
-/// raw samples, and L1 mipmap blocks with exact peak timestamps and monotonic x.
+/// raw samples, L1 (64) blocks, and L2 (1024) blocks with exact peak timestamps and monotonic x.
 pub(super) struct PixelReducer<'a> {
     left: f64,
     inv_span_w: f64,
@@ -431,6 +606,46 @@ impl<'a> PixelReducer<'a> {
     }
 
     #[inline(always)]
+    fn push_block_inner<F: FnMut(f64, f64)>(
+        &mut self,
+        t_end: f64,
+        (lo, hi, i_lo, i_hi): (f64, f64, usize, usize),
+        (base, stride): (usize, usize),
+        seq_base: u64,
+        emit: &mut F,
+    ) {
+        let bucket = self.pixel_of(t_end);
+        if !self.active || bucket != self.bucket {
+            if self.active {
+                self.flush(emit);
+            }
+            self.active = true;
+            self.bucket = bucket;
+            self.min_v = lo;
+            self.min_raw_idx = base + i_lo;
+            self.min_seq = seq_base + self.min_raw_idx as u64;
+            self.max_v = hi;
+            self.max_raw_idx = base + i_hi;
+            self.max_seq = seq_base + self.max_raw_idx as u64;
+            self.last_raw_idx = base + stride - 1;
+            self.last_t = t_end;
+            return;
+        }
+        if lo < self.min_v {
+            self.min_v = lo;
+            self.min_raw_idx = base + i_lo;
+            self.min_seq = seq_base + self.min_raw_idx as u64;
+        }
+        if hi > self.max_v {
+            self.max_v = hi;
+            self.max_raw_idx = base + i_hi;
+            self.max_seq = seq_base + self.max_raw_idx as u64;
+        }
+        self.last_raw_idx = base + stride - 1;
+        self.last_t = t_end;
+    }
+
+    #[inline(always)]
     pub fn push_mip_block<F: FnMut(f64, f64)>(
         &mut self,
         t_end: f64,
@@ -442,39 +657,26 @@ impl<'a> PixelReducer<'a> {
         if packed_idx == 0xFFFF {
             return;
         }
-        let bucket = self.pixel_of(t_end);
-        if !self.active || bucket != self.bucket {
-            if self.active {
-                self.flush(emit);
-            }
-            let i_lo = (packed_idx & 0xFF) as usize;
-            let i_hi = (packed_idx >> 8) as usize;
-            self.active = true;
-            self.bucket = bucket;
-            self.min_v = lo;
-            self.min_raw_idx = base + i_lo;
-            self.min_seq = seq_base + self.min_raw_idx as u64;
-            self.max_v = hi;
-            self.max_raw_idx = base + i_hi;
-            self.max_seq = seq_base + self.max_raw_idx as u64;
-            self.last_raw_idx = base + MIP_STRIDE - 1;
-            self.last_t = t_end;
+        let i_lo = (packed_idx & 0xFF) as usize;
+        let i_hi = (packed_idx >> 8) as usize;
+        self.push_block_inner(t_end, (lo, hi, i_lo, i_hi), (base, MIP_STRIDE), seq_base, emit);
+    }
+
+    #[inline(always)]
+    pub fn push_mip2_block<F: FnMut(f64, f64)>(
+        &mut self,
+        t_end: f64,
+        (lo, hi, packed_idx): (f64, f64, u32),
+        base: usize,
+        seq_base: u64,
+        emit: &mut F,
+    ) {
+        if packed_idx == 0xFFFF_FFFF {
             return;
         }
-        if lo < self.min_v {
-            let i_lo = (packed_idx & 0xFF) as usize;
-            self.min_v = lo;
-            self.min_raw_idx = base + i_lo;
-            self.min_seq = seq_base + self.min_raw_idx as u64;
-        }
-        if hi > self.max_v {
-            let i_hi = (packed_idx >> 8) as usize;
-            self.max_v = hi;
-            self.max_raw_idx = base + i_hi;
-            self.max_seq = seq_base + self.max_raw_idx as u64;
-        }
-        self.last_raw_idx = base + MIP_STRIDE - 1;
-        self.last_t = t_end;
+        let i_lo = (packed_idx & 0xFFFF) as usize;
+        let i_hi = (packed_idx >> 16) as usize;
+        self.push_block_inner(t_end, (lo, hi, i_lo, i_hi), (base, MIP2_STRIDE), seq_base, emit);
     }
 }
 
@@ -495,7 +697,6 @@ mod tests {
         let ys: Vec<f64> = out.iter().map(|p| p.1).collect();
         assert_eq!(ys, vec![5.0, -2.0, 4.0]);
 
-        // Constant signal across a whole pixel collapses to a single last-sample vertex.
         let flat_t = [0.0, 0.1, 0.2, 0.3];
         let flat_v = [7.0, 7.0, 7.0, 7.0];
         let mut r2 = PixelReducer::new(0.0, 1.0, 2, &flat_t, &flat_v);
@@ -505,5 +706,31 @@ mod tests {
         }
         r2.flush(&mut |x, y| out2.push((x, y)));
         assert_eq!(out2, vec![(0.3, 7.0)]);
+    }
+
+    #[test]
+    fn l2_mipmap_matches_raw_bounds_and_survives_misaligned_trim() {
+        let mut m = MipMap::with_heads(28, 924); // g0 = 100: h1=28, h2=924
+        let mut y = Vec::with_capacity(20_000);
+        for i in 0..20_000 {
+            let v = match i {
+                5_010 => -420.0,
+                5_011 => 680.0,
+                14_500 => -900.0,
+                _ => (i as f64 * 0.01).sin(),
+            };
+            y.push(v);
+            m.on_push(&y);
+        }
+        assert!(m.lo2.len() >= 18);
+        assert_eq!(m.bounds_range(&y, 0, y.len()), (-900.0, 680.0));
+        assert_eq!(m.bounds_range(&y, 4000, 12000), (-420.0, 680.0));
+
+        // Trim front by 4_500 samples (crosses multiple L2 block boundaries!)
+        y.drain(..4_500);
+        m.trim_front(4_500, &y);
+        assert_eq!(m.bounds_range(&y, 0, y.len()), (-900.0, 680.0));
+        let expected_hi = y[600..].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(m.bounds_range(&y, 600, y.len()), (-900.0, expected_hi));
     }
 }

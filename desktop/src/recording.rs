@@ -19,14 +19,16 @@ struct Channel {
     mip: mipmap::MipMap,
 }
 
+#[inline]
+fn aligned_heads(global_start: usize) -> (usize, usize) {
+    let h1 = (mipmap::MIP_STRIDE - (global_start % mipmap::MIP_STRIDE)) % mipmap::MIP_STRIDE;
+    let h2 = (mipmap::MIP2_STRIDE - (global_start % mipmap::MIP2_STRIDE)) % mipmap::MIP2_STRIDE;
+    (h1, h2)
+}
+
 impl Channel {
     fn new_synced(name: String, t_offset: usize, shared_origin: usize) -> Self {
-        let head = (mipmap::MIP_STRIDE - ((shared_origin + t_offset) % mipmap::MIP_STRIDE))
-            % mipmap::MIP_STRIDE;
-        let mip = mipmap::MipMap {
-            head_offset: head,
-            ..Default::default()
-        };
+        let (h1, h2) = aligned_heads(shared_origin + t_offset);
         Self {
             archive: Default::default(),
             extrema: None,
@@ -35,7 +37,7 @@ impl Channel {
             t_offset,
             t_own: Vec::new(),
             y: Vec::new(),
-            mip,
+            mip: mipmap::MipMap::with_heads(h1, h2),
         }
     }
 
@@ -95,10 +97,8 @@ impl Channel {
         if self.synced {
             if self.y.is_empty() {
                 self.t_offset = shared_idx;
-                let head = (mipmap::MIP_STRIDE
-                    - ((shared_origin + shared_idx) % mipmap::MIP_STRIDE))
-                    % mipmap::MIP_STRIDE;
-                self.mip.clear_with_head(head);
+                let (h1, h2) = aligned_heads(shared_origin + shared_idx);
+                self.mip.clear_with_heads(h1, h2);
                 self.push_synced(value);
                 return;
             }
@@ -118,7 +118,7 @@ impl Channel {
         self.t_offset = 0;
         self.synced = true;
         self.y.clear();
-        self.mip.clear_with_head(0);
+        self.mip.clear_with_heads(0, 0);
     }
 
     #[cfg(test)]
@@ -134,7 +134,7 @@ impl Channel {
                 self.extrema = Some((lo.min(v), hi.max(v)));
             }
         }
-        self.mip.rebuild(0, &self.y);
+        self.mip.rebuild(0, 0, &self.y);
     }
 }
 
@@ -207,9 +207,16 @@ impl Magnitude {
 type HexCacheMap =
     std::collections::HashMap<(u32, u32), (std::time::Instant, bool, String)>;
 
+/// Soft RAM safety ceiling for uncompressed lossless history (1.5 GiB).
+/// Even at 2000 Hz × 10 channels (88 B/row), this holds > 2.3 hours completely losslessly
+/// before automatically falling back to archiving the oldest prefix.
+const MAX_LOSSLESS_RAW_BYTES: usize = 1536 * 1024 * 1024;
+
 #[derive(Default)]
 pub struct Recording {
     pub keep_history: bool,
+    pub archive_compress: bool,
+    pub exact_cache_secs: f64,
     magnitudes: Vec<Magnitude>,
     capture: Option<Capture>,
     trail_history: f64,
@@ -222,6 +229,8 @@ pub struct Recording {
     shared_t_origin: usize,
     shared_mip_t1: Vec<f64>,
     shared_mip_first_block: usize,
+    shared_mip2_t1: Vec<f64>,
+    shared_mip2_first_block: usize,
     channels: Vec<Channel>,
     start: f64,
     end: f64,
@@ -265,6 +274,12 @@ impl Recording {
             if block_id >= self.shared_mip_first_block {
                 self.shared_mip_t1.push(t);
             }
+            if g_end.is_multiple_of(mipmap::MIP2_STRIDE) {
+                let block2_id = g_end / mipmap::MIP2_STRIDE - 1;
+                if block2_id >= self.shared_mip2_first_block {
+                    self.shared_mip2_t1.push(t);
+                }
+            }
         }
         idx
     }
@@ -274,6 +289,8 @@ impl Recording {
         self.shared_t_origin = 0;
         self.shared_mip_t1.clear();
         self.shared_mip_first_block = 0;
+        self.shared_mip2_t1.clear();
+        self.shared_mip2_first_block = 0;
     }
 
     fn compact_shared_t(&mut self) {
@@ -293,7 +310,7 @@ impl Recording {
             {
                 if c.synced {
                     c.t_offset = 0;
-                    c.mip.clear_with_head(0);
+                    c.mip.clear_with_heads(0, 0);
                 }
             }
             return;
@@ -309,6 +326,13 @@ impl Recording {
         let drain_b = drop_blocks.min(self.shared_mip_t1.len());
         self.shared_mip_t1.drain(..drain_b);
         self.shared_mip_first_block = new_first;
+
+        let new_first2 = self.shared_t_origin.div_ceil(mipmap::MIP2_STRIDE);
+        let drop_blocks2 = new_first2.saturating_sub(self.shared_mip2_first_block);
+        let drain_b2 = drop_blocks2.min(self.shared_mip2_t1.len());
+        self.shared_mip2_t1.drain(..drain_b2);
+        self.shared_mip2_first_block = new_first2;
+
         for c in self
             .channels
             .iter_mut()
@@ -317,15 +341,34 @@ impl Recording {
             if c.synced {
                 if c.y.is_empty() {
                     c.t_offset = self.shared_t.len();
-                    let head = (mipmap::MIP_STRIDE
-                        - ((self.shared_t_origin + c.t_offset) % mipmap::MIP_STRIDE))
-                        % mipmap::MIP_STRIDE;
-                    c.mip.clear_with_head(head);
+                    let (h1, h2) = aligned_heads(self.shared_t_origin + c.t_offset);
+                    c.mip.clear_with_heads(h1, h2);
                 } else {
                     c.t_offset -= drop_n;
                 }
             }
         }
+    }
+
+    pub fn set_retention(&mut self, exact_cache_secs: f64, archive_compress: bool) {
+        self.exact_cache_secs = if exact_cache_secs.is_finite() && exact_cache_secs > 0.0 {
+            exact_cache_secs.clamp(10.0, 86_400.0)
+        } else {
+            300.0
+        };
+        self.archive_compress = archive_compress;
+    }
+
+    fn raw_sample_bytes(&self) -> usize {
+        let mut bytes = self.shared_t.len() * std::mem::size_of::<f64>();
+        for c in self
+            .channels
+            .iter()
+            .chain(self.magnitudes.iter().map(|m| &m.data))
+        {
+            bytes += (c.y.len() + c.t_own.len()) * std::mem::size_of::<f64>();
+        }
+        bytes
     }
 
     pub fn bind_arrays(&mut self, watches: &[serde_json::Value]) {
@@ -401,6 +444,8 @@ impl Recording {
                 .collect(),
             magnitudes: vec![],
             keep_history: false,
+            archive_compress: false,
+            exact_cache_secs: 300.0,
             capture: None,
             trail_history: 0.,
             stream: Some(stream),
@@ -412,6 +457,8 @@ impl Recording {
             shared_t_origin: 0,
             shared_mip_t1: Vec::new(),
             shared_mip_first_block: 0,
+            shared_mip2_t1: Vec::new(),
+            shared_mip2_first_block: 0,
             start: 0.,
             end: 0.001,
         }
@@ -1199,16 +1246,42 @@ impl Recording {
                 break;
             }
         }
-        let cutoff = self.end - 10. - self.trail_history;
+        // Honor lossless retention: when keep_history is enabled and archive_compress is off,
+        // keep 100% lossless raw samples (accelerated by L1/L2 mipmap pyramids) up to the 1.5 GiB
+        // safety ceiling instead of compressing samples older than 10s into lossy archive buckets.
         let keep = self.keep_history;
-        for c in self
-            .channels
-            .iter_mut()
-            .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
-        {
-            c.trim(&self.shared_t, cutoff, keep);
+        let mem_overflow = keep && !self.archive_compress && self.raw_sample_bytes() > MAX_LOSSLESS_RAW_BYTES;
+        let should_trim = !keep || self.archive_compress || mem_overflow;
+        if should_trim {
+            let retain_s = if keep {
+                let exact = if self.exact_cache_secs > 0.0 {
+                    self.exact_cache_secs
+                } else {
+                    300.0
+                };
+                exact.max(10.0)
+            } else {
+                10.0
+            };
+            let mut cutoff = self.end - retain_s - self.trail_history;
+            if mem_overflow {
+                // Guarantee the 1.5 GiB ceiling frees at least the oldest 20% even if exact_cache_secs is huge.
+                if let Some(c0) = self.channels.first() {
+                    let ts = c0.times(&self.shared_t);
+                    if let Some(&t_20pct) = ts.get(ts.len() / 5) {
+                        cutoff = cutoff.max(t_20pct);
+                    }
+                }
+            }
+            for c in self
+                .channels
+                .iter_mut()
+                .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
+            {
+                c.trim(&self.shared_t, cutoff, keep);
+            }
+            self.compact_shared_t();
         }
-        self.compact_shared_t();
         if let Some(Err(e)) = self.capture.as_mut().map(|file| file.writer.flush()) {
             stream.set_running(false);
             stream.error = format!("CSV: {e}");
@@ -1222,6 +1295,9 @@ impl Recording {
         let shared_t: Vec<f64> = (0..=100_000).map(|j| j as f64 / 10000.).collect();
         let shared_mip_t1: Vec<f64> = (0..shared_t.len() / mipmap::MIP_STRIDE)
             .map(|k| shared_t[(k + 1) * mipmap::MIP_STRIDE - 1])
+            .collect();
+        let shared_mip2_t1: Vec<f64> = (0..shared_t.len() / mipmap::MIP2_STRIDE)
+            .map(|k| shared_t[(k + 1) * mipmap::MIP2_STRIDE - 1])
             .collect();
         let channels = ["sin", "cos"]
             .into_iter()
@@ -1238,7 +1314,7 @@ impl Recording {
                     })
                     .collect();
                 let mut mip = mipmap::MipMap::default();
-                mip.rebuild(0, &y);
+                mip.rebuild(0, 0, &y);
                 Channel {
                     archive: Default::default(),
                     extrema: None,
@@ -1254,6 +1330,8 @@ impl Recording {
         Self {
             magnitudes: vec![],
             keep_history: false,
+            archive_compress: false,
+            exact_cache_secs: 300.0,
             capture: None,
             trail_history: 0.,
             stream: None,
@@ -1265,6 +1343,8 @@ impl Recording {
             shared_t_origin: 0,
             shared_mip_t1,
             shared_mip_first_block: 0,
+            shared_mip2_t1,
+            shared_mip2_first_block: 0,
             channels,
             start: 0.,
             end: 10.,
@@ -1355,7 +1435,7 @@ impl Recording {
 
     fn window(&self, zoom: f64, pan: f64) -> (f64, f64) {
         let total = self.end - self.start;
-        let span = total / zoom.clamp(1., 1024.);
+        let span = total / zoom.clamp(1., 1e6);
         (self.start + (total - span) * pan.clamp(0., 1.), span)
     }
 
@@ -1394,30 +1474,23 @@ impl Recording {
         }
     }
 
-    fn stream_reduced<F: FnMut(f64, f64)>(
+    fn stream_l1_slice<F: FnMut(f64, f64)>(
         &self,
         c: &Channel,
         ts: &[f64],
-        arch_bins: &[archive::Bucket],
         (a, b): (usize, usize),
-        (left, span, width): (f64, f64, usize),
-        mut emit: F,
+        seq_base: u64,
+        reducer: &mut mipmap::PixelReducer<'_>,
+        emit: &mut F,
     ) {
-        let right = left + span;
-        let raw_len = b.saturating_sub(a);
-        let mut reducer = mipmap::PixelReducer::new(left, span, width, ts, &c.y);
-        let mut seq = 0u64;
-        for bin in arch_bins {
-            reducer.push_archive_bin(bin, left, right, &mut seq, &mut emit);
-        }
-        let seq_base = seq;
-        if raw_len >= width * mipmap::MIP_STRIDE && !c.mip.lo.is_empty() {
+        let len = b.saturating_sub(a);
+        if len >= mipmap::MIP_STRIDE * 4 && !c.mip.lo.is_empty() {
             let (m0, m1) = c.mip.covered_blocks(a, b);
-            if m1 > m0 + 4 {
+            if m1 > m0 + 2 {
                 let prefix_end = c.mip.head_offset + m0 * mipmap::MIP_STRIDE;
                 let suffix_start = c.mip.head_offset + m1 * mipmap::MIP_STRIDE;
                 for i in a..prefix_end {
-                    reducer.push_raw_sample(i, seq_base, &mut emit);
+                    reducer.push_raw_sample(i, seq_base, emit);
                 }
                 if c.synced {
                     let g_block0 = (self.shared_t_origin + c.t_offset + c.mip.head_offset)
@@ -1438,7 +1511,7 @@ impl Recording {
                             (mip_lo[k], mip_hi[k], mip_idx[k]),
                             base,
                             seq_base,
-                            &mut emit,
+                            emit,
                         );
                     }
                 } else {
@@ -1449,18 +1522,84 @@ impl Recording {
                             (c.mip.lo[blk], c.mip.hi[blk], c.mip.idx[blk]),
                             base,
                             seq_base,
-                            &mut emit,
+                            emit,
                         );
                     }
                 }
                 for i in suffix_start..b {
-                    reducer.push_raw_sample(i, seq_base, &mut emit);
+                    reducer.push_raw_sample(i, seq_base, emit);
                 }
-            } else {
-                for i in a..b {
-                    reducer.push_raw_sample(i, seq_base, &mut emit);
-                }
+                return;
             }
+        }
+        for i in a..b {
+            reducer.push_raw_sample(i, seq_base, emit);
+        }
+    }
+
+    fn stream_reduced<F: FnMut(f64, f64)>(
+        &self,
+        c: &Channel,
+        ts: &[f64],
+        arch_bins: &[archive::Bucket],
+        (a, b): (usize, usize),
+        (left, span, width): (f64, f64, usize),
+        mut emit: F,
+    ) {
+        let right = left + span;
+        let raw_len = b.saturating_sub(a);
+        let mut reducer = mipmap::PixelReducer::new(left, span, width, ts, &c.y);
+        let mut seq = 0u64;
+        for bin in arch_bins {
+            reducer.push_archive_bin(bin, left, right, &mut seq, &mut emit);
+        }
+        let seq_base = seq;
+        if raw_len >= width * mipmap::MIP2_STRIDE && !c.mip.lo2.is_empty() {
+            let (m0, m1) = c.mip.covered_l2_blocks(a, b);
+            if m1 > m0 + 4 {
+                let prefix_end = c.mip.head2_offset + m0 * mipmap::MIP2_STRIDE;
+                let suffix_start = c.mip.head2_offset + m1 * mipmap::MIP2_STRIDE;
+                self.stream_l1_slice(c, ts, (a, prefix_end), seq_base, &mut reducer, &mut emit);
+                if c.synced {
+                    let g_block0 = (self.shared_t_origin + c.t_offset + c.mip.head2_offset)
+                        / mipmap::MIP2_STRIDE;
+                    debug_assert!(
+                        (self.shared_t_origin + c.t_offset + c.mip.head2_offset)
+                            .is_multiple_of(mipmap::MIP2_STRIDE)
+                    );
+                    let s_base = g_block0 - self.shared_mip2_first_block;
+                    let mip2_t1 = &self.shared_mip2_t1[s_base + m0..s_base + m1];
+                    let mip2_lo = &c.mip.lo2[m0..m1];
+                    let mip2_hi = &c.mip.hi2[m0..m1];
+                    let mip2_idx = &c.mip.idx2[m0..m1];
+                    for k in 0..(m1 - m0) {
+                        let base = c.mip.head2_offset + (m0 + k) * mipmap::MIP2_STRIDE;
+                        reducer.push_mip2_block(
+                            mip2_t1[k],
+                            (mip2_lo[k], mip2_hi[k], mip2_idx[k]),
+                            base,
+                            seq_base,
+                            &mut emit,
+                        );
+                    }
+                } else {
+                    for blk in m0..m1 {
+                        let base = c.mip.head2_offset + blk * mipmap::MIP2_STRIDE;
+                        reducer.push_mip2_block(
+                            ts[base + mipmap::MIP2_STRIDE - 1],
+                            (c.mip.lo2[blk], c.mip.hi2[blk], c.mip.idx2[blk]),
+                            base,
+                            seq_base,
+                            &mut emit,
+                        );
+                    }
+                }
+                self.stream_l1_slice(c, ts, (suffix_start, b), seq_base, &mut reducer, &mut emit);
+            } else {
+                self.stream_l1_slice(c, ts, (a, b), seq_base, &mut reducer, &mut emit);
+            }
+        } else if raw_len >= width * mipmap::MIP_STRIDE && !c.mip.lo.is_empty() {
+            self.stream_l1_slice(c, ts, (a, b), seq_base, &mut reducer, &mut emit);
         } else {
             for i in a..b {
                 reducer.push_raw_sample(i, seq_base, &mut emit);
@@ -2314,7 +2453,8 @@ fn bench_900k_10ch_performance() {
     // Measure exact live payload bytes/row for 1, 3, 10 channels (samples + L1 mipmap)
     let bytes_per_row = |k: usize| -> (f64, f64) {
         let shared_t_b = rec_raw.shared_t.len() * std::mem::size_of::<f64>();
-        let shared_mip_b = rec_raw.shared_mip_t1.len() * std::mem::size_of::<f64>();
+        let shared_mip_b = (rec_raw.shared_mip_t1.len() + rec_raw.shared_mip2_t1.len())
+            * std::mem::size_of::<f64>();
         let ch_y_b: usize = rec_raw.channels[..k]
             .iter()
             .map(|c| c.y.len() * std::mem::size_of::<f64>() + c.t_own.len() * std::mem::size_of::<f64>())
@@ -2325,6 +2465,9 @@ fn bench_900k_10ch_performance() {
                 c.mip.lo.len() * std::mem::size_of::<f64>()
                     + c.mip.hi.len() * std::mem::size_of::<f64>()
                     + c.mip.idx.len() * std::mem::size_of::<u16>()
+                    + c.mip.lo2.len() * std::mem::size_of::<f64>()
+                    + c.mip.hi2.len() * std::mem::size_of::<f64>()
+                    + c.mip.idx2.len() * std::mem::size_of::<u32>()
             })
             .sum();
         (
@@ -2436,5 +2579,185 @@ fn bench_900k_10ch_performance() {
     println!(
         "CSV_EXPORT_ROWS={exported} SIZE_MIB={csv_mib:.1} TIME_S={csv_s:.3} EQUIV_119MIB_S={csv_equiv_119:.3} MBPS={:.1}",
         csv_mib / csv_s
+    );
+}
+
+#[test]
+fn lossless_retention_honors_archive_compress_and_exact_cache_secs() {
+    use crate::stream::Stream;
+    let tick = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tick_bg = tick.clone();
+    // Simulate a fast stream whose timestamps jump by 0.5s per frame so 60s elapses in milliseconds.
+    let mut r = Recording::streaming(
+        vec!["wave".into()],
+        Stream::spawn(move |_| {
+            let n = tick_bg.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(vec![(n as f64 * 0.3).sin()])
+        }),
+    );
+    r.keep_history = true;
+    r.set_retention(300.0, false);
+
+    // Push 60 seconds @ 100 Hz (6000 samples > 1024 trim batch threshold) and run pump().
+    for i in 0..6000 {
+        let t = i as f64 * 0.01;
+        let idx = r.push_shared_t(t);
+        let orig = r.shared_t_origin;
+        r.channels[0].push_at(t, (t * 2.0).sin(), &r.shared_t, orig, idx);
+        r.end = t;
+    }
+    r.run(false);
+    let _ = r.pump();
+    // Default lossless mode: >10s samples MUST NOT be archived into lossy square-wave buckets!
+    assert_eq!(r.archive_end(), 0.0);
+    assert_eq!(r.channels[0].y.len(), 6000);
+
+    // Enable archive_compress with exact_cache_secs = 20.0 -> retains last 20s exact, archives older.
+    r.set_retention(20.0, true);
+    let _ = r.pump();
+    assert!(
+        r.archive_end() > 38.0 && r.archive_end() <= 40.5,
+        "archive_end={}",
+        r.archive_end()
+    );
+    assert!(r.channels[0].y.len() >= 1950 && r.channels[0].y.len() <= 2100);
+}
+
+#[test]
+fn l2_mipmap_preserves_spikes_and_lossless_old_zoom_on_2m_samples() {
+    let n = 2_000_000usize;
+    let width = 1440usize;
+    // 2_000_000 >= 1440 * 1024 = 1_474_560 -> exercises L2 mipmap path!
+    let mut r = Recording {
+        keep_history: true,
+        start: 0.0,
+        end: (n - 1) as f64 / 1000.0,
+        ..Default::default()
+    };
+    r.shared_t.reserve(n);
+    let mut ch = Channel::new_synced("sig".into(), 0, 0);
+    ch.y.reserve(n);
+    r.channels.push(ch);
+
+    for i in 0..n {
+        let t = i as f64 / 1000.0;
+        // Inject opposing single-sample spikes INSIDE the same 1024-sample L2 block near t=2.0s
+        // (1998s in the past!) plus another spike near t=1000.0s.
+        let v = match i {
+            2_050 => -180.0,
+            2_051 => 240.0,
+            1_000_500 => -90.0,
+            _ => (t * 3.0).sin(),
+        };
+        let idx = r.push_shared_t(t);
+        r.channels[0].push_at(t, v, &r.shared_t, 0, idx);
+    }
+    assert_eq!(r.channels[0].mip.lo2.len(), n / mipmap::MIP2_STRIDE);
+    assert_eq!(r.shared_mip2_t1.len(), n / mipmap::MIP2_STRIDE);
+    assert_eq!(r.bounds(0, 1.0, 0.0, false), vec![-180.0, 240.0]);
+
+    // 1) Full-window L2 rendering must preserve BOTH opposing spikes in exact chronological order.
+    let pts = r.scaled_points(0, width, 1.0, 0.0, &[-300.0, 300.0]);
+    assert!(pts.len() <= width * 2);
+    assert!(pts.windows(2).all(|w| w[0].x <= w[1].x));
+    let expected_lo_y = ((300.0 - (-180.0)) / 600.0) as f32;
+    let expected_hi_y = ((300.0 - 240.0) / 600.0) as f32;
+    let pos_lo = pts
+        .iter()
+        .position(|p| (p.y - expected_lo_y).abs() < 1e-4)
+        .expect("-180 L2 spike preserved");
+    let pos_hi = pts
+        .iter()
+        .position(|p| (p.y - expected_hi_y).abs() < 1e-4)
+        .expect("+240 L2 spike preserved");
+    assert!(pos_lo < pos_hi, "L2 negative spike must precede positive spike");
+
+    // 2) Deep zoom (zoom = 200_000 -> 10 ms span!) onto the old t=2.05s segment must return
+    // exact lossless original raw samples (zero archive square-wave distortion).
+    let zoom = 200_000.0;
+    let total = r.duration();
+    let span = total / zoom;
+    let target_left = 2.045;
+    let pan = (target_left - r.start) / (total - span);
+    let zoomed = r.scaled_points(0, width, zoom, pan, &[-300.0, 300.0]);
+    assert!(zoomed.len() >= 9 && zoomed.len() <= 12, "len={}", zoomed.len());
+    assert!(zoomed.iter().any(|p| (p.y - expected_lo_y).abs() < 1e-4));
+    assert!(zoomed.iter().any(|p| (p.y - expected_hi_y).abs() < 1e-4));
+}
+
+#[test]
+#[ignore = "benchmark 5M lossless rows x 4ch and 10ch with L1+L2 mipmap (run with --release -- --ignored --nocapture)"]
+fn bench_5m_lossless_l2_performance() {
+    use std::time::Instant;
+    let n_rows = 5_000_000usize;
+    let n_ch = 10usize;
+    let width = 1440usize;
+    let t_build0 = Instant::now();
+    let mut rec = Recording {
+        keep_history: true,
+        start: 0.0,
+        end: (n_rows - 1) as f64 / 2000.0, // 2500s (~41.7 min) @ 2000 Hz!
+        ..Default::default()
+    };
+    rec.shared_t.reserve(n_rows);
+    for ch in 0..n_ch {
+        let mut c = Channel::new_synced(format!("ch_{ch}"), 0, 0);
+        c.y.reserve(n_rows);
+        rec.channels.push(c);
+    }
+    for i in 0..n_rows {
+        let t = i as f64 / 2000.0;
+        let idx = rec.push_shared_t(t);
+        for (ch, c) in rec.channels.iter_mut().enumerate() {
+            let f = (ch + 1) as f64 * 0.5;
+            let v = (t * f).sin() + 0.1 * (t * f * 11.0).cos();
+            c.push_at(t, v, &rec.shared_t, 0, idx);
+        }
+    }
+    let build_ms = t_build0.elapsed().as_secs_f64() * 1000.0;
+    let axis = [-2.0, 2.0];
+    let measure = |k: usize, zoom: f64, pan: f64| -> (f64, f64, usize) {
+        let mut verts = 0usize;
+        for ch in 0..k {
+            let _ = rec.bounds(ch, zoom, pan, false);
+            verts += rec.scaled_points(ch, width, zoom, pan, &axis).len();
+        }
+        let iters = 31;
+        let mut bt = Vec::with_capacity(iters);
+        let mut pt = Vec::with_capacity(iters);
+        for _ in 0..iters {
+            let t0 = Instant::now();
+            for ch in 0..k {
+                std::hint::black_box(rec.bounds(ch, zoom, pan, false));
+            }
+            let t1 = Instant::now();
+            for ch in 0..k {
+                std::hint::black_box(rec.scaled_points(ch, width, zoom, pan, &axis));
+            }
+            let t2 = Instant::now();
+            bt.push(t1.duration_since(t0).as_secs_f64() * 1000.0);
+            pt.push(t2.duration_since(t1).as_secs_f64() * 1000.0);
+        }
+        bt.sort_by(f64::total_cmp);
+        pt.sort_by(f64::total_cmp);
+        (bt[iters / 2], pt[iters / 2], verts)
+    };
+    let (b10_full, p10_full, v10_full) = measure(10, 1.0, 0.0);
+    let (b10_mid, p10_mid, v10_mid) = measure(10, 5.0, 0.25); // 1M visible -> L1
+    let (b10_zoom, p10_zoom, v10_zoom) = measure(10, 2500.0, 0.01); // 1s old lossless detail!
+    let ram_mib = rec.raw_sample_bytes() as f64 / (1024.0 * 1024.0);
+    println!("=== BENCH_5M_LOSSLESS_L2 ===");
+    println!("ROWS={n_rows} CH={n_ch} BUILD_MS={build_ms:.1} RAW_RAM_MIB={ram_mib:.1}");
+    println!(
+        "FULL_5M_10CH_L2_MS={:.3} (bounds={b10_full:.3} + pts={p10_full:.3}, verts={v10_full})",
+        b10_full + p10_full
+    );
+    println!(
+        "VIEW_1M_10CH_L1_MS={:.3} (bounds={b10_mid:.3} + pts={p10_mid:.3}, verts={v10_mid})",
+        b10_mid + p10_mid
+    );
+    println!(
+        "OLD_1S_ZOOM_10CH_RAW_MS={:.3} (bounds={b10_zoom:.3} + pts={p10_zoom:.3}, verts={v10_zoom})",
+        b10_zoom + p10_zoom
     );
 }
