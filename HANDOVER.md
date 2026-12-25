@@ -864,3 +864,7 @@ desktop/src/FitDialog.qml 接入波形窗口 A/B 区间工具栏（拟合按钮�
 ## Rust 迁移进度补充 · 内存监视窗（Memory Hex Dump）
 
 desktop/src/memory.rs 提供只读内存十六进制视图的 8/16/32 位小端分组、ASCII 映射、相邻刷新变动高亮、模拟 SRAM/STM32 外设页数据以及防覆盖 .txt/.bin 导出。desktop/src/MemView.qml 作为资源组件嵌入工作区（＋ 内存新建 mem-N 窗口），支持地址输入定位、前后翻页、ELF 符号地址跳转、位宽与 128B–4KB 页大小切换、自动刷新及导出。project.rs 校验并保存 base_addr、page_size、unit_bytes、auto。已通过 59 项 Rust 单测、Clippy、probe-rs 检查，以及 LIVEDEBUG_SMOKE_MEM=1 离屏验证（含 .txt 导出、另存、重开与 Python load_project_file 回读）。当前仅限只读模拟页，未接入真机任意地址内存读写。
+
+## Rust 迁移进度补充 · SEGGER RTT 终端与二进制流
+
+desktop/src/rtt.rs 实现 32 位 _SEGGER_RTT 控制块解析与环形缓冲区回绕切片、ANSI 16/RGB SGR 彩色转安全 HTML、JustFloat（00 00 80 7F 帧尾）与 Fixed（可选帧头 + 多类型小端）二进制流解码器，以及模拟 RTT 终端日志与命令回显。desktop/src/RttView.qml 嵌入工作区（＋ RTT 新建 rtt-N 窗口），自动识别 ELF 中的 _SEGGER_RTT 地址，支持时间戳、自动滚底、关键字过滤、二进制流配置与预览、命令历史和 HEX 发送。project.rs 校验并保存完整 RTT 状态字段。已通过 61 项 Rust 单测、Clippy、probe-rs 检查，以及 LIVEDEBUG_SMOKE_RTT=1 离屏验证（另存、重开与 Python 回读）。当前仅接入模拟演示流，未接入真机探针 RTT 传输。

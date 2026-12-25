@@ -285,6 +285,8 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 ("svd", "newSvd", "SVD", "外设寄存器")
             } else if entry["newMem"].is_string() {
                 ("mem", "newMem", "内存", "内存监视")
+            } else if entry["newRtt"].is_string() {
+                ("rtt", "newRtt", "RTT", "RTT 终端")
             } else {
                 ("fft", "newFft", "频", "FFT 频谱")
             };
@@ -330,6 +332,28 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     ))
             {
                 return Err("invalid window geometry".into());
+            }
+            if !entry["rtt"].is_null() {
+                if window["kind"] != "rtt" || !window["state"].is_object() {
+                    return Err("invalid RTT window".into());
+                }
+                for (key, v) in entry["rtt"].as_object().ok_or("invalid RTT edits")? {
+                    let valid = match key.as_str() {
+                        "cb_addr" | "stream_hdr" => v.is_string(),
+                        "ts" | "autoscroll" | "stream_enabled" | "hex_send" => v.is_boolean(),
+                        "stream_proto" => matches!(v.as_str(), Some("justfloat" | "fixed")),
+                        "stream_dtype" => {
+                            matches!(v.as_str(), Some("f32" | "i32" | "u32" | "i16" | "u16" | "i8" | "u8"))
+                        }
+                        "stream_channels" => v.as_u64().is_some_and(|c| (1..=32).contains(&c)),
+                        "eol" => matches!(v.as_str(), Some("" | "\n" | "\r\n" | "\r")),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err("invalid RTT setting".into());
+                    }
+                    window["state"][key] = v.clone();
+                }
             }
             if !entry["mem"].is_null() {
                 if window["kind"] != "mem" || !window["state"].is_object() {
@@ -904,6 +928,22 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(mem["windows"][1]["kind"], "mem");
     assert_eq!(mem["windows"][1]["state"]["page_size"], 512);
     assert_eq!(mem["windows"][1]["state"]["unit_bytes"], 4);
+    let rtt_copy = |state: Value| {
+        let old = json!({"float_rect":[0,0,640,300],"active":false,"minimized":false});
+        let rtt = json!({"newRtt":"rtt-1","float_rect":[16,24,740,440],"active":true,"minimized":false,"rtt":state});
+        save_copy(&snapshot, &json!({"watch":[],"layout":[old,rtt]}).to_string())
+    };
+    assert!(rtt_copy(json!({"stream_proto": "bad"})).is_err());
+    let rtt: Value = serde_json::from_reader(
+        std::fs::File::open(
+            rtt_copy(json!({"cb_addr":"0x20001000","stream_enabled":true,"stream_proto":"fixed","stream_dtype":"i16","stream_channels":4})).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rtt["windows"][1]["kind"], "rtt");
+    assert_eq!(rtt["windows"][1]["state"]["stream_proto"], "fixed");
+    assert_eq!(rtt["windows"][1]["state"]["stream_channels"], 4);
     assert_ne!(first, second);
     let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
     assert_eq!(saved["windows"], profile["windows"]);

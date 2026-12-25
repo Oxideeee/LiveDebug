@@ -19,6 +19,8 @@ use source::source_preview;
 mod recent;
 use recent::recent_projects;
 mod recording;
+mod rtt;
+use rtt::{demo_rtt_poll, demo_rtt_send};
 mod stream;
 mod svd;
 use svd::{demo_registers, load_svd};
@@ -47,6 +49,8 @@ mod ffi {
             prev_hex: &str,
         ) -> String;
         fn export_memory(path: &str, base_addr: u32, raw_hex: &str, unit_bytes: u32) -> Result<String>;
+        fn demo_rtt_poll(seq: u32, elapsed_s: f64, proto: &str, channels: u32) -> String;
+        fn demo_rtt_send(text: &str, hex_mode: bool) -> String;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;

@@ -20,6 +20,7 @@ fn main() {
         "src/RecordButton.qml",
         "src/SvdView.qml",
         "src/MemView.qml",
+        "src/RttView.qml",
         "src/FitDialog.qml",
     ] {
         println!("cargo:rerun-if-changed={file}");

@@ -73,6 +73,12 @@ public:
             return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
         }
     }
+    Q_INVOKABLE QString demoRttPoll(int seq, double elapsedSeconds, const QString &proto, int channels) const {
+        return text(demo_rtt_poll(quint32(seq), elapsedSeconds, proto.toStdString(), quint32(channels)));
+    }
+    Q_INVOKABLE QString demoRttSend(const QString &input, bool hexMode) const {
+        return text(demo_rtt_send(input.toStdString(), hexMode));
+    }
     Q_SIGNAL void openFinished(const QString &error);
     Q_INVOKABLE void launchSession(const QString &snapshot, const QString &edits, const QString &mode) {
         const bool smoke = property("smokeOpen").toBool();
@@ -311,6 +317,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/OpenProject.qml")), "LiveDebug", 1, 0, "OpenProject");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SvdView.qml")), "LiveDebug", 1, 0, "SvdView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MemView.qml")), "LiveDebug", 1, 0, "MemView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RttView.qml")), "LiveDebug", 1, 0, "RttView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FitDialog.qml")), "LiveDebug", 1, 0, "FitDialog");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
@@ -498,6 +505,12 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     QCoreApplication::exit(!window->grabWindow().isNull() ? 0 : 1);
                 });
                 return;
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_RTT")) {
+                QVariant ok;
+                QMetaObject::invokeMethod(window, "exerciseRtt", Q_RETURN_ARG(QVariant, ok));
+                qInfo() << "RTT view verified:" << ok.toBool();
+                if (!ok.toBool()) return QCoreApplication::exit(1);
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MEM")) {
                 const auto expPath = qEnvironmentVariable("LIVEDEBUG_SMOKE_MEM_EXPORT");

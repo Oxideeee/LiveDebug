@@ -556,6 +556,31 @@ ApplicationWindow {
     }
     property int smokeSvdIndex: -1
     property string smokeSvdFile: ""
+    function exerciseRtt() {
+        tabs.currentIndex=2
+        let idx=root.allWindows.findIndex((w,i)=>w.kind==="rtt" && !stage.closed.includes(i))
+        if (idx<0) {
+            stage.addRtt()
+            idx=panels.count-1
+        }
+        stage.activate(idx)
+        const rtt=panels.itemAt(idx)?.rttViewItem
+        if (!rtt) return false
+        rtt.streamEnabled=true
+        rtt.streamProto="justfloat"
+        rtt.streamChannels=3
+        rtt.emitEdit()
+        if (rtt.demoMode) {
+            rtt.pollOnce()
+            if (!rtt.logLines.length || rtt.streamValues.length!==3) return false
+            if (!rtt.sendCommand("status")) return false
+            rtt.hexSend=true
+            if (!rtt.sendCommand("AA 55 01")) return false
+            rtt.hexSend=false
+            rtt.emitEdit()
+        }
+        return !!stage.snapshot()[idx]
+    }
     function exerciseMem(exportPath) {
         tabs.currentIndex=2
         let idx=root.allWindows.findIndex((w,i)=>w.kind==="mem" && !stage.closed.includes(i))
@@ -1080,6 +1105,7 @@ ApplicationWindow {
                 Button { text: "＋ FFT"; visible: root.live; onClicked: stage.addSpectrum() }
                 Button { text: "＋ SVD"; onClicked: stage.addSvd() }
                 Button { text: "＋ 内存"; onClicked: stage.addMem() }
+                Button { text: "＋ RTT"; onClicked: stage.addRtt() }
                 Button { text: "还原布局"; onClicked: stage.restore() }
                 Button {
                     id: arrangeButton
@@ -1320,6 +1346,16 @@ ApplicationWindow {
                     panelRows.append({slot:i})
                     activate(i)
                 }
+                function addRtt() {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some(w=>w.win_id==="rtt-"+n)) ++n
+                    root.extraWindows=root.extraWindows.concat([{kind:"rtt",win_id:"rtt-"+n,short_tag:"RTT"+n,
+                        title:"RTT 终端 "+n,state:{cb_addr:"",ts:false,autoscroll:true,stream_enabled:false,stream_proto:"justfloat",stream_dtype:"f32",stream_channels:3,stream_hdr:"",hex_send:false,eol:"\r\n"},
+                        float_rect:[50,36,740,440]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                }
                 function restore() {
                     if (root.extraWindows.length) panelRows.remove(root.profile.windows.length,root.extraWindows.length)
                     root.extraWindows=[]
@@ -1344,6 +1380,8 @@ ApplicationWindow {
                                 svd:i>=root.profile.windows.length && w.kind==="svd" ? Object.assign({},w.state,p.svdEdits || {}) : p.svdEdits,
                                 newMem:i>=root.profile.windows.length && w.kind==="mem" ? w.win_id : null,
                                 mem:i>=root.profile.windows.length && w.kind==="mem" ? Object.assign({},w.state,p.memEdits || {}) : p.memEdits,
+                                newRtt:i>=root.profile.windows.length && w.kind==="rtt" ? w.win_id : null,
+                                rtt:i>=root.profile.windows.length && w.kind==="rtt" ? Object.assign({},w.state,p.rttEdits || {}) : p.rttEdits,
                                 newFft:i>=root.profile.windows.length && w.kind==="fft" ? w.win_id : null,
                                 fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots ?? (i>=root.profile.windows.length && w.kind==="wave" ? w.state : null), waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
@@ -1365,6 +1403,8 @@ ApplicationWindow {
                         readonly property var svdViewItem: svdLoader.item
                         property var memEdits: null
                         readonly property var memViewItem: memLoader.item
+                        property var rttEdits: null
+                        readonly property var rttViewItem: rttLoader.item
                         function showXY() {
                             if (!body.xy) return false
                             stage.activate(index)
@@ -1454,6 +1494,8 @@ ApplicationWindow {
                             if (svdLoader.item) svdLoader.item.restore()
                             memEdits = null
                             if (memLoader.item) memLoader.item.restore()
+                            rttEdits = null
+                            if (rttLoader.item) rttLoader.item.restore()
                             fftEdits = null
                             axis = null
                             renderStyle = null
@@ -1706,6 +1748,21 @@ ApplicationWindow {
                             readonly property bool xy: root.live && panel.modelData.kind==="xy"
                             readonly property bool svd: panel.modelData.kind === "svd"
                             readonly property bool mem: panel.modelData.kind === "mem"
+                            readonly property bool rtt: panel.modelData.kind === "rtt"
+                            Loader {
+                                id: rttLoader
+                                anchors.fill: parent
+                                active: body.rtt
+                                visible: body.rtt
+                                sourceComponent: RttView {
+                                    backend: root.recording
+                                    initialState: body.stateData
+                                    symbols: root.data.symbols
+                                    demoMode: root.live && !root.replay && root.channels.length > 0 && root.channels[0].startsWith("[模拟]")
+                                    collecting: root.collecting
+                                    onEdited: patch => { panel.rttEdits = patch; stage.dirty = true }
+                                }
+                            }
                             Loader {
                                 id: memLoader
                                 anchors.fill: parent
