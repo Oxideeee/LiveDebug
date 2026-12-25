@@ -130,7 +130,7 @@ impl Plan {
             if matches.next().is_some() {
                 return Err(format!("{name}: ambiguous or unsupported watch"));
             }
-            if w["is_struct"] == true || matches!(s["dtype"].as_str(), Some("struct" | "union")) {
+            if w["is_struct"] == true || matches!(s["dtype"].as_str(), Some("struct" | "union" | "array")) {
                 continue;
             }
             let is_dyn = s["is_dynamic_ptr"] == true || w["is_dynamic_ptr"] == true;

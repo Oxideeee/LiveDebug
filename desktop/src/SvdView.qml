@@ -461,8 +461,16 @@ ColumnLayout {
                         height: 26
                         color: isReg ? (index % 2 ? Theme.withAlpha(Theme.headBg, 0.45) : "transparent") : Theme.withAlpha(Theme.winBg, 0.4)
 
+                        MouseArea {
+                            anchors.fill: parent
+                            z: 0
+                            enabled: isReg && modelData.hasFields
+                            onDoubleClicked: view.toggleExpand(reg.name)
+                        }
+
                         RowLayout {
                             anchors { fill: parent; leftMargin: isReg ? 8 : 24; rightMargin: 8 }
+                            z: 1
                             spacing: 6
 
                             Item {

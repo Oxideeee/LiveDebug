@@ -27,46 +27,96 @@ Popup {
     property var expandedMap: ({})
     property int selectedIndex: 0
 
-    function directChildrenOf(parentName) {
-        if (!parentName) return []
-        const out = []
-        const seen = {}
+    function parentOfName(sn) {
+        if (!sn) return ""
+        if (sn.startsWith("*")) return sn.slice(1)
+        const i1 = sn.lastIndexOf(".")
+        const i2 = sn.lastIndexOf("->")
+        const i3 = sn.lastIndexOf("[")
+        const m = Math.max(i1, i2, i3)
+        if (m <= 0) return ""
+        let p = sn.slice(0, m)
+        if (p.startsWith("(") && p.endsWith(")")) p = p.slice(1, -1)
+        return p
+    }
+
+    function arrayIndexOf(sn) {
+        const m = /\[(\d+)\]$/.exec(sn)
+        return m ? Number(m[1]) : -1
+    }
+
+    // Pre-indexed parent -> direct children map (O(1) lookup, supports ., ->, [i], *ptr, numeric array order)
+    readonly property var childrenByParent: {
+        const map = Object.create(null)
+        const seen = Object.create(null)
         for (const s of (symbols || [])) {
+            if (!s.member) continue
             const sn = String(s.watch_name || s.name || "")
-            if (!sn || sn === parentName || seen[sn]) continue
-            let rest = ""
-            if (sn.startsWith(parentName + ".")) rest = sn.slice(parentName.length + 1)
-            else if (sn.startsWith(parentName + "->")) rest = sn.slice(parentName.length + 2)
-            else continue
-            if (rest.includes(".") || rest.includes("->")) continue
-            seen[sn] = true
-            out.push(s)
+            const p = parentOfName(sn)
+            if (!p) continue
+            const uniq = p + "\n" + sn
+            if (seen[uniq]) continue
+            seen[uniq] = true
+            if (!map[p]) map[p] = []
+            map[p].push(s)
         }
-        return out
+        for (const k in map) {
+            const arr = map[k]
+            if (arr.length > 1 && arrayIndexOf(String(arr[0].watch_name || arr[0].name || "")) >= 0) {
+                arr.sort((a, b) => arrayIndexOf(String(a.watch_name || a.name || "")) - arrayIndexOf(String(b.watch_name || b.name || "")))
+            }
+        }
+        return map
+    }
+
+    function directChildrenOf(parentRow, parentName) {
+        if (!parentName) return []
+        const indexed = childrenByParent[parentName]
+        if (indexed && indexed.length > 0) return indexed
+        // Fallback for scalar arrays without DWARF member entries (matches Python core.py::children_of)
+        const dt = String(parentRow?.dtype || "")
+        const elemW = ({u8:1,i8:1,u16:2,i16:2,u32:4,i32:4,f32:4,u64:8,i64:8,f64:8})[dt] || 0
+        const cnt = Number(parentRow?.count || 1)
+        if (!parentRow?.is_struct && elemW > 0 && cnt > 1) {
+            const baseAddr = typeof parentRow.addr === "number" ? parentRow.addr : parseInt(String(parentRow.addr || "0"), 16)
+            const out = []
+            const lim = Math.min(cnt, 64)
+            for (let i = 0; i < lim; ++i) {
+                const elemAddr = isFinite(baseAddr) ? ((baseAddr + i * elemW) >>> 0) : 0
+                out.push({
+                    name: parentName + "[" + i + "]",
+                    addr: "0x" + elemAddr.toString(16).toUpperCase().padStart(8, "0"),
+                    size: elemW,
+                    dtype: dt,
+                    count: 1,
+                    member: true,
+                    decl_file: parentRow.decl_file,
+                    decl_line: parentRow.decl_line
+                })
+            }
+            return out
+        }
+        return []
+    }
+
+    function isExpandableRow(row, key, depth) {
+        if (depth >= 8 || !key) return false
+        if (childrenByParent[key] && childrenByParent[key].length > 0) return true
+        const dt = String(row?.dtype || "")
+        return !row?.is_struct && Number(row?.count || 1) > 1 && ["u8","i8","u16","i16","u32","i32","u64","i64","f32","f64"].includes(dt)
     }
 
     function shortLeaf(fullName, depth) {
         if (depth <= 0) return fullName
+        if (fullName.startsWith("*")) return fullName
         const i1 = fullName.lastIndexOf(".")
         const i2 = fullName.lastIndexOf("->")
-        const m = Math.max(i1, i2)
+        const i3 = fullName.lastIndexOf("[")
+        const m = Math.max(i1, i2, i3)
         if (m < 0) return fullName
-        return m === i2 ? ("->" + fullName.slice(m + 2)) : fullName.slice(m + 1)
-    }
-
-    readonly property var childCountMap: {
-        const m = {}
-        for (const s of (symbols || [])) {
-            const sn = String(s.watch_name || s.name || "")
-            const i1 = sn.lastIndexOf(".")
-            const i2 = sn.lastIndexOf("->")
-            const idx = Math.max(i1, i2)
-            if (idx > 0) {
-                const parent = sn.slice(0, idx)
-                m[parent] = (m[parent] || 0) + 1
-            }
-        }
-        return m
+        if (m === i2) return "->" + fullName.slice(m + 2)
+        if (m === i1) return fullName.slice(m + 1)
+        return fullName.slice(m)
     }
 
     readonly property var treeRows: {
@@ -74,8 +124,21 @@ Popup {
         const rows = []
         const exp = expandedMap
         const all = symbols || []
+        function walk(s, depth) {
+            const sn = String(s.watch_name || s.name || "")
+            const hasKids = isExpandableRow(s, sn, depth)
+            const isExp = hasKids && !!exp[sn]
+            rows.push({row: s, key: sn, depth: depth, expandable: hasKids, expanded: isExp})
+            if (isExp) {
+                for (const k of directChildrenOf(s, sn)) walk(k, depth + 1)
+            }
+        }
         if (key) {
+            let matchCount = 0
+            const matchedRoots = Object.create(null)
+            // First show matching root symbols as full expandable trees (1:1 Python SymbolPaletteDialog)
             for (const s of all) {
+                if (s.member) continue
                 const sn = String(s.watch_name || s.name || "")
                 const addrStr = typeof s.addr === "number"
                     ? ("0x" + s.addr.toString(16).toUpperCase().padStart(8, "0"))
@@ -83,23 +146,32 @@ Popup {
                 if (sn.toLowerCase().includes(key) || addrStr.toLowerCase().includes(key) ||
                     String(s.dtype || "").toLowerCase().includes(key) ||
                     String(s.decl_file || "").toLowerCase().includes(key)) {
-                    rows.push({row: s, key: sn, depth: 0, expandable: false, expanded: false})
-                    if (rows.length >= 300) break
+                    matchedRoots[sn] = true
+                    walk(s, 0)
+                    if (++matchCount >= 300) return rows
+                }
+            }
+            // Then show matching member symbols whose root did not already match (e.g. searching "Yaw" finds VQF_INS.Yaw)
+            for (const s of all) {
+                if (!s.member) continue
+                const sn = String(s.watch_name || s.name || "")
+                const rootName = sn.replace(/^\*/, "").split(/[.[\->]/)[0]
+                if (matchedRoots[rootName]) continue
+                const addrStr = typeof s.addr === "number"
+                    ? ("0x" + s.addr.toString(16).toUpperCase().padStart(8, "0"))
+                    : String(s.addr || "")
+                if (sn.toLowerCase().includes(key) || addrStr.toLowerCase().includes(key) ||
+                    String(s.dtype || "").toLowerCase().includes(key) ||
+                    String(s.decl_file || "").toLowerCase().includes(key)) {
+                    walk(s, 0)
+                    if (++matchCount >= 300) break
                 }
             }
             return rows
         }
-        function walk(s, depth) {
-            const sn = String(s.watch_name || s.name || "")
-            const hasKids = (childCountMap[sn] || 0) > 0 && depth < 4
-            const isExp = hasKids && !!exp[sn]
-            rows.push({row: s, key: sn, depth: depth, expandable: hasKids, expanded: isExp})
-            if (isExp) {
-                for (const k of directChildrenOf(sn)) walk(k, depth + 1)
-            }
+        for (let i = 0; i < all.length; ++i) {
+            if (!all[i].member) walk(all[i], 0)
         }
-        const roots = all.filter(s => !s.member)
-        for (let i = 0; i < Math.min(roots.length, 400); ++i) walk(roots[i], 0)
         return rows
     }
 
@@ -108,8 +180,30 @@ Popup {
         copy[k] = !copy[k]
         expandedMap = copy
     }
+    function setSearchText(txt) {
+        searchField.text = txt
+        selectedIndex = 0
+    }
+    function caretPointForKey(key) {
+        symList.forceLayout()
+        const idx = treeRows.findIndex(r => r.key === key)
+        if (idx < 0) return []
+        symList.positionViewAtIndex(idx, ListView.Contain)
+        symList.forceLayout()
+        const item = symList.itemAtIndex(idx)
+        if (!item) return []
+        const p = item.caretCenter()
+        return p ? [p.x, p.y] : []
+    }
+    function hasVisibleKey(key) {
+        return treeRows.some(r => r.key === key)
+    }
 
     function pickDefaultType(row) {
+        if (row.is_struct || row.dtype === "struct" || row.dtype === "union" || row.dtype === "array")
+            return row.dtype || "struct"
+        if (row.is_ptr || row.dtype === "ptr")
+            return Number(row.size || 4) === 8 ? "u64" : "u32"
         const valid = ["u8", "i8", "u16", "i16", "u32", "i32", "f32", "f64"]
         if (row.dtype && valid.includes(row.dtype)) return row.dtype
         const sz = Number(row.size || 0)
@@ -121,6 +215,8 @@ Popup {
 
     function formatTypeCol(row) {
         const dt = String(row.dtype || "")
+        if (dt === "array") return "array[" + Number(row.count || 0) + "]"
+        if (row.is_ptr || dt === "ptr") return "ptr"
         if (row.is_struct || dt === "struct" || dt === "union") return dt || "struct"
         const validScalars = ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64", "bool"]
         if (!validScalars.includes(dt)) return "u8"
@@ -222,6 +318,14 @@ Popup {
                 onTextChanged: dlg.selectedIndex = 0
                 Keys.onDownPressed: dlg.selectedIndex = Math.min(dlg.treeRows.length - 1, dlg.selectedIndex + 1)
                 Keys.onUpPressed: dlg.selectedIndex = Math.max(0, dlg.selectedIndex - 1)
+                Keys.onRightPressed: {
+                    const cur = dlg.treeRows[dlg.selectedIndex]
+                    if (cur && cur.expandable && !cur.expanded) dlg.toggleExpand(cur.key)
+                }
+                Keys.onLeftPressed: {
+                    const cur = dlg.treeRows[dlg.selectedIndex]
+                    if (cur && cur.expanded) dlg.toggleExpand(cur.key)
+                }
                 Keys.onReturnPressed: {
                     if (dlg.selectedIndex >= 0 && dlg.selectedIndex < dlg.treeRows.length) {
                         dlg.addRowItem(dlg.treeRows[dlg.selectedIndex])
@@ -274,6 +378,7 @@ Popup {
                             readonly property var r: modelData.row
                             readonly property bool selected: dlg.selectedIndex === index
                             readonly property bool alreadyWatched: (dlg.watches || []).some(w => (w.watch_name || w.name) === modelData.key)
+                            function caretCenter() { return caretBox.mapToItem(null, caretBox.width * 0.5, caretBox.height * 0.5) }
 
                             width: symList.width
                             height: 28
@@ -282,22 +387,55 @@ Popup {
                                  : rowMa.containsMouse ? Theme.withAlpha(Theme.hover, 0.55)
                                  : (index % 2 ? Theme.withAlpha(Theme.headBg, 0.35) : "transparent")
 
-                            RowLayout {
-                                anchors { fill: parent; leftMargin: 12 + modelData.depth * 14; rightMargin: 12 }
-                                spacing: 8
+                            // Row click/double-click/context menu placed BELOW the expand arrow hit target (z: 0)
+                            MouseArea {
+                                id: rowMa
+                                anchors.fill: parent
+                                z: 0
+                                hoverEnabled: true
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                onClicked: mouse => {
+                                    dlg.selectedIndex = index
+                                    if (mouse.button === Qt.RightButton) symMenu.popup()
+                                }
+                                onDoubleClicked: {
+                                    dlg.selectedIndex = index
+                                    dlg.addRowItem(modelData)
+                                }
+                            }
 
-                                Label {
-                                    visible: modelData.expandable
-                                    text: modelData.expanded ? "▾" : "▸"
-                                    color: Theme.muted
-                                    font.pixelSize: 11
+                            RowLayout {
+                                anchors { fill: parent; leftMargin: 8 + Math.min(modelData.depth, 7) * 14; rightMargin: 12 }
+                                z: 1
+                                spacing: 6
+
+                                Item {
+                                    id: caretBox
+                                    Layout.preferredWidth: 20
+                                    Layout.fillHeight: true
+                                    Label {
+                                        anchors.centerIn: parent
+                                        visible: modelData.expandable
+                                        text: modelData.expanded ? "▾" : "▸"
+                                        color: expandMa.containsMouse ? Theme.primary : Theme.muted
+                                        font.pixelSize: 12
+                                    }
                                     MouseArea {
-                                        anchors.fill: parent; anchors.margins: -5
+                                        id: expandMa
+                                        anchors.fill: parent
+                                        visible: modelData.expandable
+                                        hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: dlg.toggleExpand(modelData.key)
+                                        onClicked: mouse => {
+                                            mouse.accepted = true
+                                            dlg.selectedIndex = index
+                                            dlg.toggleExpand(modelData.key)
+                                        }
+                                        onDoubleClicked: mouse => {
+                                            mouse.accepted = true
+                                        }
                                     }
                                 }
-                                Item { visible: !modelData.expandable; width: 10; height: 1 }
 
                                 Label {
                                     Layout.fillWidth: true
@@ -314,16 +452,18 @@ Popup {
                                     font.family: "monospace"
                                     font.pixelSize: 12
                                     color: symRow.selected ? Theme.containerText : Theme.muted
-                                    text: typeof r.addr === "number"
-                                        ? ("0x" + r.addr.toString(16).toUpperCase().padStart(8, "0"))
-                                        : String(r.addr || "")
+                                    text: r.is_dynamic_ptr
+                                        ? ("动态 (" + (r.deref_offsets || []).slice(-2).map(o => "+0x" + Number(o).toString(16).toUpperCase()).join("→") + ")")
+                                        : (typeof r.addr === "number"
+                                            ? ("0x" + r.addr.toString(16).toUpperCase().padStart(8, "0"))
+                                            : String(r.addr || ""))
                                 }
                                 Label {
                                     Layout.preferredWidth: 56
                                     font.family: "monospace"
                                     font.pixelSize: 12
                                     color: symRow.selected ? Theme.containerText : Theme.muted
-                                    text: r.size !== undefined ? String(r.size) : "0"
+                                    text: Number(r.bit_size || 0) > 0 ? (r.bit_size + "b") : (r.size !== undefined ? String(r.size) : "0")
                                 }
                                 Label {
                                     Layout.preferredWidth: 112
@@ -332,21 +472,6 @@ Popup {
                                     font.pixelSize: 12
                                     color: symRow.selected ? Theme.containerText : Theme.fg
                                     text: dlg.formatTypeCol(r)
-                                }
-                            }
-
-                            MouseArea {
-                                id: rowMa
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                onClicked: mouse => {
-                                    dlg.selectedIndex = index
-                                    if (mouse.button === Qt.RightButton) symMenu.popup()
-                                }
-                                onDoubleClicked: {
-                                    dlg.selectedIndex = index
-                                    dlg.addRowItem(modelData)
                                 }
                             }
 

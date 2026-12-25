@@ -46,34 +46,93 @@ Rectangle {
     property var colorTargetWatch: null
     readonly property var fallbackColors: ["#A8C7FA", "#FFB787", "#81C995", "#D0BCFF", "#7BDFF2", "#F48FB1", "#FDD663"]
 
+    function parentOfName(sn) {
+        if (!sn) return ""
+        if (sn.startsWith("*")) return sn.slice(1)
+        const i1 = sn.lastIndexOf(".")
+        const i2 = sn.lastIndexOf("->")
+        const i3 = sn.lastIndexOf("[")
+        const m = Math.max(i1, i2, i3)
+        if (m <= 0) return ""
+        let p = sn.slice(0, m)
+        if (p.startsWith("(") && p.endsWith(")")) p = p.slice(1, -1)
+        return p
+    }
+
+    function arrayIndexOf(sn) {
+        const m = /\[(\d+)\]$/.exec(sn)
+        return m ? Number(m[1]) : -1
+    }
+
+    readonly property var childrenByParent: {
+        const map = Object.create(null)
+        const seen = Object.create(null)
+        for (const s of (symbols || [])) {
+            if (!s.member) continue
+            const sn = String(s.watch_name || s.name || "")
+            const p = parentOfName(sn)
+            if (!p) continue
+            const uniq = p + "\n" + sn
+            if (seen[uniq]) continue
+            seen[uniq] = true
+            if (!map[p]) map[p] = []
+            map[p].push(s)
+        }
+        for (const k in map) {
+            const arr = map[k]
+            if (arr.length > 1 && arrayIndexOf(String(arr[0].watch_name || arr[0].name || "")) >= 0) {
+                arr.sort((a, b) => arrayIndexOf(String(a.watch_name || a.name || "")) - arrayIndexOf(String(b.watch_name || b.name || "")))
+            }
+        }
+        return map
+    }
+
     function directChildren(parentSym) {
         const pname = String(parentSym.watch_name || parentSym.name || "")
         if (!pname) return []
-        const out = []
-        const seen = {}
-        for (const s of (symbols || [])) {
-            const sn = String(s.watch_name || s.name || "")
-            if (!sn || sn === pname || seen[sn]) continue
-            let rest = ""
-            if (sn.startsWith(pname + ".")) rest = sn.slice(pname.length + 1)
-            else if (sn.startsWith(pname + "->")) rest = sn.slice(pname.length + 2)
-            else if (sn.startsWith(pname + "[")) rest = sn.slice(pname.length)
-            else continue
-            if (rest.startsWith("[")) {
-                // Direct array element like pname[0] (must not have further . or -> or [ after ])
-                if (!/^\[\d+\]$/.test(rest)) continue
-            } else {
-                // Direct struct field (must not contain nested ., ->, or [)
-                if (rest.includes(".") || rest.includes("->") || rest.includes("[")) continue
+        const indexed = childrenByParent[pname]
+        if (indexed && indexed.length > 0) return indexed
+        // Synthesize [0]..[count-1] for scalar arrays (manual watches, non-DWARF arrays, etc.)
+        const dt = String(parentSym.dtype || "")
+        const elemW = ({u8:1,i8:1,u16:2,i16:2,u32:4,i32:4,f32:4,u64:8,i64:8,f64:8})[dt] || 0
+        const cnt = Number(parentSym.count || 1)
+        if (!parentSym.is_struct && elemW > 0 && cnt > 1) {
+            const baseAddr = parseAddr(parentSym)
+            const out = []
+            const lim = Math.min(cnt, 64)
+            for (let i = 0; i < lim; ++i) {
+                if (parentSym.is_dynamic_ptr && parentSym.deref_offsets && parentSym.deref_offsets.length > 0) {
+                    const nextOffs = parentSym.deref_offsets.slice()
+                    nextOffs[nextOffs.length - 1] = Number(nextOffs[nextOffs.length - 1] || 0) + i * elemW
+                    out.push({
+                        name: pname + "[" + i + "]",
+                        addr: 0,
+                        size: elemW,
+                        dtype: dt,
+                        count: 1,
+                        is_dynamic_ptr: true,
+                        ptr_root: parentSym.ptr_root,
+                        deref_offsets: nextOffs
+                    })
+                } else {
+                    out.push({
+                        name: pname + "[" + i + "]",
+                        addr: (baseAddr + i * elemW) >>> 0,
+                        size: elemW,
+                        dtype: dt,
+                        count: 1,
+                        manual: true
+                    })
+                }
             }
-            seen[sn] = true
-            out.push(s)
+            return out
         }
-        return out
+        return []
     }
 
     function shortLeaf(fullName, depth) {
         if (depth <= 0) return fullName
+        if (fullName.startsWith("*")) return fullName
         const i1 = fullName.lastIndexOf(".")
         const i2 = fullName.lastIndexOf("->")
         const i3 = fullName.lastIndexOf("[")
@@ -90,6 +149,24 @@ Rectangle {
         return isFinite(v) ? (v >>> 0) : 0
     }
 
+    function resolveAddr(w) {
+        if (w.is_dynamic_ptr) {
+            let cur = parseAddr({addr: w.ptr_root})
+            const offs = w.deref_offsets || []
+            if (!cur || !offs.length) return 0
+            for (let i = 0; i < offs.length; ++i) {
+                const hex = backend.readRawHex(cur, 4)
+                if (!hex || hex.length < 8) return 0
+                const b = hexToBytes(hex)
+                const ptr = (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0
+                if (ptr === 0 || ptr === 0xFFFFFFFF) return 0
+                cur = (ptr + Number(offs[i] || 0)) >>> 0
+            }
+            return cur
+        }
+        return parseAddr(w)
+    }
+
     function hexToBytes(hexStr) {
         const out = []
         for (let i = 0; i + 1 < hexStr.length; i += 2) {
@@ -101,6 +178,13 @@ Rectangle {
     function formatLiveScalar(w, bytes) {
         if (!bytes || bytes.length === 0) return "—"
         const dtype = String(w.dtype || "u8")
+        if (w.is_ptr || dtype === "ptr") {
+            if (bytes.length >= 4) {
+                const p = (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0
+                return p === 0 ? "NULL" : ("0x" + p.toString(16).toUpperCase().padStart(8, "0"))
+            }
+            return "—"
+        }
         const elemSize = Math.max(1, Number(dtype.slice(1)) / 8 || 1)
         const count = Math.max(1, Math.min(Math.floor(bytes.length / elemSize), Number(w.count || Math.floor((w.size || elemSize) / elemSize) || 1)))
         const dv = new DataView(new ArrayBuffer(bytes.length))
@@ -135,8 +219,8 @@ Rectangle {
     }
 
     function readStructHexPreview(w) {
-        const addr = parseAddr(w)
-        if (!addr) return "—"
+        const addr = resolveAddr(w)
+        if (!addr) return w.is_dynamic_ptr ? "NULL" : "—"
         const hex = backend.readRawHex(addr, Math.min(8, Math.max(4, Number(w.size || 8))))
         if (!hex) return "—"
         const pairs = []
@@ -145,10 +229,10 @@ Rectangle {
     }
 
     function readChildLiveValue(w) {
-        const addr = parseAddr(w)
-        if (!addr) return hud.typeFormatter(w)
+        const addr = resolveAddr(w)
+        if (!addr) return w.is_dynamic_ptr ? "NULL" : hud.typeFormatter(w)
         const sz = Math.max(1, Math.min(32, Number(w.size || 4)))
-        if (w.is_struct) return readStructHexPreview(w)
+        if (w.is_struct || w.dtype === "struct" || w.dtype === "union" || w.dtype === "array") return readStructHexPreview(w)
         const hex = backend.readRawHex(addr, sz)
         if (!hex) return "—"
         return formatLiveScalar(w, hexToBytes(hex))
@@ -159,7 +243,7 @@ Rectangle {
         const exp = expandedMap
         function walk(item, depth, isRoot, rootIdx) {
             const key = String(item.watch_name || item.name || "")
-            const kids = depth < 4 ? directChildren(item) : []
+            const kids = depth < 8 ? directChildren(item) : []
             const canExp = kids.length > 0
             const isExp = canExp && !!exp[key]
             rows.push({
@@ -195,6 +279,20 @@ Rectangle {
     function closeRowMenu(idx) {
         const item = treeList.itemAtIndex(idx)
         if (item) item.dismissRowMenu()
+    }
+    function caretPointForKey(key) {
+        treeList.forceLayout()
+        const idx = flatRows.findIndex(r => r.key === key)
+        if (idx < 0) return []
+        treeList.positionViewAtIndex(idx, ListView.Contain)
+        treeList.forceLayout()
+        const item = treeList.itemAtIndex(idx)
+        if (!item) return []
+        const p = item.caretCenter()
+        return p ? [p.x, p.y] : []
+    }
+    function hasVisibleKey(key) {
+        return flatRows.some(r => r.key === key)
     }
 
     readonly property int expandedWidth: 316
@@ -351,6 +449,7 @@ Rectangle {
                     readonly property bool watchedSub: !isRoot && (hud.watches || []).some(x => (x.watch_name || x.name) === modelData.key)
                     readonly property var badges: hud.windowBadgesFor ? (hud.windowBadgesFor(modelData.key) || []) : []
                     property bool editingInline: false
+                    function caretCenter() { return hudCaretBox.mapToItem(null, hudCaretBox.width * 0.5, hudCaretBox.height * 0.5) }
 
                     width: treeList.width
                     height: 28
@@ -403,15 +502,22 @@ Rectangle {
                             }
                         }
 
-                        // Expand/collapse caret for structs/arrays
-                        Label {
+                        // Expand/collapse caret for structs/arrays/pointers
+                        Item {
+                            id: hudCaretBox
                             visible: modelData.expandable
-                            text: modelData.expanded ? "▾" : "▸"
-                            color: Theme.muted
-                            font.pixelSize: 11
+                            Layout.preferredWidth: 18
+                            Layout.fillHeight: true
+                            Label {
+                                anchors.centerIn: parent
+                                text: modelData.expanded ? "▾" : "▸"
+                                color: caretMa.containsMouse ? Theme.primary : Theme.muted
+                                font.pixelSize: 12
+                            }
                             MouseArea {
+                                id: caretMa
                                 anchors.fill: parent
-                                anchors.margins: -4
+                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: hud.toggleExpand(modelData.key)
                             }

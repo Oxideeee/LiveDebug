@@ -671,7 +671,7 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
             }));
             continue;
         }
-        if kind == "struct" {
+        if matches!(kind.as_str(), "struct" | "union" | "array") {
             let symbol = &input["symbols"][index];
             if symbol["ambiguous"] == true {
                 return Err("ambiguous symbol".into());
@@ -685,12 +685,13 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 16,
             )?;
             let label = symbol.get("watch_name").unwrap_or(&symbol["name"]);
+            let count = symbol["count"].as_u64().unwrap_or(1).max(1);
             let mut watch = json!({
                 "name": label,
                 "addr": addr,
                 "size": size,
-                "dtype": "struct",
-                "count": 1,
+                "dtype": kind,
+                "count": count,
                 "is_struct": true,
                 "visible": true,
                 "manual": false,

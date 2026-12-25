@@ -231,7 +231,7 @@ ApplicationWindow {
         root.targetElf = parsed.profile?.target?.elf || ""
         root.targetDevice = parsed.profile?.target?.device || "STM32F407IG"
         root.watches = (parsed.profile?.watch || []).map((w, i) => Object.assign({}, w, {
-            is_struct: !!w.is_struct || w.dtype === "struct" || w.dtype === "union",
+            is_struct: !!w.is_struct || w.dtype === "struct" || w.dtype === "union" || w.dtype === "array",
             ref: [i, ""],
             editedDisplayFormat: null
         }))
@@ -382,21 +382,30 @@ ApplicationWindow {
             notice = wname + " 已在监视列表中"
             return
         }
-        const isStruct = !!row.is_struct || row.dtype === "struct" || row.dtype === "union"
+        const isStruct = !!row.is_struct || row.dtype === "struct" || row.dtype === "union" || row.dtype === "array"
+        const isPtr = !!row.is_ptr || row.dtype === "ptr"
         const isBitfield = Number(row.bit_size || 0) > 0
         const colors = ["#A8C7FA", "#FFB787", "#81C995", "#D0BCFF", "#7BDFF2", "#F48FB1", "#FDD663"]
-        const elemWidth = isStruct ? 1 : Math.max(1, Number(String(type || "u8").slice(1)) / 8 || 1)
-        const cnt = isStruct ? 1 : (isBitfield ? 1 : Math.max(1, Math.floor(Number(row.size || elemWidth) / elemWidth)))
+        const savedDtype = isStruct ? (row.dtype || "struct") : (isPtr ? (Number(row.size || 4) === 8 ? "u64" : "u32") : type)
+        const elemWidth = isStruct ? 1 : Math.max(1, Number(String(savedDtype || "u8").slice(1)) / 8 || 1)
+        const cnt = isStruct ? Math.max(1, Number(row.count || 1)) : (isBitfield ? 1 : Math.max(1, Math.floor(Number(row.size || elemWidth) / elemWidth)))
         const numAddr = typeof row.addr === "number" ? row.addr : parseInt(String(row.addr || "0"), 16)
+        const symIdx = liveSymbols.indexOf(row)
+        const isManualFallback = !!row.manual || (symIdx < 0 && !isStruct && !row.is_dynamic_ptr)
+        const hexAddr = "0x" + (isFinite(numAddr) ? (numAddr >>> 0) : 0).toString(16).toUpperCase().padStart(8, "0")
         const entry = Object.assign({}, row, {
             name: wname,
             addr: isFinite(numAddr) ? (numAddr >>> 0) : 0,
-            dtype: isStruct ? "struct" : type,
+            dtype: savedDtype,
             is_struct: isStruct,
+            is_ptr: isPtr,
+            manual: isManualFallback,
             count: cnt,
             color: row.color || colors[watches.length % colors.length],
             visible: true,
-            ref: [liveSymbols.indexOf(row), isStruct ? "struct" : type]
+            ref: isManualFallback
+                ? [0, "@" + hexAddr + ":" + savedDtype + ":" + cnt]
+                : [symIdx, isStruct ? (row.dtype || "struct") : savedDtype]
         })
         watches = watches.concat([entry])
         // Auto-expand HUD capsule so newly added variable is immediately visible (1:1 Python)
@@ -788,6 +797,27 @@ ApplicationWindow {
         }
         return "FAIL:unknown_step"
     }
+    function paletteOpenForExpand(query) {
+        symbolPalette.open()
+        symbolPalette.setSearchText(query)
+        return true
+    }
+    function paletteCaretPoint(key) { return symbolPalette.caretPointForKey(key) }
+    function paletteHasKey(key) { return symbolPalette.hasVisibleKey(key) }
+    function paletteClose() { symbolPalette.close() }
+    function hudPrepExpandTest() {
+        const sDji = root.liveSymbols.find(s => (s.watch_name || s.name) === "dji_mottor")
+        const sTcb = root.liveSymbols.find(s => (s.watch_name || s.name) === "pxCurrentTCB")
+        if (!sDji || !sTcb) return false
+        root.addWatch(sDji, sDji.dtype || "array")
+        root.addWatch(sTcb, "u32")
+        root.addManualWatch(0x20007588, "f32", 4)
+        hudCapsule.collapsed = false
+        hudCapsule.savedX = 18; hudCapsule.savedY = 80
+        return true
+    }
+    function hudCaretPoint(key) { return hudCapsule.caretPointForKey(key) }
+    function hudHasKey(key) { return hudCapsule.hasVisibleKey(key) }
     function exerciseTheme() {
         const before = Theme.themeId
         settingsDialog.open()
@@ -3906,7 +3936,7 @@ ApplicationWindow {
                                     id: curve
                                     required property int modelData
                                     required property int index
-                                    readonly property int pane: body.paneFor(body.owners[modelData].name)
+                                    readonly property int pane: body.owners[modelData] ? body.paneFor(body.owners[modelData].watch_name || body.owners[modelData].name) : 0
                                     y: pane*body.paneHeight
                                     height: Math.max(1,body.paneHeight-2)
                                     width: body.width

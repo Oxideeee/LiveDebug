@@ -727,6 +727,17 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 const auto dir = qEnvironmentVariable("LIVEDEBUG_SMOKE_BLANK_DIR");
                 const auto elfPath = qEnvironmentVariable("LIVEDEBUG_SMOKE_BLANK_ELF");
                 window->resize(1440, 900);
+                auto clickPoint = [window](const QVariant &ptVar) -> bool {
+                    const auto list = ptVar.value<QJSValue>().toVariant().toList();
+                    if (list.size() != 2) return false;
+                    const QPointF pos(list[0].toDouble(), list[1].toDouble());
+                    for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                        QMouseEvent ev(type, pos, window->mapToGlobal(pos), Qt::LeftButton,
+                            type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(window, &ev);
+                    }
+                    return true;
+                };
                 struct StepSpec { const char *name; int delayMs; const char *shot; };
                 const QList<StepSpec> steps{
                     {"load_elf", 200, nullptr},
@@ -734,26 +745,72 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     {"spawn_before_connect", 480, "blank_02_pre_connect.png"},
                     {"connect_and_add_vars", 750, "blank_03_live_wave_hud_menu.png"},
                     {"bind_pose_and_verify", 600, "blank_04_live_pose3d_svd.png"},
+                    {"test_palette_expand", 260, "blank_05_palette_expanded.png"},
+                    {"prep_hud_expand", 280, nullptr},
+                    {"test_hud_expand", 360, "blank_06_hud_expanded.png"},
                     {"save_and_disconnect", 220, nullptr}
                 };
                 auto idx = std::make_shared<int>(0);
                 auto runStep = std::make_shared<std::function<void()>>();
-                *runStep = [window, dir, elfPath, steps, idx, runStep]() {
+                *runStep = [window, dir, elfPath, steps, idx, runStep, clickPoint]() {
                     if (*idx >= steps.size()) {
                         QCoreApplication::exit(0);
                         return;
                     }
                     const auto spec = steps.at(*idx);
-                    QVariant res;
-                    QMetaObject::invokeMethod(window, "exerciseBlankStep",
-                        Q_RETURN_ARG(QVariant, res),
-                        Q_ARG(QVariant, QVariant(QString::fromLatin1(spec.name))),
-                        Q_ARG(QVariant, QVariant(elfPath)),
-                        Q_ARG(QVariant, QVariant(dir)));
-                    qInfo() << "Blank step" << spec.name << "=>" << res.toString();
-                    if (!res.toString().startsWith(QStringLiteral("OK"))) {
-                        QCoreApplication::exit(1);
-                        return;
+                    if (QLatin1String(spec.name) == QLatin1String("test_palette_expand")) {
+                        auto verifyPaletteClick = [&](const QString &query, const QString &parentKey, const QString &expectedChild) -> bool {
+                            QMetaObject::invokeMethod(window, "paletteOpenForExpand", Q_ARG(QVariant, QVariant(query)));
+                            QCoreApplication::processEvents();
+                            QVariant pt;
+                            QMetaObject::invokeMethod(window, "paletteCaretPoint", Q_RETURN_ARG(QVariant, pt), Q_ARG(QVariant, QVariant(parentKey)));
+                            if (!clickPoint(pt)) { qWarning() << "No palette caret for" << parentKey; return false; }
+                            QCoreApplication::processEvents();
+                            QVariant found;
+                            QMetaObject::invokeMethod(window, "paletteHasKey", Q_RETURN_ARG(QVariant, found), Q_ARG(QVariant, QVariant(expectedChild)));
+                            qInfo() << "Palette click" << parentKey << "->" << expectedChild << found.toBool();
+                            return found.toBool();
+                        };
+                        bool ok = verifyPaletteClick("dji_mottor", "dji_mottor", "dji_mottor[0]")
+                               && verifyPaletteClick("dji_mottor", "dji_mottor[0]", "dji_mottor[0].Pos")
+                               && verifyPaletteClick("pxCurrentTCB", "pxCurrentTCB", "pxCurrentTCB->xStateListItem")
+                               && verifyPaletteClick("pxCurrentTCB", "pxCurrentTCB->xStateListItem", "pxCurrentTCB->xStateListItem.xItemValue")
+                               && verifyPaletteClick("pxCurrentTCB", "pxCurrentTCB->pcTaskName", "pxCurrentTCB->pcTaskName[0]");
+                        if (!ok) { QCoreApplication::exit(1); return; }
+                    } else if (QLatin1String(spec.name) == QLatin1String("prep_hud_expand")) {
+                        QMetaObject::invokeMethod(window, "paletteClose");
+                        QVariant hudOk;
+                        QMetaObject::invokeMethod(window, "hudPrepExpandTest", Q_RETURN_ARG(QVariant, hudOk));
+                        if (!hudOk.toBool()) { QCoreApplication::exit(1); return; }
+                    } else if (QLatin1String(spec.name) == QLatin1String("test_hud_expand")) {
+                        auto verifyHudClick = [&](const QString &parentKey, const QString &expectedChild) -> bool {
+                            QVariant pt;
+                            QMetaObject::invokeMethod(window, "hudCaretPoint", Q_RETURN_ARG(QVariant, pt), Q_ARG(QVariant, QVariant(parentKey)));
+                            if (!clickPoint(pt)) { qWarning() << "No HUD caret for" << parentKey; return false; }
+                            QCoreApplication::processEvents();
+                            QVariant found;
+                            QMetaObject::invokeMethod(window, "hudHasKey", Q_RETURN_ARG(QVariant, found), Q_ARG(QVariant, QVariant(expectedChild)));
+                            qInfo() << "HUD click" << parentKey << "->" << expectedChild << found.toBool();
+                            return found.toBool();
+                        };
+                        bool hok = verifyHudClick("dji_mottor", "dji_mottor[0]")
+                                && verifyHudClick("dji_mottor[0]", "dji_mottor[0].Pos")
+                                && verifyHudClick("pxCurrentTCB", "pxCurrentTCB->pcTaskName")
+                                && verifyHudClick("pxCurrentTCB->pcTaskName", "pxCurrentTCB->pcTaskName[0]")
+                                && verifyHudClick("@0x20007588", "@0x20007588[0]");
+                        if (!hok) { QCoreApplication::exit(1); return; }
+                    } else {
+                        QVariant res;
+                        QMetaObject::invokeMethod(window, "exerciseBlankStep",
+                            Q_RETURN_ARG(QVariant, res),
+                            Q_ARG(QVariant, QVariant(QString::fromLatin1(spec.name))),
+                            Q_ARG(QVariant, QVariant(elfPath)),
+                            Q_ARG(QVariant, QVariant(dir)));
+                        qInfo() << "Blank step" << spec.name << "=>" << res.toString();
+                        if (!res.toString().startsWith(QStringLiteral("OK"))) {
+                            QCoreApplication::exit(1);
+                            return;
+                        }
                     }
                     QTimer::singleShot(spec.delayMs, window, [window, dir, spec, idx, runStep]() {
                         if (spec.shot) {

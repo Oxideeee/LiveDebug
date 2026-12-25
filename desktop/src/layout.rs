@@ -199,6 +199,324 @@ impl Types {
         Some(row)
     }
     #[allow(clippy::too_many_arguments)]
+    fn expand_dynamic_inline(
+        &self,
+        id: usize,
+        name: &str,
+        ptr_root: u64,
+        offsets: &[u64],
+        depth: u8,
+        seen: &mut std::collections::HashSet<usize>,
+        rows: &mut Vec<Value>,
+    ) {
+        if depth > 6 || rows.len() >= 1024 || offsets.is_empty() {
+            return;
+        }
+        let Some(node) = self.resolve(id) else {
+            return;
+        };
+        let Some(size) = self.size(id, 8).filter(|&n| n > 0) else {
+            return;
+        };
+        let root_hex = format!("0x{ptr_root:08X}");
+        match node.0 {
+            "DW_TAG_base_type" | "DW_TAG_enumeration_type" => {
+                let (dtype, enum_map) = if node.0 == "DW_TAG_base_type" {
+                    (self.base_dtype(node, size), None)
+                } else {
+                    self.enum_info(node, size)
+                };
+                let mut row = json!({
+                    "name": name,
+                    "addr": "0x00000000",
+                    "size": size,
+                    "dtype": dtype,
+                    "member": true,
+                    "is_dynamic_ptr": true,
+                    "ptr_root": root_hex,
+                    "deref_offsets": offsets,
+                });
+                if let Some(map) = enum_map {
+                    row["enum_map"] = map;
+                }
+                rows.push(row);
+            }
+            "DW_TAG_pointer_type" if matches!(size, 4 | 8) => {
+                rows.push(json!({
+                    "name": name,
+                    "addr": "0x00000000",
+                    "size": size,
+                    "dtype": "ptr",
+                    "is_ptr": true,
+                    "member": true,
+                    "is_dynamic_ptr": true,
+                    "ptr_root": root_hex,
+                    "deref_offsets": offsets,
+                }));
+                if let Some(inner) = target(node) {
+                    self.expand_dynamic(
+                        inner,
+                        name,
+                        ptr_root,
+                        offsets,
+                        depth + 1,
+                        seen,
+                        rows,
+                    );
+                }
+            }
+            "DW_TAG_array_type" => {
+                let Some(elem) = target(node) else { return };
+                let Some(stride) = self.size(elem, 8).filter(|&n| n > 0) else {
+                    return;
+                };
+                let count = size / stride;
+                let mut row = json!({
+                    "name": name,
+                    "addr": "0x00000000",
+                    "size": size,
+                    "dtype": "array",
+                    "count": count,
+                    "member": true,
+                    "is_dynamic_ptr": true,
+                    "ptr_root": root_hex,
+                    "deref_offsets": offsets,
+                });
+                if let Some(base) = self.resolve(elem) {
+                    if matches!(base.0, "DW_TAG_base_type" | "DW_TAG_enumeration_type") {
+                        let (edtype, emap) = if base.0 == "DW_TAG_base_type" {
+                            (self.base_dtype(base, stride), None)
+                        } else {
+                            self.enum_info(base, stride)
+                        };
+                        row["dtype"] = json!(edtype);
+                        if let Some(map) = emap {
+                            row["enum_map"] = map;
+                        }
+                    }
+                }
+                rows.push(row);
+                for i in 0..count.min(64) {
+                    if rows.len() >= 1024 {
+                        break;
+                    }
+                    let mut next_offs = offsets.to_vec();
+                    if let Some(last) = next_offs.last_mut() {
+                        *last = last.saturating_add(i * stride);
+                    }
+                    self.expand_dynamic_inline(
+                        elem,
+                        &format!("{name}[{i}]"),
+                        ptr_root,
+                        &next_offs,
+                        depth + 1,
+                        seen,
+                        rows,
+                    );
+                }
+            }
+            "DW_TAG_structure_type" | "DW_TAG_class_type" | "DW_TAG_union_type" => {
+                if !seen.insert(id) {
+                    return;
+                }
+                let is_union = node.0 == "DW_TAG_union_type";
+                rows.push(json!({
+                    "name": name,
+                    "addr": "0x00000000",
+                    "size": size,
+                    "dtype": if is_union { "union" } else { "struct" },
+                    "is_struct": true,
+                    "member": true,
+                    "is_dynamic_ptr": true,
+                    "ptr_root": root_hex,
+                    "deref_offsets": offsets,
+                }));
+                for key in &node.3 {
+                    if rows.len() >= 1024 {
+                        break;
+                    }
+                    let Some(member) = self.0 .0.get(key) else {
+                        continue;
+                    };
+                    if let Some(bit_size) = attr(member, "DW_AT_bit_size").filter(|&b| b > 0) {
+                        if member.1.is_empty() {
+                            continue;
+                        }
+                        if let Some(mut row) =
+                            self.bitfield_row(member, name, 0, size, is_union, bit_size)
+                        {
+                            let byte_off = u64::from_str_radix(
+                                row["addr"].as_str().unwrap_or("0").trim_start_matches("0x"),
+                                16,
+                            )
+                            .unwrap_or(0);
+                            let mut next_offs = offsets.to_vec();
+                            if let Some(last) = next_offs.last_mut() {
+                                *last = last.saturating_add(byte_off);
+                            }
+                            row["addr"] = json!("0x00000000");
+                            row["is_dynamic_ptr"] = json!(true);
+                            row["ptr_root"] = json!(root_hex);
+                            row["deref_offsets"] = json!(next_offs);
+                            rows.push(row);
+                        }
+                        continue;
+                    }
+                    let Some(offset) =
+                        attr(member, "DW_AT_data_member_location").or(is_union.then_some(0))
+                    else {
+                        continue;
+                    };
+                    let Some(child_id) = target(member) else {
+                        continue;
+                    };
+                    if self
+                        .size(child_id, 8)
+                        .and_then(|n| n.checked_add(offset))
+                        .is_none_or(|end| end > size)
+                    {
+                        continue;
+                    }
+                    let mut next_offs = offsets.to_vec();
+                    if let Some(last) = next_offs.last_mut() {
+                        *last = last.saturating_add(offset);
+                    }
+                    if member.1.is_empty() {
+                        if let Some(cnode) = self.resolve(child_id) {
+                            if matches!(
+                                cnode.0,
+                                "DW_TAG_structure_type" | "DW_TAG_class_type" | "DW_TAG_union_type"
+                            ) {
+                                self.expand_dynamic_struct_members(
+                                    cnode,
+                                    name,
+                                    ".",
+                                    ptr_root,
+                                    &next_offs,
+                                    true,
+                                    depth + 1,
+                                    seen,
+                                    rows,
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    self.expand_dynamic_inline(
+                        child_id,
+                        &format!("{name}.{}", member.1),
+                        ptr_root,
+                        &next_offs,
+                        depth + 1,
+                        seen,
+                        rows,
+                    );
+                }
+                seen.remove(&id);
+            }
+            _ => {}
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn expand_dynamic_struct_members(
+        &self,
+        node: &Layout,
+        parent_name: &str,
+        sep: &str,
+        ptr_root: u64,
+        prefix_offsets: &[u64],
+        add_to_last: bool,
+        depth: u8,
+        seen: &mut std::collections::HashSet<usize>,
+        rows: &mut Vec<Value>,
+    ) {
+        let is_union = node.0 == "DW_TAG_union_type";
+        let Some(size) = attr(node, "DW_AT_byte_size").filter(|&n| n > 0) else {
+            return;
+        };
+        let root_hex = format!("0x{ptr_root:08X}");
+        let make_offs = |off: u64| -> Vec<u64> {
+            let mut v = prefix_offsets.to_vec();
+            if add_to_last {
+                if let Some(last) = v.last_mut() {
+                    *last = last.saturating_add(off);
+                }
+            } else {
+                v.push(off);
+            }
+            v
+        };
+        for key in &node.3 {
+            if rows.len() >= 1024 {
+                break;
+            }
+            let Some(member) = self.0 .0.get(key) else {
+                continue;
+            };
+            if let Some(bit_size) = attr(member, "DW_AT_bit_size").filter(|&b| b > 0) {
+                if member.1.is_empty() {
+                    continue;
+                }
+                let mname = format!("{parent_name}{sep}{}", member.1);
+                if let Some(mut row) =
+                    self.bitfield_row(member, parent_name, 0, size, is_union, bit_size)
+                {
+                    let byte_off = u64::from_str_radix(
+                        row["addr"].as_str().unwrap_or("0").trim_start_matches("0x"),
+                        16,
+                    )
+                    .unwrap_or(0);
+                    row["name"] = json!(mname);
+                    row["addr"] = json!("0x00000000");
+                    row["is_dynamic_ptr"] = json!(true);
+                    row["ptr_root"] = json!(root_hex);
+                    row["deref_offsets"] = json!(make_offs(byte_off));
+                    rows.push(row);
+                }
+                continue;
+            }
+            let Some(offset) =
+                attr(member, "DW_AT_data_member_location").or(is_union.then_some(0))
+            else {
+                continue;
+            };
+            let Some(child_id) = target(member) else {
+                continue;
+            };
+            if self
+                .size(child_id, 8)
+                .and_then(|n| n.checked_add(offset))
+                .is_none_or(|end| end > size)
+            {
+                continue;
+            }
+            let offsets = make_offs(offset);
+            if member.1.is_empty() {
+                if let Some(cnode) = self.resolve(child_id) {
+                    if matches!(
+                        cnode.0,
+                        "DW_TAG_structure_type" | "DW_TAG_class_type" | "DW_TAG_union_type"
+                    ) {
+                        self.expand_dynamic_struct_members(
+                            cnode,
+                            parent_name,
+                            sep,
+                            ptr_root,
+                            &offsets,
+                            true,
+                            depth + 1,
+                            seen,
+                            rows,
+                        );
+                    }
+                }
+                continue;
+            }
+            let mname = format!("{parent_name}{sep}{}", member.1);
+            self.expand_dynamic_inline(child_id, &mname, ptr_root, &offsets, depth, seen, rows);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
     fn expand_dynamic(
         &self,
         id: usize,
@@ -209,7 +527,7 @@ impl Types {
         seen: &mut std::collections::HashSet<usize>,
         rows: &mut Vec<Value>,
     ) {
-        if depth > 4 || rows.len() >= 512 || !seen.insert(id) {
+        if depth > 5 || rows.len() >= 1024 || !seen.insert(id) {
             return;
         }
         let Some(node) = self.resolve(id) else {
@@ -277,112 +595,181 @@ impl Types {
                     );
                 }
             }
-            "DW_TAG_structure_type" | "DW_TAG_class_type" | "DW_TAG_union_type" => {
-                let is_union = node.0 == "DW_TAG_union_type";
-                for key in &node.3 {
-                    if rows.len() >= 512 {
+            "DW_TAG_array_type" => {
+                let Some(elem) = target(node) else {
+                    seen.remove(&id);
+                    return;
+                };
+                let Some(stride) = self.size(elem, 8).filter(|&n| n > 0) else {
+                    seen.remove(&id);
+                    return;
+                };
+                let count = size / stride;
+                let base = if parent_name.starts_with('*') {
+                    format!("({parent_name})")
+                } else {
+                    parent_name.to_owned()
+                };
+                for i in 0..count.min(64) {
+                    if rows.len() >= 1024 {
                         break;
                     }
-                    let Some(member) = self.0 .0.get(key) else {
-                        continue;
-                    };
-                    if member.1.is_empty() {
-                        continue;
-                    }
-                    let mname = format!("{parent_name}->{}", member.1);
-                    if let Some(bit_size) = attr(member, "DW_AT_bit_size").filter(|&b| b > 0) {
-                        if let Some(mut row) =
-                            self.bitfield_row(member, parent_name, 0, size, is_union, bit_size)
-                        {
-                            let byte_off = u64::from_str_radix(
-                                row["addr"].as_str().unwrap_or("0").trim_start_matches("0x"),
-                                16,
-                            )
-                            .unwrap_or(0);
-                            let mut offsets = prefix_offsets.to_vec();
-                            offsets.push(byte_off);
-                            row["name"] = json!(mname);
-                            row["addr"] = json!("0x00000000");
-                            row["is_dynamic_ptr"] = json!(true);
-                            row["ptr_root"] = json!(root_hex);
-                            row["deref_offsets"] = json!(offsets);
-                            rows.push(row);
-                        }
-                        continue;
-                    }
-                    let Some(offset) =
-                        attr(member, "DW_AT_data_member_location").or(is_union.then_some(0))
-                    else {
-                        continue;
-                    };
-                    let Some(child_id) = target(member) else {
-                        continue;
-                    };
-                    let Some(cnode) = self.resolve(child_id) else {
-                        continue;
-                    };
-                    let Some(csize) = self.size(child_id, 8).filter(|&n| n > 0 && offset + n <= size)
-                    else {
-                        continue;
-                    };
                     let mut offsets = prefix_offsets.to_vec();
-                    offsets.push(offset);
-                    match cnode.0 {
-                        "DW_TAG_base_type" | "DW_TAG_enumeration_type" => {
-                            let (cdtype, enum_map) = if cnode.0 == "DW_TAG_base_type" {
-                                (self.base_dtype(cnode, csize), None)
-                            } else {
-                                self.enum_info(cnode, csize)
-                            };
-                            let mut row = json!({
-                                "name": mname,
-                                "addr": "0x00000000",
-                                "size": csize,
-                                "dtype": cdtype,
-                                "member": true,
-                                "is_dynamic_ptr": true,
-                                "ptr_root": root_hex,
-                                "deref_offsets": offsets,
-                            });
-                            if let Some(map) = enum_map {
-                                row["enum_map"] = map;
-                            }
-                            rows.push(row);
-                        }
-                        "DW_TAG_pointer_type" if matches!(csize, 4 | 8) => {
-                            rows.push(json!({
-                                "name": mname,
-                                "addr": "0x00000000",
-                                "size": csize,
-                                "dtype": "ptr",
-                                "is_ptr": true,
-                                "member": true,
-                                "is_dynamic_ptr": true,
-                                "ptr_root": root_hex,
-                                "deref_offsets": offsets,
-                            }));
-                            if let Some(inner) = target(cnode) {
-                                self.expand_dynamic(
-                                    inner,
-                                    &mname,
-                                    ptr_root,
-                                    &offsets,
-                                    depth + 1,
-                                    seen,
-                                    rows,
-                                );
-                            }
-                        }
-                        _ => {}
-                    }
+                    offsets.push(i * stride);
+                    self.expand_dynamic_inline(
+                        elem,
+                        &format!("{base}[{i}]"),
+                        ptr_root,
+                        &offsets,
+                        depth + 1,
+                        seen,
+                        rows,
+                    );
                 }
+            }
+            "DW_TAG_structure_type" | "DW_TAG_class_type" | "DW_TAG_union_type" => {
+                let base = if parent_name.starts_with('*') {
+                    format!("({parent_name})")
+                } else {
+                    parent_name.to_owned()
+                };
+                self.expand_dynamic_struct_members(
+                    node,
+                    &base,
+                    "->",
+                    ptr_root,
+                    prefix_offsets,
+                    false,
+                    depth + 1,
+                    seen,
+                    rows,
+                );
             }
             _ => {}
         }
         seen.remove(&id);
     }
+    #[allow(clippy::too_many_arguments)]
+    fn expand_array_dims(
+        &self,
+        elem: usize,
+        dims: &[u64],
+        name: &str,
+        addr: u64,
+        depth: u8,
+        rows: &mut Vec<Value>,
+    ) {
+        if depth > 8 || rows.len() >= 1024 || dims.is_empty() {
+            return;
+        }
+        let Some(elem_size) = self.size(elem, 8).filter(|&n| n > 0) else {
+            return;
+        };
+        let sub_count: u64 = dims[1..].iter().copied().fold(1u64, u64::saturating_mul);
+        let stride = elem_size.saturating_mul(sub_count);
+        if stride == 0 {
+            return;
+        }
+        for i in 0..dims[0].min(64) {
+            if rows.len() >= 1024 {
+                break;
+            }
+            let item_name = format!("{name}[{i}]");
+            let item_addr = addr + i * stride;
+            if dims.len() == 1 {
+                self.expand(elem, &item_name, item_addr, depth + 1, rows);
+            } else {
+                let mut row = json!({
+                    "name": item_name,
+                    "addr": format!("0x{item_addr:08X}"),
+                    "size": stride,
+                    "dtype": "array",
+                    "count": dims[1],
+                    "member": true,
+                });
+                if dims.len() == 2 {
+                    if let Some(base) = self.resolve(elem) {
+                        if matches!(base.0, "DW_TAG_base_type" | "DW_TAG_enumeration_type") {
+                            let (dt, emap) = if base.0 == "DW_TAG_base_type" {
+                                (self.base_dtype(base, elem_size), None)
+                            } else {
+                                self.enum_info(base, elem_size)
+                            };
+                            row["dtype"] = json!(dt);
+                            if let Some(map) = emap {
+                                row["enum_map"] = map;
+                            }
+                        }
+                    }
+                }
+                rows.push(row);
+                self.expand_array_dims(elem, &dims[1..], &item_name, item_addr, depth + 1, rows);
+            }
+        }
+    }
+    fn expand_struct_members(
+        &self,
+        node: &Layout,
+        name: &str,
+        addr: u64,
+        size: u64,
+        depth: u8,
+        rows: &mut Vec<Value>,
+    ) {
+        let is_union = node.0 == "DW_TAG_union_type";
+        for key in &node.3 {
+            if rows.len() >= 1024 {
+                break;
+            }
+            let Some(member) = self.0 .0.get(key) else {
+                continue;
+            };
+            if let Some(bit_size) = attr(member, "DW_AT_bit_size").filter(|&b| b > 0) {
+                if member.1.is_empty() {
+                    continue;
+                }
+                if let Some(row) = self.bitfield_row(member, name, addr, size, is_union, bit_size) {
+                    rows.push(row);
+                }
+                continue;
+            }
+            let Some(offset) =
+                attr(member, "DW_AT_data_member_location").or(is_union.then_some(0))
+            else {
+                continue;
+            };
+            let Some(child) = target(member) else {
+                continue;
+            };
+            let Some(csize) = self
+                .size(child, 8)
+                .filter(|&n| n > 0 && n.checked_add(offset).is_some_and(|end| end <= size))
+            else {
+                continue;
+            };
+            if member.1.is_empty() {
+                // Anonymous struct/union member: flatten directly into parent (C11/C++ standard)
+                if let Some(cnode) = self.resolve(child) {
+                    if matches!(
+                        cnode.0,
+                        "DW_TAG_structure_type" | "DW_TAG_class_type" | "DW_TAG_union_type"
+                    ) {
+                        self.expand_struct_members(cnode, name, addr + offset, csize, depth, rows);
+                    }
+                }
+                continue;
+            }
+            self.expand(
+                child,
+                &format!("{name}.{}", member.1),
+                addr + offset,
+                depth + 1,
+                rows,
+            );
+        }
+    }
     fn expand(&self, id: usize, name: &str, addr: u64, depth: u8, rows: &mut Vec<Value>) {
-        if depth > 8 || rows.len() >= 512 {
+        if depth > 8 || rows.len() >= 1024 {
             return;
         }
         let Some(node) = self.resolve(id) else { return };
@@ -406,6 +793,9 @@ impl Types {
         if dtype == "ptr" {
             row["is_ptr"] = json!(true);
         }
+        if matches!(dtype.as_str(), "struct" | "union") {
+            row["is_struct"] = json!(true);
+        }
         if let Some(map) = enum_map {
             row["enum_map"] = map;
         }
@@ -424,75 +814,37 @@ impl Types {
             let Some(stride) = self.size(elem, 8).filter(|n| *n > 0) else {
                 return;
             };
-            rows[index]["count"] = json!(size / stride);
-            if let Some(base) = self.resolve(elem) {
-                if matches!(base.0, "DW_TAG_base_type" | "DW_TAG_enumeration_type") {
-                    let mut sample = Vec::new();
-                    self.expand(elem, name, addr, 0, &mut sample);
-                    if let Some(v) = sample.first() {
-                        rows[index]["dtype"] = v["dtype"].clone();
-                        if v.get("enum_map").is_some() {
-                            rows[index]["enum_map"] = v["enum_map"].clone();
+            let dims: Vec<u64> = node
+                .3
+                .iter()
+                .filter_map(|key| {
+                    let dim = self.0 .0.get(key)?;
+                    attr(dim, "DW_AT_count")
+                        .or_else(|| attr(dim, "DW_AT_upper_bound")?.checked_add(1))
+                })
+                .filter(|&c| c > 0)
+                .collect();
+            if dims.len() == 1 {
+                rows[index]["count"] = json!(size / stride);
+                if let Some(base) = self.resolve(elem) {
+                    if matches!(base.0, "DW_TAG_base_type" | "DW_TAG_enumeration_type") {
+                        let mut sample = Vec::new();
+                        self.expand(elem, name, addr, 0, &mut sample);
+                        if let Some(v) = sample.first() {
+                            rows[index]["dtype"] = v["dtype"].clone();
+                            if v.get("enum_map").is_some() {
+                                rows[index]["enum_map"] = v["enum_map"].clone();
+                            }
                         }
                     }
                 }
-            }
-            if node.3.len() == 1 {
-                for i in 0..(size / stride).min(64) {
-                    if rows.len() >= 512 {
-                        break;
-                    }
-                    self.expand(
-                        elem,
-                        &format!("{name}[{i}]"),
-                        addr + i * stride,
-                        depth + 1,
-                        rows,
-                    );
-                }
+                self.expand_array_dims(elem, &[size / stride], name, addr, depth, rows);
+            } else if !dims.is_empty() {
+                rows[index]["count"] = json!(dims[0]);
+                self.expand_array_dims(elem, &dims, name, addr, depth, rows);
             }
         } else if matches!(dtype.as_str(), "struct" | "union") {
-            let is_union = dtype == "union";
-            for key in &node.3 {
-                if rows.len() >= 512 {
-                    break;
-                }
-                let Some(member) = self.0 .0.get(key) else {
-                    continue;
-                };
-                if member.1.is_empty() {
-                    continue;
-                }
-                if let Some(bit_size) = attr(member, "DW_AT_bit_size").filter(|&b| b > 0) {
-                    if let Some(row) =
-                        self.bitfield_row(member, name, addr, size, is_union, bit_size)
-                    {
-                        rows.push(row);
-                    }
-                    continue;
-                }
-                let Some(offset) =
-                    attr(member, "DW_AT_data_member_location").or(is_union.then_some(0))
-                else {
-                    continue;
-                };
-                let Some(child) = target(member) else {
-                    continue;
-                };
-                if self
-                    .size(child, 8)
-                    .and_then(|n| n.checked_add(offset))
-                    .is_some_and(|end| end <= size)
-                {
-                    self.expand(
-                        child,
-                        &format!("{name}.{}", member.1),
-                        addr + offset,
-                        depth + 1,
-                        rows,
-                    );
-                }
-            }
+            self.expand_struct_members(node, name, addr, size, depth, rows);
         }
     }
 }
@@ -570,9 +922,15 @@ pub fn enrich(
                 row["decl_file"] = json!(path);
                 row["decl_line"] = json!(line);
             }
+            if root["is_ptr"] == true {
+                row["is_ptr"] = json!(true);
+            }
+            if root["is_struct"] == true {
+                row["is_struct"] = json!(true);
+            }
             for mut field in fields
                 .into_iter()
-                .take(20000usize.saturating_sub(children.len()))
+                .take(40000usize.saturating_sub(children.len()))
             {
                 field["binding"] = row["binding"].clone();
                 field["decl_file"] = row["decl_file"].clone();
@@ -871,6 +1229,214 @@ mod tests {
         assert_eq!(rows[0]["enum_map"]["2"], "RUN");
         assert_eq!(rows[1]["name"], "states[0]");
         assert_eq!(rows[1]["enum_map"]["0"], "IDLE");
+    }
+
+    #[test]
+    fn pointer_nested_struct_array_2d_and_anon_union() {
+        let types = Types((
+            [
+                // 1: u32
+                (
+                    1,
+                    (
+                        "DW_TAG_base_type",
+                        "unsigned int".into(),
+                        vec![("DW_AT_byte_size", 4), ("DW_AT_encoding", 7)],
+                        vec![],
+                    ),
+                ),
+                // 2: float
+                (
+                    2,
+                    (
+                        "DW_TAG_base_type",
+                        "float".into(),
+                        vec![("DW_AT_byte_size", 4), ("DW_AT_encoding", 4)],
+                        vec![],
+                    ),
+                ),
+                // 3: inner struct { u32 val; }
+                (
+                    3,
+                    (
+                        "DW_TAG_structure_type",
+                        "ListItem".into(),
+                        vec![("DW_AT_byte_size", 4)],
+                        vec![4],
+                    ),
+                ),
+                (
+                    4,
+                    (
+                        "DW_TAG_member",
+                        "val".into(),
+                        vec![("DW_AT_type", 1), ("DW_AT_data_member_location", 0)],
+                        vec![],
+                    ),
+                ),
+                // 5: char[4]
+                (
+                    5,
+                    (
+                        "DW_TAG_array_type",
+                        "".into(),
+                        vec![("DW_AT_type", 6)],
+                        vec![7],
+                    ),
+                ),
+                (
+                    6,
+                    (
+                        "DW_TAG_base_type",
+                        "unsigned char".into(),
+                        vec![("DW_AT_byte_size", 1), ("DW_AT_encoding", 8)],
+                        vec![],
+                    ),
+                ),
+                (
+                    7,
+                    (
+                        "DW_TAG_subrange_type",
+                        "".into(),
+                        vec![("DW_AT_count", 4)],
+                        vec![],
+                    ),
+                ),
+                // 8: TCB struct { ListItem item @0; u8 name[4] @4; }
+                (
+                    8,
+                    (
+                        "DW_TAG_structure_type",
+                        "TCB".into(),
+                        vec![("DW_AT_byte_size", 8)],
+                        vec![9, 10],
+                    ),
+                ),
+                (
+                    9,
+                    (
+                        "DW_TAG_member",
+                        "item".into(),
+                        vec![("DW_AT_type", 3), ("DW_AT_data_member_location", 0)],
+                        vec![],
+                    ),
+                ),
+                (
+                    10,
+                    (
+                        "DW_TAG_member",
+                        "name".into(),
+                        vec![("DW_AT_type", 5), ("DW_AT_data_member_location", 4)],
+                        vec![],
+                    ),
+                ),
+                // 11: TCB*
+                (
+                    11,
+                    (
+                        "DW_TAG_pointer_type",
+                        "".into(),
+                        vec![("DW_AT_byte_size", 4), ("DW_AT_type", 8)],
+                        vec![],
+                    ),
+                ),
+                // 12: float[2][3]
+                (
+                    12,
+                    (
+                        "DW_TAG_array_type",
+                        "".into(),
+                        vec![("DW_AT_type", 2)],
+                        vec![13, 14],
+                    ),
+                ),
+                (
+                    13,
+                    (
+                        "DW_TAG_subrange_type",
+                        "".into(),
+                        vec![("DW_AT_count", 2)],
+                        vec![],
+                    ),
+                ),
+                (
+                    14,
+                    (
+                        "DW_TAG_subrange_type",
+                        "".into(),
+                        vec![("DW_AT_count", 3)],
+                        vec![],
+                    ),
+                ),
+                // 15: anonymous union { float x; u32 raw; } inside struct Vec1 { union { ... }; }
+                (
+                    15,
+                    (
+                        "DW_TAG_union_type",
+                        "".into(),
+                        vec![("DW_AT_byte_size", 4)],
+                        vec![16, 17],
+                    ),
+                ),
+                (
+                    16,
+                    (
+                        "DW_TAG_member",
+                        "x".into(),
+                        vec![("DW_AT_type", 2), ("DW_AT_data_member_location", 0)],
+                        vec![],
+                    ),
+                ),
+                (
+                    17,
+                    (
+                        "DW_TAG_member",
+                        "raw".into(),
+                        vec![("DW_AT_type", 1), ("DW_AT_data_member_location", 0)],
+                        vec![],
+                    ),
+                ),
+                (
+                    18,
+                    (
+                        "DW_TAG_structure_type",
+                        "Vec1".into(),
+                        vec![("DW_AT_byte_size", 4)],
+                        vec![19],
+                    ),
+                ),
+                (
+                    19,
+                    (
+                        "DW_TAG_member",
+                        "".into(),
+                        vec![("DW_AT_type", 15), ("DW_AT_data_member_location", 0)],
+                        vec![],
+                    ),
+                ),
+            ]
+            .into(),
+            vec![],
+        ));
+        let mut rows = vec![];
+        types.expand(11, "pxTCB", 0x20001000, 0, &mut rows);
+        let item_val = rows.iter().find(|r| r["name"] == "pxTCB->item.val").unwrap();
+        assert_eq!(item_val["is_dynamic_ptr"], true);
+        assert_eq!(item_val["ptr_root"], "0x20001000");
+        assert_eq!(item_val["deref_offsets"], json!([0]));
+        let name2 = rows.iter().find(|r| r["name"] == "pxTCB->name[2]").unwrap();
+        assert_eq!(name2["deref_offsets"], json!([6]));
+
+        rows.clear();
+        types.expand(12, "mat", 0x20002000, 0, &mut rows);
+        let cell = rows.iter().find(|r| r["name"] == "mat[1][2]").unwrap();
+        assert_eq!(cell["addr"], "0x20002014");
+        assert_eq!(cell["dtype"], "f32");
+
+        rows.clear();
+        types.expand(18, "v", 0x20003000, 0, &mut rows);
+        assert!(rows.iter().any(|r| r["name"] == "v.x" && r["addr"] == "0x20003000"));
+        assert!(rows.iter().any(|r| r["name"] == "v.raw" && r["addr"] == "0x20003000"));
     }
 
     #[test]
