@@ -181,10 +181,9 @@ Dialog {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
-                    CheckBox {
+                    ThemedCheckBox {
                         text: "启用流畅过渡动画"
                         checked: dlg.draftAnimations
-                        palette.windowText: Theme.fg
                         onToggled: dlg.draftAnimations = checked
                     }
                     Item { Layout.fillWidth: true }
@@ -221,7 +220,7 @@ Dialog {
                 RowLayout {
                     Layout.fillWidth: true
                     Label { text: "填充方式"; color: Theme.fg }
-                    ComboBox {
+                    ThemedComboBox {
                         model: ["cover", "contain", "stretch"]
                         currentIndex: Math.max(0, model.indexOf(dlg.draftBgFit))
                         onActivated: i => dlg.draftBgFit = model[i]
@@ -244,17 +243,16 @@ Dialog {
                 RowLayout {
                     Layout.fillWidth: true
                     Label { text: "默认 SWD 速率 (kHz)"; color: Theme.fg }
-                    ComboBox {
+                    ThemedComboBox {
                         model: [1000, 2000, 4000, 8000, 12000]
                         currentIndex: Math.max(0, model.indexOf(dlg.draftSpeedKhz))
                         onActivated: i => dlg.draftSpeedKhz = model[i]
                     }
                     Item { Layout.fillWidth: true }
                 }
-                CheckBox {
+                ThemedCheckBox {
                     text: "默认开启 ELF 文件变更监听与热重载提示"
                     checked: dlg.draftAutoReload
-                    palette.windowText: Theme.fg
                     onToggled: dlg.draftAutoReload = checked
                 }
                 Rectangle {

@@ -119,11 +119,11 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 6
         Label { text: "控制块"; color: "#acbdd5" }
-        TextField {
+        ThemedTextField {
             Layout.preferredWidth: 112
+            implicitHeight: 28
             placeholderText: "auto / 0x2000..."
             text: view.cbAddr
-            selectByMouse: true
             onTextEdited: { view.cbAddr = text; view.emitEdit() }
         }
         PillButton {
@@ -137,23 +137,21 @@ ColumnLayout {
                 if (view.active) view.pollOnce()
             }
         }
-        CheckBox {
+        ThemedCheckBox {
             text: "时间戳"
             checked: view.showTs
-            palette.windowText: "#acbdd5"
             onToggled: { view.showTs = checked; view.emitEdit() }
         }
-        CheckBox {
+        ThemedCheckBox {
             text: "自动滚底"
             checked: view.autoScroll
-            palette.windowText: "#acbdd5"
             onToggled: { view.autoScroll = checked; view.emitEdit() }
         }
-        TextField {
+        ThemedTextField {
             Layout.fillWidth: true
+            implicitHeight: 28
             placeholderText: "过滤关键字…"
             text: view.filterText
-            selectByMouse: true
             onTextEdited: view.filterText = text
         }
         PillButton { compact: true; variant: "ghost"; text: "清空"; onClicked: view.logLines = [] }
@@ -162,19 +160,18 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 6
-        CheckBox {
+        ThemedCheckBox {
             text: "二进制流"
             checked: view.streamEnabled
-            palette.windowText: "#acbdd5"
             onToggled: { view.streamEnabled = checked; view.emitEdit() }
         }
-        ComboBox {
+        ThemedComboBox {
             Layout.preferredWidth: 100
             model: ["justfloat", "fixed"]
             currentIndex: view.streamProto === "fixed" ? 1 : 0
             onActivated: i => { view.streamProto = model[i]; view.emitEdit() }
         }
-        ComboBox {
+        ThemedComboBox {
             visible: view.streamProto === "fixed"
             Layout.preferredWidth: 74
             model: ["f32", "i32", "u32", "i16", "u16", "i8", "u8"]

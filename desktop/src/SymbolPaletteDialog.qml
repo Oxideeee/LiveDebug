@@ -49,31 +49,20 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            TextField {
+            ThemedTextField {
                 id: searchField
                 Layout.fillWidth: true
                 placeholderText: "模糊检索 ELF 符号、结构体成员、地址或源文件名…"
-                color: Theme.fg
-                placeholderTextColor: Theme.muted
-                selectByMouse: true
-                background: Rectangle {
-                    radius: Theme.radiusPill
-                    color: Theme.entryBg
-                    border.width: 1
-                    border.color: searchField.activeFocus ? Theme.primary : Theme.glassBorder
-                }
                 Keys.onEscapePressed: dlg.close()
             }
-            CheckBox {
+            ThemedCheckBox {
                 text: "成员"
                 checked: dlg.showMembers
-                palette.windowText: Theme.fg
                 onToggled: dlg.showMembers = checked
             }
-            CheckBox {
+            ThemedCheckBox {
                 text: "仅静态"
                 checked: dlg.staticOnly
-                palette.windowText: Theme.fg
                 onToggled: dlg.staticOnly = checked
             }
             PillButton {
@@ -137,7 +126,7 @@ Dialog {
                         font.pixelSize: 12
                         text: dlg.typeFormatter(modelData)
                     }
-                    ComboBox {
+                    ThemedComboBox {
                         id: dtypeBox
                         Layout.preferredWidth: 78
                         model: validTypes

@@ -221,13 +221,10 @@ ColumnLayout {
             highlighted: view.useMock
             onClicked: { view.requestLoad("", true); view.emitEdit() }
         }
-        ComboBox {
+        ThemedComboBox {
             visible: view.discoveredSvds.length > 0
             Layout.preferredWidth: 185
-            implicitHeight: 28
             model: ["本机 SVD (" + view.discoveredSvds.length + ")…"].concat(view.discoveredSvds.map(x => x.label))
-            contentItem: Text { leftPadding: 10; text: parent.displayText; font.pixelSize: 12; color: Theme.fg; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
-            background: Rectangle { radius: Theme.radiusPill; color: Theme.entryBg; border.color: Theme.glassBorder }
             onActivated: i => {
                 if (i <= 0) return
                 const item = view.discoveredSvds[i - 1]
@@ -261,22 +258,17 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 6
-        TextField {
+        ThemedTextField {
             id: searchBox
             Layout.fillWidth: true
             implicitHeight: 28
             placeholderText: "筛选外设 / 寄存器 / 位域…"
-            color: Theme.fg
-            placeholderTextColor: Theme.muted
             text: view.searchText
-            selectByMouse: true
-            background: Rectangle { radius: Theme.radiusPill; color: Theme.entryBg; border.color: searchBox.activeFocus ? Theme.primary : Theme.glassBorder }
             onTextEdited: { view.searchText = text; view.emitEdit() }
         }
-        CheckBox {
+        ThemedCheckBox {
             text: "含读副作用"
             checked: view.includeSideEffects
-            palette.windowText: Theme.muted
             ToolTip.visible: hovered
             ToolTip.text: "包含带有 SVD readAction（如清标志/FIFO 出队）的寄存器"
             onToggled: {
@@ -285,11 +277,10 @@ ColumnLayout {
                 if (view.liveReadable) view.refreshRegisters()
             }
         }
-        CheckBox {
+        ThemedCheckBox {
             visible: view.liveReadable
             text: "自动"
             checked: view.autoRefresh
-            palette.windowText: Theme.muted
             onToggled: { view.autoRefresh = checked; view.emitEdit() }
         }
         PillButton {

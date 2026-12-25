@@ -241,6 +241,18 @@ ApplicationWindow {
     }
     property bool showHudCapsule: true
     property bool writeUnlocked: false
+    property bool logDrawerOpen: false
+    property var logEntries: ["就绪"]
+    function appendLog(msg) {
+        if (!msg) return
+        const now = new Date()
+        const ts = String(now.getHours()).padStart(2, "0") + ":" +
+                   String(now.getMinutes()).padStart(2, "0") + ":" +
+                   String(now.getSeconds()).padStart(2, "0")
+        logEntries = logEntries.concat(["[" + ts + "] " + msg]).slice(-120)
+    }
+    onNoticeChanged: if (notice) appendLog(notice)
+    onFailureChanged: if (failure) appendLog("ERROR: " + failure)
     Component.onCompleted: {
         try {
             const payload = JSON.parse(recording.loadUiConfig())
@@ -255,6 +267,61 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Ctrl+K"; onActivated: symbolPalette.open() }
     Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.open() }
+    Dialog {
+        id: aiBridgeDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        title: "AI 调试接口与本地 MCP / HTTP 网桥"
+        modal: false
+        width: Math.min(620, root.width - 32)
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.glassPopup; border.color: Theme.glassBorder }
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Theme.fg
+                text: "Rust 原生提供 14 项只读/影子 MCP 工具（ELF 符号与源码定位、SVD 外设、Memory、RTT、HardFault、8 模型拟合、LQR/MLP 影子控制器、探针发现与实时波形分析）。"
+            }
+            Label { text: "Stdio MCP 启动命令（Claude / Cursor / T3 Code）："; color: Theme.muted; font.pixelSize: 12 }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: mcpCmdLbl.implicitHeight + 14
+                radius: Theme.radiusSm
+                color: Theme.entryBg
+                border.color: Theme.glassBorder
+                Label {
+                    id: mcpCmdLbl
+                    anchors.fill: parent; anchors.margins: 7
+                    font.family: "monospace"; font.pixelSize: 11; color: Theme.accent
+                    wrapMode: Text.WrapAnywhere
+                    text: "./desktop/run.sh --mcp --monitor=demo " + (root.projectSource || "<project.livedebug>")
+                }
+            }
+            Label { text: "本地 Streamable HTTP / 外部控制器桥接（仅绑定 127.0.0.1）："; color: Theme.muted; font.pixelSize: 12 }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: httpCmdLbl.implicitHeight + 14
+                radius: Theme.radiusSm
+                color: Theme.entryBg
+                border.color: Theme.glassBorder
+                Label {
+                    id: httpCmdLbl
+                    anchors.fill: parent; anchors.margins: 7
+                    font.family: "monospace"; font.pixelSize: 11; color: Theme.ok
+                    wrapMode: Text.WrapAnywhere
+                    text: "./desktop/run.sh --http=18080 --monitor=demo " + (root.projectSource || "<project.livedebug>")
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                PillButton { compact: true; text: "复制 MCP 命令"; onClicked: { root.recording.copyTable(mcpCmdLbl.text); root.notice = "已复制 MCP 启动命令" } }
+                PillButton { compact: true; text: "复制 HTTP 命令"; onClicked: { root.recording.copyTable(httpCmdLbl.text); root.notice = "已复制 HTTP 桥接命令" } }
+                Item { Layout.fillWidth: true }
+                PillButton { compact: true; variant: "primary"; text: "关闭"; onClicked: aiBridgeDialog.close() }
+            }
+        }
+    }
     SettingsDialog {
         id: settingsDialog
         parent: Overlay.overlay
@@ -872,15 +939,24 @@ ApplicationWindow {
     }
     Dialog {
         id: monitorDialog
+        parent: Overlay.overlay
         anchors.centerIn: parent
         modal: true
         width: Math.min(520, root.width-32)
-        title: "启动采集"
+        title: "连接探针 / 启动采集"
         property var detectedProbes: []
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.glassPopup
+            border.color: Theme.glassBorder
+        }
         function refreshProbes() {
             detectedProbes = JSON.parse(root.recording.discoverProbes())
-            if (detectedProbes.length > 0 && !probeSerial.text.trim()) {
-                probeSerial.text = detectedProbes[0].serial || ""
+            if (detectedProbes.length > 0) {
+                if (!probeSerial.text.trim()) probeSerial.text = detectedProbes[0].serial || ""
+                backendChoice.currentIndex = 1
+            } else {
+                backendChoice.currentIndex = 0
             }
         }
         contentItem: ColumnLayout {
@@ -889,22 +965,25 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                text: root.projectSource
+                color: Theme.muted
+                font.pixelSize: 12
+                text: root.projectSource || root.profile.target?.elf || ""
             }
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "将在新窗口采集当前的 " + root.watches.length + " 个监视项。不会保存或覆盖工程。"
+                color: Theme.fg
+                text: "将采集当前的 " + root.watches.length + " 个监视项（不会覆盖原工程文件）。"
             }
-            ComboBox {
+            ThemedComboBox {
                 id: backendChoice
                 Layout.fillWidth: true
-                model: ["模拟采集", "J-Link · SWD 连接"]
+                model: ["模拟采集 (Demo)", "J-Link · SWD 实机连接"]
             }
             RowLayout {
                 visible: backendChoice.currentIndex === 1
                 Layout.fillWidth: true
-                ComboBox {
+                ThemedComboBox {
                     id: detectedProbeBox
                     Layout.fillWidth: true
                     model: monitorDialog.detectedProbes.length > 0
@@ -916,7 +995,8 @@ ApplicationWindow {
                         if (p && p.serial) probeSerial.text = p.serial
                     }
                 }
-                Button {
+                PillButton {
+                    compact: true
                     text: "刷新探针"
                     onClicked: monitorDialog.refreshProbes()
                 }
@@ -925,28 +1005,31 @@ ApplicationWindow {
                 visible: backendChoice.currentIndex === 1
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
+                color: Theme.muted
+                font.pixelSize: 12
                 text: "已支持自动发现 J-Link 并合并相邻 SRAM 块高速采样。请确认目标板与 ELF 一致，且探针未被其他程序占用。"
             }
-            TextField {
+            ThemedTextField {
                 id: probeSerial
                 Layout.fillWidth: true
                 visible: backendChoice.currentIndex === 1
                 placeholderText: "J-Link USB 序列号"
                 validator: RegularExpressionValidator { regularExpression: /[0-9]{1,12}/ }
             }
-        }
-        footer: DialogButtonBox {
-            Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-            Button {
-                text: backendChoice.currentIndex === 0 ? "启动模拟" : "连接探针"
-                enabled: backendChoice.currentIndex === 0 || (probeSerial.acceptableInput && Number(probeSerial.text)>0 && Number(probeSerial.text)<=4294967295)
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PillButton { compact: true; variant: "ghost"; text: "取消"; onClicked: monitorDialog.reject() }
+                PillButton {
+                    compact: true
+                    variant: "primary"
+                    text: backendChoice.currentIndex === 0 ? "启动模拟" : "连接探针"
+                    enabled: backendChoice.currentIndex === 0 || (probeSerial.acceptableInput && Number(probeSerial.text)>0 && Number(probeSerial.text)<=4294967295)
+                    onClicked: monitorDialog.accept()
+                }
             }
         }
-        onOpened: {
-            backendChoice.currentIndex = 0
-            refreshProbes()
-        }
+        onOpened: refreshProbes()
         onAccepted: root.launchMonitor(backendChoice.currentIndex === 0 ? "demo" : "jlink:"+probeSerial.text)
     }
     function currentEdits() {
@@ -1217,426 +1300,156 @@ ApplicationWindow {
     ColumnLayout {
         id: outer
         anchors.fill: parent
-        anchors.margins: 10
-        spacing: 8
-        // Frosted-glass Material 3 Top Command Bar
+        anchors.margins: 0
+        spacing: 0
+
+        // Hidden TabBar preserved for smoke-test compatibility; users navigate cleanly via Top Bar / Ctrl+K
+        TabBar {
+            id: tabs
+            visible: false
+            Layout.preferredHeight: 0
+            currentIndex: 2
+            TabButton { text: "监视" }
+            TabButton { text: "ELF" }
+            TabButton { text: "工作台" }
+        }
+
+        // 1. Single-row 54px Material Design 3 Top App Bar (matches Python LiveDebugMainWindow)
         Rectangle {
+            id: topbar
             Layout.fillWidth: true
-            implicitHeight: 46
-            radius: Theme.radiusLg
+            implicitHeight: 54
             color: Theme.glassTopBar
-            border.width: 1
-            border.color: Theme.glassBorder
             Behavior on color { ColorAnimation { duration: Theme.animMs } }
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: 1
+                color: Theme.withAlpha(Theme.border, 0.55)
+            }
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 10
+                anchors.leftMargin: 16
+                anchors.rightMargin: 12
                 spacing: 8
                 property bool hardwarePaused: false
 
-                // Brand & project identity
-                Rectangle {
-                    width: 8; height: 8; radius: 4
-                    color: root.failure ? Theme.danger
-                         : root.collecting ? Theme.ok
-                         : root.live ? Theme.warn : Theme.primary
-                }
+                // Brand wordmark
                 Label {
-                    visible: !root.live || root.width >= 880
-                    Layout.maximumWidth: root.width * 0.20
-                    elide: Text.ElideMiddle
-                    textFormat: Text.PlainText
-                    text: root.profile.name
-                    font.pixelSize: 15
-                    font.bold: true
+                    text: "LIVE DEBUG"
                     color: Theme.fg
+                    font.pixelSize: 13
+                    font.bold: true
+                    font.letterSpacing: 1.4
                 }
-                Rectangle {
-                    visible: root.width >= 1020 && !!(root.profile.target?.device)
-                    implicitHeight: 22
-                    implicitWidth: devLbl.implicitWidth + 14
-                    radius: 11
-                    color: Theme.subtleTint
-                    border.color: Theme.withAlpha(Theme.primary, 0.35)
-                    Label {
-                        id: devLbl
-                        anchors.centerIn: parent
-                        textFormat: Text.PlainText
-                        text: root.profile.target?.device || ""
-                        font.pixelSize: 11
-                        font.bold: true
-                        color: Theme.primary
-                    }
-                }
-                // Live rate & time telemetry pill
-                Rectangle {
-                    implicitHeight: 24
-                    implicitWidth: rateLbl.implicitWidth + 16
-                    radius: 12
-                    color: Theme.withAlpha(Theme.entryBg, 0.72)
-                    border.color: Theme.glassBorder
-                    Label {
-                        id: rateLbl
-                        anchors.centerIn: parent
-                        font.family: "monospace"
-                        font.pixelSize: 11
-                        text: {
-                            if (!root.live) return "离线编辑"
-                            const frame = root.tick
-                            const prefix = root.replay ? "回放 " : root.channels[0].startsWith("[模拟]") ? "模拟 " : "SWD "
-                            return prefix + Math.round(root.recording.rate()) + " Hz · " +
-                                (root.recording.start()+root.recording.duration()*root.fraction).toFixed(3)+" s"
-                        }
-                        color: root.live ? Theme.fg : Theme.muted
-                    }
-                }
-                Item { Layout.fillWidth: true }
+
+                // Target / ELF / Project selector pill
                 PillButton {
-                    visible: root.live && !root.replay
-                    enabled: !root.failure
+                    id: targetPill
                     compact: true
-                    variant: root.collecting ? "danger" : "ok"
-                    text: root.collecting ? "■ 停止" : "▶ 运行"
-                    onClicked: {
-                        root.collecting = !root.collecting
-                        if (root.collecting) {
-                            parent.hardwarePaused = false
-                            root.followLatest()
-                        }
-                        root.recording.run(root.collecting)
-                        ++root.tick
+                    implicitHeight: 30
+                    Layout.maximumWidth: Math.max(180, root.width * 0.24)
+                    text: {
+                        const base = root.profile.name && root.profile.name !== "LiveDebug"
+                            ? root.profile.name
+                            : ((root.profile.target?.elf || "").split(/[\\/]/).pop() || "未选 ELF")
+                        const dev = root.profile.target?.device || "STM32F407IG"
+                        const khz = Number(Theme.config.default_speed_khz || 4000)
+                        return base + " · " + dev + " · " + khz + "kHz ▾"
                     }
+                    onClicked: targetPopover.visible ? targetPopover.close() : targetPopover.open()
                 }
-                PillButton {
-                    visible: root.live && !root.replay && root.collecting
-                    enabled: !root.failure
-                    compact: true
-                    text: parent.hardwarePaused ? "继续" : "暂停"
-                    ToolTip.visible: hovered
-                    ToolTip.text: root.recording.isHardware() ? "暂停采集并暂停 MCU 内核（继续后无缝补偿时间轴）" : "暂停/继续采集"
-                    onClicked: {
-                        const next = !parent.hardwarePaused
-                        const err = root.recording.setPaused(next)
-                        if (err) root.notice = "暂停切换失败 · " + err
-                        else {
-                            parent.hardwarePaused = next
-                            root.notice = next ? "已暂停采集" : "已恢复采集"
-                        }
+                Popup {
+                    id: targetPopover
+                    parent: Overlay.overlay
+                    x: Math.max(8, targetPill.mapToItem(Overlay.overlay, 0, 0).x)
+                    y: topbar.height + 4
+                    width: 340
+                    padding: 12
+                    background: Rectangle {
+                        radius: Theme.radiusLg
+                        color: Theme.glassPopup
+                        border.color: Theme.glassBorder
                     }
-                }
-                PillButton {
-                    visible: root.live && !root.replay && root.recording.isHardware()
-                    enabled: !root.failure
-                    compact: true
-                    text: "复位 ▾"
-                    onClicked: resetMenu.popup()
-                    Menu {
-                        id: resetMenu
-                        MenuItem {
-                            text: "运行复位 (Reset & Run)"
-                            onTriggered: {
-                                const err = root.recording.resetTarget(false)
-                                root.notice = err ? ("复位失败 · " + err) : "已执行目标板运行复位"
+                    contentItem: ColumnLayout {
+                        spacing: 8
+                        Label {
+                            text: "工程与目标配置"
+                            color: Theme.fg
+                            font.bold: true
+                            font.pixelSize: 13
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            textFormat: Text.PlainText
+                            color: Theme.muted
+                            font.pixelSize: 11
+                            text: root.profile.target?.elf || root.projectSource || "尚未加载 ELF / 工程文件"
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            OpenProject {
+                                id: fileMenu
+                                objectName: "openProject"
+                                backend: root.recording
+                                projectPath: root.projectSource
+                                onReplayRequested: file => {
+                                    targetPopover.close()
+                                    root.recording.launchSession(root.snapshot, root.currentEdits(), "replay:" + root.recording.localPath(file))
+                                }
                             }
+                            PillButton { compact: true; text: "另存为…"; onClicked: { targetPopover.close(); saveDialog.open() } }
+                            PillButton { compact: true; variant: "ghost"; text: "副本"; onClicked: { targetPopover.close(); root.saveCopy() } }
                         }
-                        MenuItem {
-                            text: "复位并暂停 (Reset & Halt)"
-                            onTriggered: {
-                                const err = root.recording.resetTarget(true)
-                                root.notice = err ? ("复位失败 · " + err) : "已执行目标板复位并暂停"
+                        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.glassBorder }
+                        Label { text: "视图切换与工具"; color: Theme.muted; font.pixelSize: 11 }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            PillButton { compact: true; highlighted: tabs.currentIndex === 2; text: "工作台"; onClicked: { tabs.currentIndex = 2; targetPopover.close() } }
+                            PillButton { compact: true; highlighted: tabs.currentIndex === 0; text: "监视 (" + root.watches.length + ")"; onClicked: { tabs.currentIndex = 0; targetPopover.close() } }
+                            PillButton { compact: true; highlighted: tabs.currentIndex === 1; text: "ELF (" + root.groups[1].length + ")"; onClicked: { tabs.currentIndex = 1; targetPopover.close() } }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ThemedCheckBox {
+                                id: autoReloadBox
+                                visible: !!(root.profile.target?.elf || "").trim()
+                                checked: root.autoReloadElf
+                                text: "监听 ELF 热重载"
+                                onToggled: root.autoReloadElf = checked
+                            }
+                            Item { Layout.fillWidth: true }
+                            PillButton {
+                                compact: true
+                                highlighted: root.showHudCapsule
+                                text: root.showHudCapsule ? "隐藏胶囊" : "显示胶囊"
+                                onClicked: { root.showHudCapsule = !root.showHudCapsule; targetPopover.close() }
                             }
                         }
                     }
                 }
-                RecordButton {
-                    objectName: "recordButton"
-                    backend: root.recording
-                    collecting: root.collecting
-                    visible: root.live && root.recording.isLive()
-                }
-                PillButton {
-                    visible: !root.live
-                    enabled: !fileMenu.busy && root.watches.length > 0
-                    compact: true
-                    variant: "primary"
-                    text: "▶ 采集…"
-                    onClicked: monitorDialog.open()
-                }
-                PillButton {
-                    compact: true
-                    text: "⌘ 变量"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "快速检索并添加 ELF 变量 (Ctrl+K)"
-                    onClicked: symbolPalette.open()
-                }
-                OpenProject {
-                    id: fileMenu
-                    objectName: "openProject"
-                    backend: root.recording
-                    projectPath: root.projectSource
-                    onReplayRequested: file => root.recording.launchSession(root.snapshot, root.currentEdits(), "replay:" + root.recording.localPath(file))
-                }
-                PillButton {
-                    compact: true
-                    text: "故障"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Cortex-M HardFault / BusFault / MemManage / UsageFault 诊断"
-                    onClicked: faultDialog.open()
-                }
-                PillButton { compact: true; text: "另存"; onClicked: saveDialog.open() }
-                PillButton {
-                    compact: true
-                    variant: "ghost"
-                    text: "副本"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "在原目录创建自动编号的工程副本"
-                    onClicked: root.saveCopy()
-                }
-                PillButton {
-                    compact: true
-                    variant: "ghost"
-                    text: "⚙ 设置"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "主题、壁纸与系统设置 (Ctrl+,)"
-                    onClicked: settingsDialog.open()
-                }
-            }
-        }
-        // Historical review / replay scrubber bar
-        Rectangle {
-            visible: root.browsing
-            Layout.fillWidth: true
-            implicitHeight: 38
-            radius: Theme.radiusMd
-            color: Theme.glassCard
-            border.color: Theme.glassBorder
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 10
-                spacing: 8
-                PillButton {
-                    visible: root.reviewing
-                    compact: true
-                    variant: "primary"
-                    text: root.collecting ? "返回实时" : "回到末尾"
-                    onClicked: root.followLatest()
-                }
-                Label {
-                    visible: root.reviewing
-                    text: root.reviewTime<=root.archiveEnd && root.archiveEnd>0 ? "历史回看 · 归档估算" : "历史回看"
-                    color: Theme.accent
-                    font.pixelSize: 12
-                }
-                PillButton {
-                    compact: true
-                    text: root.playing ? "暂停" : "播放"
-                    onClicked: {
-                        if (root.fraction >= 1) root.seekTime(root.recording.start())
-                        root.previousTime = Date.now()
-                        root.playing = !root.playing
-                    }
-                }
-                Slider {
-                    Layout.fillWidth: true
-                    value: root.fraction
-                    onMoved: root.seekTime(root.recording.start()+value*root.recording.duration())
-                }
-            }
-        }
-        // Compact view-mode bar + contextual filters & status
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            TabBar {
-                id: tabs
-                currentIndex: root.live ? 2 : root.profile.watch.length ? 0 : 1
-                background: Rectangle {
-                    radius: Theme.radiusPill
-                    color: Theme.withAlpha(Theme.statusBg, 0.85)
+
+                // Segmented Window Taskbar Pill Container (matches Python segWrap)
+                Rectangle {
+                    id: segWrap
+                    visible: panels.count > stage.closed.length
+                    implicitHeight: 34
+                    implicitWidth: Math.min(Math.max(54, chipRow.implicitWidth + 8), Math.max(120, root.width * 0.25))
+                    radius: 17
+                    color: Theme.withAlpha(Theme.entryBg, 0.85)
                     border.color: Theme.glassBorder
-                }
-                TabButton {
-                    text: "监视 " + root.watches.length
-                    implicitHeight: 30
-                    implicitWidth: Math.max(76, tabLbl0.implicitWidth + 24)
-                    contentItem: Text {
-                        id: tabLbl0
-                        text: parent.text; font.pixelSize: 12; font.weight: parent.checked ? Font.DemiBold : Font.Normal
-                        color: parent.checked ? Theme.containerText : Theme.muted
-                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: Theme.radiusPill
-                        color: parent.checked ? Theme.primaryContainer : "transparent"
-                    }
-                }
-                TabButton {
-                    text: "ELF " + root.groups[1].length
-                    implicitHeight: 30
-                    implicitWidth: Math.max(82, tabLbl1.implicitWidth + 24)
-                    contentItem: Text {
-                        id: tabLbl1
-                        text: parent.text; font.pixelSize: 12; font.weight: parent.checked ? Font.DemiBold : Font.Normal
-                        color: parent.checked ? Theme.containerText : Theme.muted
-                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: Theme.radiusPill
-                        color: parent.checked ? Theme.primaryContainer : "transparent"
-                    }
-                }
-                TabButton {
-                    text: "工作台 " + root.allWindows.length
-                    implicitHeight: 30
-                    implicitWidth: Math.max(84, tabLbl2.implicitWidth + 24)
-                    contentItem: Text {
-                        id: tabLbl2
-                        text: parent.text; font.pixelSize: 12; font.weight: parent.checked ? Font.DemiBold : Font.Normal
-                        color: parent.checked ? Theme.containerText : Theme.muted
-                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: Theme.radiusPill
-                        color: parent.checked ? Theme.primaryContainer : "transparent"
-                    }
-                }
-            }
-            Label {
-                visible: tabs.currentIndex === 2
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: root.failure || root.notice || root.data.warning || root.data.replayFile || root.profile.target?.elf || "未配置 ELF"
-                HoverHandler { id: statusHover }
-                ToolTip.visible: statusHover.hovered && text.length>0
-                ToolTip.text: text
-                color: root.failure ? Theme.danger : root.data.warning ? Theme.warn : Theme.muted
-                font.pixelSize: 12
-                elide: Text.ElideMiddle
-            }
-            Item { Layout.fillWidth: true; visible: tabs.currentIndex !== 2 }
-            CheckBox {
-                id: autoReloadBox
-                visible: tabs.currentIndex === 1 && !!(root.profile.target?.elf || "").trim()
-                checked: root.autoReloadElf
-                text: "监听ELF"
-                palette.windowText: Theme.muted
-                onToggled: root.autoReloadElf = checked
-            }
-            CheckBox {
-                id: writeUnlockBox
-                visible: tabs.currentIndex === 0 && root.recording.isHardware()
-                checked: root.writeUnlocked
-                text: "允许写入"
-                palette.windowText: checked ? Theme.danger : Theme.muted
-                ToolTip.visible: hovered
-                ToolTip.text: "安全锁：勾选后才允许通过 SWD 在线修改真机变量"
-                onToggled: root.writeUnlocked = checked
-            }
-            PillButton {
-                visible: tabs.currentIndex === 0
-                compact: true
-                text: "＋ 手动地址"
-                onClicked: manualWatchDialog.open()
-            }
-            CheckBox {
-                id: localOnly
-                visible: tabs.currentIndex===1
-                text: "仅静态"
-                palette.windowText: Theme.muted
-            }
-            CheckBox {
-                id: members
-                visible: tabs.currentIndex === 1
-                text: "成员"
-                palette.windowText: Theme.muted
-            }
-            TextField {
-                id: search
-                visible: tabs.currentIndex !== 2
-                placeholderText: "搜索名称、类型、地址或源文件"
-                color: Theme.fg
-                placeholderTextColor: Theme.muted
-                Layout.preferredWidth: 240
-                selectByMouse: true
-                background: Rectangle {
-                    radius: Theme.radiusPill
-                    color: Theme.entryBg
-                    border.color: search.activeFocus ? Theme.primary : Theme.glassBorder
-                }
-                Keys.onEscapePressed: clear()
-            }
-        }
-        ColumnLayout {
-            id: workspace
-            visible: tabs.currentIndex === 2
-            Layout.fillHeight: true
-            Layout.fillWidth: true
-            spacing: 6
-            // Sleek window pill bar
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 38
-                radius: Theme.radiusMd
-                color: Theme.withAlpha(Theme.statusBg, 0.72)
-                border.color: Theme.glassBorder
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    spacing: 5
-                    PillButton {
-                        compact: true
-                        variant: "primary"
-                        text: "＋ 新建窗口 ▾"
-                        onClicked: newWinMenu.popup()
-                        Menu {
-                            id: newWinMenu
-                            MenuItem { text: "波形图 (Wave)"; enabled: root.waveChoices.length > 0; onTriggered: waveDialog.begin() }
-                            MenuItem { text: "3D 姿态 (Pose)"; onTriggered: poseDialog.begin(null) }
-                            MenuItem { text: "XY 相图 (XY)"; visible: root.live; onTriggered: stage.addXY() }
-                            MenuItem { text: "FFT 频谱 (FFT)"; visible: root.live; onTriggered: stage.addSpectrum() }
-                            MenuSeparator {}
-                            MenuItem { text: "外设寄存器 (SVD)"; onTriggered: stage.addSvd() }
-                            MenuItem { text: "内存监视 (Hex Dump)"; onTriggered: stage.addMem() }
-                            MenuItem { text: "SEGGER RTT 终端"; onTriggered: stage.addRtt() }
-                        }
-                    }
-                    PillButton {
-                        id: arrangeButton
-                        compact: true
-                        text: "布局 ▾"
-                        enabled: panels.count > stage.closed.length
-                        onClicked: arrangeMenu.popup()
-                        Menu {
-                            id: arrangeMenu
-                            MenuItem { text: "左右并排"; onTriggered: stage.arrange("h") }
-                            MenuItem { text: "四分网格"; onTriggered: stage.arrange("grid") }
-                            MenuItem { text: "层叠浮动"; onTriggered: stage.arrange("cascade") }
-                            MenuSeparator {}
-                            MenuItem { text: "还原工程布局"; onTriggered: stage.restore() }
-                        }
-                    }
-                    PillButton {
-                        compact: true
-                        highlighted: root.showHudCapsule
-                        text: root.showHudCapsule ? "● 胶囊" : "○ 胶囊"
-                        ToolTip.visible: hovered
-                        ToolTip.text: "显示/隐藏桌面悬浮监视胶囊"
-                        onClicked: root.showHudCapsule = !root.showHudCapsule
-                    }
-                    Rectangle { width: 1; height: 18; color: Theme.glassBorder }
                     Flickable {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: chipRow.implicitHeight + 2
+                        anchors.fill: parent
+                        anchors.margins: 3
                         contentWidth: chipRow.implicitWidth
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.horizontal: ScrollBar {}
                         Row {
                             id: chipRow
-                            spacing: 5
+                            spacing: 3
                             Repeater {
                                 id: chips
                                 model: panels.count
@@ -1645,13 +1458,14 @@ ApplicationWindow {
                                     required property int index
                                     readonly property var panel: panels.itemAt(index)
                                     compact: true
-                                    implicitHeight: 26
+                                    implicitHeight: 28
+                                    variant: highlighted ? "tonal" : "ghost"
                                     text: (panel?.hidden ? "▁ " : highlighted ? "● " : "") + (root.allWindows[index]?.short_tag || String(index+1))
                                     visible: !stage.closed.includes(index)
-                                    highlighted: stage.focused === index
+                                    highlighted: stage.focused === index && !panel?.hidden
                                     ToolTip.visible: hovered
                                     ToolTip.text: (root.allWindows[index]?.title || "")+"（左键置顶/最小化，右键分屏/关闭）"
-                                    onClicked: stage.toggle(index)
+                                    onClicked: { tabs.currentIndex = 2; stage.toggle(index) }
                                     function testSnap() {
                                         chipMenu.popup()
                                         snapMenu.itemAt(8).triggered()
@@ -1690,24 +1504,260 @@ ApplicationWindow {
                             }
                         }
                     }
-                    Label {
-                        text: "Ctrl+K 检索变量 · 拖标题吸附分屏"
-                        color: Theme.muted
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
-                        visible: workspace.width > 1120
+                }
+
+                // Circular "+" FAB button (new component window & layout arrange)
+                PillButton {
+                    id: arrangeButton
+                    compact: true
+                    implicitWidth: 30
+                    implicitHeight: 30
+                    leftPadding: 0; rightPadding: 0
+                    cornerRadius: 15
+                    text: "+"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "新建组件窗口 / 整理分屏布局"
+                    onClicked: newWinMenu.popup()
+                    Menu {
+                        id: newWinMenu
+                        MenuItem { text: "波形图 (Wave)"; enabled: root.waveChoices.length > 0; onTriggered: { tabs.currentIndex = 2; waveDialog.begin() } }
+                        MenuItem { text: "3D 姿态 (Pose)"; onTriggered: { tabs.currentIndex = 2; poseDialog.begin(null) } }
+                        MenuItem { text: "XY 相图 (XY)"; visible: root.live; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
+                        MenuItem { text: "FFT 频谱 (FFT)"; visible: root.live; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
+                        MenuSeparator {}
+                        MenuItem { text: "外设寄存器 (SVD)"; onTriggered: { tabs.currentIndex = 2; stage.addSvd() } }
+                        MenuItem { text: "内存监视 (Hex Dump)"; onTriggered: { tabs.currentIndex = 2; stage.addMem() } }
+                        MenuItem { text: "SEGGER RTT 终端"; onTriggered: { tabs.currentIndex = 2; stage.addRtt() } }
+                        MenuSeparator {}
+                        Menu {
+                            id: arrangeMenu
+                            title: "分屏整理"
+                            enabled: panels.count > stage.closed.length
+                            MenuItem { text: "左右并排"; onTriggered: stage.arrange("h") }
+                            MenuItem { text: "四分网格"; onTriggered: stage.arrange("grid") }
+                            MenuItem { text: "层叠浮动"; onTriggered: stage.arrange("cascade") }
+                            MenuSeparator {}
+                            MenuItem { text: "还原工程布局"; onTriggered: stage.restore() }
+                        }
                     }
                 }
+
+                Item { Layout.fillWidth: true }
+
+                // Right-side primary debug controls (matches Python exact sequence)
+                PillButton {
+                    compact: true
+                    implicitHeight: 32
+                    variant: root.live ? "ok" : "primary"
+                    enabled: root.live || (!fileMenu.busy && root.watches.length > 0)
+                    text: root.live ? (root.recording.isHardware() ? "● 已连接" : root.replay ? "回放中" : "● 模拟") : "连接 ▾"
+                    ToolTip.visible: hovered
+                    ToolTip.text: root.live ? "当前已建立采集会话" : (root.watches.length > 0 ? "连接 J-Link 或启动模拟采集" : "请先按 Ctrl+K 添加至少 1 个监视变量")
+                    onClicked: { if (!root.live) monitorDialog.open() }
+                }
+                PillButton {
+                    compact: true
+                    implicitHeight: 32
+                    variant: root.live && !root.collecting ? "primary" : "tonal"
+                    enabled: root.live && !root.replay && !root.failure && !root.collecting
+                    text: "▶ 运行"
+                    onClicked: {
+                        root.collecting = true
+                        parent.hardwarePaused = false
+                        root.followLatest()
+                        root.recording.run(true)
+                        ++root.tick
+                    }
+                }
+                PillButton {
+                    compact: true
+                    implicitHeight: 32
+                    enabled: root.live && !root.replay && !root.failure && root.collecting
+                    text: parent.hardwarePaused ? "▶ 继续" : "‖ 暂停"
+                    ToolTip.visible: hovered
+                    ToolTip.text: root.recording.isHardware() ? "暂停/恢复 MCU 内核与采集（无缝补偿时间轴）" : "暂停/恢复采集"
+                    onClicked: {
+                        const next = !parent.hardwarePaused
+                        const err = root.recording.setPaused(next)
+                        if (err) root.notice = "暂停切换失败 · " + err
+                        else {
+                            parent.hardwarePaused = next
+                            root.notice = next ? "已暂停采集" : "已恢复采集"
+                        }
+                    }
+                }
+                PillButton {
+                    compact: true
+                    implicitHeight: 32
+                    variant: root.live && root.collecting ? "danger" : "tonal"
+                    enabled: root.live && !root.replay && !root.failure && root.collecting
+                    text: "■ 停止"
+                    onClicked: {
+                        root.collecting = false
+                        parent.hardwarePaused = false
+                        root.recording.run(false)
+                        ++root.tick
+                    }
+                }
+                PillButton {
+                    compact: true
+                    implicitHeight: 32
+                    enabled: root.live && !root.replay && !root.failure && root.recording.isHardware()
+                    text: "复位 ▾"
+                    onClicked: resetMenu.popup()
+                    Menu {
+                        id: resetMenu
+                        MenuItem {
+                            text: "Reset & Run（复位并运行）"
+                            onTriggered: {
+                                const err = root.recording.resetTarget(false)
+                                root.notice = err ? ("复位失败 · " + err) : "已执行目标板运行复位"
+                            }
+                        }
+                        MenuItem {
+                            text: "Reset & Halt（复位并暂停）"
+                            onTriggered: {
+                                const err = root.recording.resetTarget(true)
+                                root.notice = err ? ("复位失败 · " + err) : "已执行目标板复位并暂停"
+                            }
+                        }
+                    }
+                }
+                RecordButton {
+                    id: recordBtn
+                    objectName: "recordButton"
+                    backend: root.recording
+                    collecting: root.collecting
+                    visible: root.live && root.recording.isLive()
+                }
+                PillButton {
+                    compact: true
+                    implicitHeight: 32
+                    text: "故障诊断"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Cortex-M HardFault / BusFault / MemManage / UsageFault 诊断"
+                    onClicked: faultDialog.open()
+                }
+                PillButton {
+                    compact: true
+                    implicitHeight: 32
+                    text: "AI 接口"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "AI 调试接口与本地 MCP / HTTP 桥接"
+                    onClicked: aiBridgeDialog.open()
+                }
+                PillButton {
+                    compact: true
+                    variant: "ghost"
+                    implicitWidth: 32
+                    implicitHeight: 32
+                    leftPadding: 0; rightPadding: 0
+                    text: "⚙"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "界面主题、壁纸与系统设置 (Ctrl+,)"
+                    onClicked: settingsDialog.open()
+                }
             }
+        }
+
+        // Contextual table toolbar (ONLY visible when user explicitly switches to Watch or ELF list view)
+        Rectangle {
+            visible: tabs.currentIndex !== 2
+            Layout.fillWidth: true
+            implicitHeight: 42
+            color: Theme.withAlpha(Theme.statusBg, 0.88)
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                spacing: 8
+                PillButton {
+                    compact: true
+                    variant: "primary"
+                    text: "← 返回工作台"
+                    onClicked: tabs.currentIndex = 2
+                }
+                PillButton {
+                    compact: true
+                    highlighted: tabs.currentIndex === 0
+                    text: "监视列表 (" + root.watches.length + ")"
+                    onClicked: tabs.currentIndex = 0
+                }
+                PillButton {
+                    compact: true
+                    highlighted: tabs.currentIndex === 1
+                    text: "ELF 符号 (" + root.groups[1].length + ")"
+                    onClicked: tabs.currentIndex = 1
+                }
+                Item { Layout.fillWidth: true }
+                ThemedCheckBox {
+                    id: writeUnlockBox
+                    visible: tabs.currentIndex === 0 && root.recording.isHardware()
+                    checked: root.writeUnlocked
+                    text: "允许写入"
+                    onToggled: root.writeUnlocked = checked
+                }
+                PillButton {
+                    visible: tabs.currentIndex === 0
+                    compact: true
+                    text: "＋ 手动地址"
+                    onClicked: manualWatchDialog.open()
+                }
+                ThemedCheckBox {
+                    id: localOnly
+                    visible: tabs.currentIndex === 1
+                    text: "仅静态"
+                }
+                ThemedCheckBox {
+                    id: members
+                    visible: tabs.currentIndex === 1
+                    text: "成员"
+                }
+                ThemedTextField {
+                    id: search
+                    placeholderText: "搜索名称、类型、地址或源文件"
+                    Layout.preferredWidth: 250
+                    Keys.onEscapePressed: clear()
+                }
+            }
+        }
+
+        // 2. Full-bleed desktop workspace stage
+        ColumnLayout {
+            id: workspace
+            visible: tabs.currentIndex === 2
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+            spacing: 0
             Rectangle {
                 id: stage
                 Layout.fillHeight: true
                 Layout.fillWidth: true
-                radius: Theme.radiusMd
-                color: Theme.bgImage.length > 0 ? "transparent" : Theme.withAlpha(Theme.plotBg, 0.55)
-                border.width: 1
-                border.color: Theme.withAlpha(Theme.border, 0.35)
+                color: Theme.bgImage.length > 0 ? "transparent" : Theme.plotBg
                 clip: true
+                // Subtle M3 background coordinate grid matching Python workspace plot backdrop
+                Canvas {
+                    anchors.fill: parent
+                    visible: panels.count === stage.closed.length
+                    onVisibleChanged: if (visible) requestPaint()
+                    onWidthChanged: if (visible) requestPaint()
+                    onHeightChanged: if (visible) requestPaint()
+                    onPaint: {
+                        const c = getContext("2d")
+                        c.clearRect(0, 0, width, height)
+                        c.strokeStyle = Theme.withAlpha(Theme.grid, 0.85)
+                        c.lineWidth = 1
+                        const cols = 6, rows = 6
+                        for (let i = 1; i < cols; ++i) {
+                            const x = Math.floor(width * i / cols) + 0.5
+                            c.beginPath(); c.moveTo(x, 0); c.lineTo(x, height); c.stroke()
+                        }
+                        for (let j = 1; j < rows; ++j) {
+                            const y = Math.floor(height * j / rows) + 0.5
+                            c.beginPath(); c.moveTo(0, y); c.lineTo(width, y); c.stroke()
+                        }
+                    }
+                }
                 property int focused: root.profile.windows.findIndex(w => w.active && !w.minimized)
                 property string preview: ""
                 property bool dirty: false
@@ -1906,7 +1956,40 @@ ApplicationWindow {
                                 fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots ?? (i>=root.profile.windows.length && w.kind==="wave" ? w.state : null), waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
-                Label { anchors.centerIn: parent; visible: panels.count===stage.closed.length; text: "工作区没有窗口"; color: "#acbdd5" }
+                Column {
+                    anchors.centerIn: parent
+                    visible: panels.count === stage.closed.length
+                    spacing: 10
+                    Label {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: root.watches.length === 0
+                            ? "按 Ctrl+K 添加监视变量，或点击顶栏 + 新建组件窗口"
+                            : "点击顶栏 + 新建波形 / 3D / SVD / 内存 / RTT 窗口，或点击 连接 ▾ 启动采集"
+                        color: Theme.muted
+                        font.pixelSize: 13
+                    }
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 8
+                        PillButton {
+                            compact: true
+                            variant: "primary"
+                            text: "+ 添加变量 (Ctrl+K)"
+                            onClicked: symbolPalette.open()
+                        }
+                        PillButton {
+                            compact: true
+                            text: "+ 波形窗口"
+                            enabled: root.waveChoices.length > 0
+                            onClicked: waveDialog.begin()
+                        }
+                        PillButton {
+                            compact: true
+                            text: "+ SVD 外设"
+                            onClicked: stage.addSvd()
+                        }
+                    }
+                }
                 ListModel { id: panelRows }
                 Component.onCompleted: {
                     for (let i=0;i<root.profile.windows.length;++i) panelRows.append({slot:i})
@@ -2109,36 +2192,34 @@ ApplicationWindow {
                                 text: "拟合"
                                 onClicked: fitDialog.open()
                             }
-                            ComboBox {
+                            ThemedComboBox {
                                 Layout.preferredWidth: 74
                                 implicitHeight: 24
                                 model: ["浮动","全屏","左半","右半","上半","下半","左上","右上","左下","右下"]
                                 currentIndex: stage.zones.indexOf(panel.zone)+1
                                 onActivated: i => stage.snap(panel.index,stage.zones[i-1] || "")
-                                contentItem: Text {
-                                    leftPadding: 8
-                                    text: parent.displayText
-                                    font.pixelSize: 11
-                                    color: Theme.fg
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                                background: Rectangle {
-                                    radius: Theme.radiusPill
-                                    color: Theme.entryBg
-                                    border.color: Theme.glassBorder
-                                }
                             }
                             PillButton {
-                                text: "－"
+                                text: "−"
                                 compact: true; implicitHeight: 24
-                                Layout.preferredWidth: 28
+                                Layout.preferredWidth: 26
+                                leftPadding: 0; rightPadding: 0
                                 variant: "ghost"
                                 onClicked: stage.minimize(panel.index)
                             }
                             PillButton {
+                                text: panel.zone === "full" ? "❐" : "□"
+                                compact: true; implicitHeight: 24
+                                Layout.preferredWidth: 26
+                                leftPadding: 0; rightPadding: 0
+                                variant: "ghost"
+                                onClicked: panel.zone = panel.zone === "full" ? "" : "full"
+                            }
+                            PillButton {
                                 text: "×"
                                 compact: true; implicitHeight: 24
-                                Layout.preferredWidth: 28
+                                Layout.preferredWidth: 26
+                                leftPadding: 0; rightPadding: 0
                                 variant: "ghost"
                                 Accessible.name: "关闭窗口"
                                 ToolTip.visible: hovered
@@ -2792,6 +2873,28 @@ ApplicationWindow {
                                 text: "布局预览  ·  " + panel.modelData.kind + "\n" + (body.stateData.vars || []).join("\n")
                                 color: Theme.muted
                                 wrapMode: Text.WrapAnywhere
+                            }
+                            Canvas {
+                                visible: body.wave
+                                anchors.fill: parent
+                                z: -1
+                                onVisibleChanged: if (visible) requestPaint()
+                                onWidthChanged: if (visible) requestPaint()
+                                onHeightChanged: if (visible) requestPaint()
+                                onPaint: {
+                                    const c = getContext("2d")
+                                    c.clearRect(0, 0, width, height)
+                                    c.strokeStyle = Theme.withAlpha(Theme.grid, 0.85)
+                                    c.lineWidth = 1
+                                    for (let i = 1; i < 6; ++i) {
+                                        const x = Math.floor(width * i / 6) + 0.5
+                                        c.beginPath(); c.moveTo(x, 0); c.lineTo(x, height); c.stroke()
+                                    }
+                                    for (let j = 1; j < 5; ++j) {
+                                        const y = Math.floor(height * j / 5) + 0.5
+                                        c.beginPath(); c.moveTo(0, y); c.lineTo(width, y); c.stroke()
+                                    }
+                                }
                             }
                             Repeater {
                                 model: body.wave ? body.panes : 0
@@ -3592,6 +3695,18 @@ ApplicationWindow {
                         root.watches = root.watches.filter(x => x.ref[0]!==w.ref[0] || x.ref[1]!==w.ref[1])
                         root.notice = "已移除监视项"
                     }
+                    onClearPlotsRequested: {
+                        for (let i = 0; i < panels.count; ++i) {
+                            const p = panels.itemAt(i)
+                            if (p && p.restore) p.restore()
+                        }
+                        root.notice = "已重置窗口视角"
+                    }
+                    onImportCsvRequested: targetPopover.open()
+                    onExportCsvRequested: {
+                        if (root.live && root.recording.isLive()) recordBtn.clicked()
+                        else saveDialog.open()
+                    }
                     onPositionCommitted: (hx, hy, col) => {
                         root.recording.saveUiConfig(JSON.stringify({hud_x: hx, hud_y: hy, hud_collapsed: col}))
                     }
@@ -3603,6 +3718,11 @@ ApplicationWindow {
             id: list
             Layout.fillHeight: true
             Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            Layout.topMargin: 6
+            Layout.bottomMargin: 6
+            spacing: 4
             clip: true
             model: root.filtered
             ScrollBar.vertical: ScrollBar {}
@@ -3626,7 +3746,8 @@ ApplicationWindow {
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 12
-                    anchors.rightMargin: 18
+                    anchors.rightMargin: 14
+                    spacing: 8
                     Label {
                         text: (modelData.missingDecl ? "[声明失效] " : modelData.ambiguous ? "[重名] " : "") + (modelData.binding==="STB_LOCAL" ? "[静态] " : "") +
                               (modelData.watch_name || modelData.name || modelData.title || modelData.win_id || "—")
@@ -3636,7 +3757,7 @@ ApplicationWindow {
                                       (modelData.decl_file && !modelData.ambiguous ? modelData.decl_file+":"+modelData.decl_line : "")
                         Layout.fillWidth: true
                         elide: Text.ElideMiddle
-                        color: modelData.color || "#e6edf6"
+                        color: modelData.color || Theme.fg
                         textFormat: Text.PlainText
                     }
                     Label {
@@ -3644,15 +3765,18 @@ ApplicationWindow {
                         Layout.preferredWidth: Math.min(275,list.width*0.28)
                         text: watchRow.displayValue
                         textFormat: Text.PlainText
-                        color: "#f2d497"
+                        font.family: "monospace"
+                        color: Theme.warn
                         elide: Text.ElideRight
                         HoverHandler { id: valueHover }
                         ToolTip.visible: valueHover.hovered
                         ToolTip.text: valueHover.hovered ? root.valueText(modelData,watchRow.samples,false) : ""
                     }
-                    ToolButton {
+                    PillButton {
                         visible: tabs.currentIndex === 0 && root.recording.isHardware() && writeUnlockBox.checked &&
                                  !modelData.is_struct && Number(modelData.count || 1) === 1
+                        compact: true
+                        variant: "danger"
                         text: "写入"
                         onClicked: {
                             writeVarDialog.targetWatch = modelData
@@ -3660,15 +3784,17 @@ ApplicationWindow {
                             writeVarDialog.open()
                         }
                     }
-                    ToolButton {
+                    PillButton {
                         visible: !!modelData.decl_file && modelData.decl_line > 0 && !modelData.missingDecl
+                        compact: true
+                        variant: "ghost"
                         text: "源码"
                         onClicked: root.showSource(modelData)
                     }
-                    ComboBox {
+                    ThemedComboBox {
                         id: formatSelector
                         visible: tabs.currentIndex===0
-                        Layout.preferredWidth: 90
+                        Layout.preferredWidth: 92
                         model: root.formats.includes(modelData.fmt || "auto") ? root.formats : root.formats.concat([modelData.fmt])
                         currentIndex: model.indexOf(modelData.fmt || "auto")
                         onActivated: {
@@ -3678,9 +3804,11 @@ ApplicationWindow {
                     }
                     Label {
                         visible: !watchRow.monitoring || list.width>750
-                        Layout.preferredWidth: 125
+                        Layout.preferredWidth: 112
+                        font.family: "monospace"
+                        font.pixelSize: 12
                         textFormat: Text.PlainText
-                        color: modelData.currentAddress ? "#ffb46a" : "#acbdd5"
+                        color: modelData.currentAddress ? Theme.warn : Theme.muted
                         ToolTip.visible: addressHover.hovered && !!modelData.currentAddress
                         ToolTip.text: "当前 ELF 地址 " + (modelData.currentAddress || "")
                         HoverHandler { id: addressHover }
@@ -3688,18 +3816,18 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.preferredWidth: 72
-                        color: "#62dfce"
+                        color: Theme.accent
                         textFormat: Text.PlainText
                         text: root.typeLabel(modelData)
                     }
                     Label {
                         visible: !watchRow.monitoring
-                        Layout.preferredWidth: 84
-                        color: "#acbdd5"
+                        Layout.preferredWidth: 68
+                        color: Theme.muted
                         textFormat: Text.PlainText
                         text: modelData.size === undefined ? "" : modelData.size + " B"
                     }
-                    ComboBox {
+                    ThemedComboBox {
                         id: kind
                         currentIndex: Math.max(0, model.indexOf(modelData.dtype))
                         visible: tabs.currentIndex === 1
@@ -3710,9 +3838,11 @@ ApplicationWindow {
                                modelData.size > 0 && modelData.size <= 65536 &&
                                modelData.size % (Number(t.slice(1))/8) === 0)
                     }
-                    Button {
+                    PillButton {
                         visible: tabs.currentIndex !== 2
+                        compact: true
                         readonly property bool watched: root.watches.some(w => w.name === (modelData.watch_name || modelData.name))
+                        variant: tabs.currentIndex === 0 ? "danger" : (watched ? "tonal" : "primary")
                         text: tabs.currentIndex === 0 ? "移除" : watched ? "已监视" : "添加"
                         enabled: tabs.currentIndex === 0 || (!modelData.ambiguous && !watched && kind.count > 0)
                         onClicked: {
@@ -3724,7 +3854,132 @@ ApplicationWindow {
                     }
                 }
             }
-            Label { anchors.centerIn: parent; visible: !list.count; color: "#acbdd5"; text: "暂无匹配项" }
+            Label { anchors.centerIn: parent; visible: !list.count; color: Theme.muted; text: "暂无匹配项" }
+        }
+
+        // 2.5 Time Machine historical review / replay scrubber bar
+        Rectangle {
+            visible: root.browsing
+            Layout.fillWidth: true
+            implicitHeight: 38
+            color: Theme.withAlpha(Theme.statusBg, 0.94)
+            Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.glassBorder }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 8
+                PillButton {
+                    visible: root.reviewing
+                    compact: true
+                    variant: "primary"
+                    text: root.collecting ? "返回实时" : "回到末尾"
+                    onClicked: root.followLatest()
+                }
+                Label {
+                    visible: root.reviewing
+                    text: root.reviewTime<=root.archiveEnd && root.archiveEnd>0 ? "历史回看 · 归档估算" : "历史回看"
+                    color: Theme.accent
+                    font.pixelSize: 12
+                }
+                PillButton {
+                    compact: true
+                    text: root.playing ? "暂停" : "播放"
+                    onClicked: {
+                        if (root.fraction >= 1) root.seekTime(root.recording.start())
+                        root.previousTime = Date.now()
+                        root.playing = !root.playing
+                    }
+                }
+                Slider {
+                    Layout.fillWidth: true
+                    value: root.fraction
+                    onMoved: root.seekTime(root.recording.start()+value*root.recording.duration())
+                }
+            }
+        }
+
+        // 3. Animated collapsible bottom log drawer (matches Python log_drawer)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.logDrawerOpen ? 140 : 0
+            visible: Layout.preferredHeight > 0
+            clip: true
+            color: Theme.withAlpha(Theme.winBg, 0.96)
+            Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+            Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.glassBorder }
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "日志"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                    Item { Layout.fillWidth: true }
+                    PillButton { compact: true; variant: "ghost"; implicitHeight: 22; text: "清空"; onClicked: root.logEntries = [] }
+                    PillButton { compact: true; variant: "ghost"; implicitHeight: 22; text: "收起"; onClicked: root.logDrawerOpen = false }
+                }
+                ScrollView {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    TextArea {
+                        readOnly: true
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        color: Theme.fg
+                        background: null
+                        text: root.logEntries.join("\n")
+                    }
+                }
+            }
+        }
+
+        // 4. Slim 26px bottom status bar (matches Python status bar: "● 就绪 ... FPS · Hz  日志 ▲")
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 26
+            color: Theme.statusBg
+            Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.withAlpha(Theme.border, 0.45) }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 10
+                spacing: 8
+                Rectangle {
+                    width: 7; height: 7; radius: 4
+                    color: root.failure ? Theme.danger
+                         : root.data.warning ? Theme.warn
+                         : root.collecting ? Theme.ok : Theme.muted
+                }
+                Label {
+                    Layout.fillWidth: true
+                    elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
+                    font.pixelSize: 11
+                    color: root.failure ? Theme.danger : root.data.warning ? Theme.warn : Theme.muted
+                    text: root.failure || root.notice || root.data.warning || (root.live ? (root.collecting ? "采集中" : "已停止") : "就绪")
+                }
+                Label {
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    color: Theme.muted
+                    text: {
+                        const _t = root.tick
+                        if (!root.live) return "0 Hz"
+                        const prefix = root.replay ? "回放 " : root.channels[0].startsWith("[模拟]") ? "模拟 " : "SWD "
+                        return prefix + Math.round(root.recording.rate()) + " Hz · " +
+                            (root.recording.start() + root.recording.duration() * root.fraction).toFixed(3) + " s"
+                    }
+                }
+                PillButton {
+                    compact: true
+                    variant: "ghost"
+                    implicitHeight: 22
+                    text: root.logDrawerOpen ? "日志 ▾" : "日志 ▴"
+                    onClicked: root.logDrawerOpen = !root.logDrawerOpen
+                }
+            }
         }
     }
 }

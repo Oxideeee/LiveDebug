@@ -47,23 +47,22 @@ Dialog {
         spacing: 8
         RowLayout {
             Layout.fillWidth: true
-            Label { text: dlg.hardwareConnected ? "真机模式" : "诊断场景" }
-            ComboBox {
+            Label { text: dlg.hardwareConnected ? "真机模式" : "诊断场景"; color: Theme.fg }
+            ThemedComboBox {
                 id: scenarioBox
                 visible: !dlg.hardwareConnected
                 Layout.fillWidth: true
                 model: dlg.scenarios.map(s => s.label)
                 onActivated: dlg.runDiagnose()
             }
-            CheckBox {
+            ThemedCheckBox {
                 id: allowHaltBox
                 visible: dlg.hardwareConnected
                 Layout.fillWidth: true
                 checked: false
                 text: "允许短暂暂停内核以读取 Stacked PC/LR（默认仅无侵入读取 SCB）"
-                palette.windowText: "#acbdd5"
             }
-            Button { text: "诊断"; onClicked: dlg.runDiagnose() }
+            PillButton { compact: true; variant: "primary"; text: "诊断"; onClicked: dlg.runDiagnose() }
         }
         Rectangle {
             Layout.fillWidth: true

@@ -163,7 +163,7 @@ pub fn default_config() -> Map<String, Value> {
     m.insert("default_speed_khz".into(), json!(4000));
     m.insert("auto_reload_elf".into(), json!(false));
     m.insert("hud_x".into(), json!(16));
-    m.insert("hud_y".into(), json!(380));
+    m.insert("hud_y".into(), json!(44));
     m.insert("hud_collapsed".into(), json!(false));
     m
 }

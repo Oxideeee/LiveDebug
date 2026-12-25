@@ -111,13 +111,10 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 6
         Label { text: "地址"; color: "#acbdd5" }
-        TextField {
+        ThemedTextField {
             id: addrEdit
             Layout.preferredWidth: 120
             implicitHeight: 28
-            color: Theme.fg
-            background: Rectangle { radius: Theme.radiusPill; color: Theme.entryBg; border.color: addrEdit.activeFocus ? Theme.primary : Theme.glassBorder }
-            selectByMouse: true
             onAccepted: {
                 const v = view.parseAddr(text)
                 if (isFinite(v)) view.jumpTo(v, "")
@@ -145,7 +142,7 @@ ColumnLayout {
             Layout.preferredWidth: 32
             onClicked: view.jumpTo((view.baseAddr + view.pageSize) >>> 0, "")
         }
-        ComboBox {
+        ThemedComboBox {
             Layout.fillWidth: true
             model: ["跳转符号…"].concat((view.symbols || []).filter(s => !s.member).slice(0, 200).map(s => s.name + "  " + s.addr))
             onActivated: i => {
@@ -160,7 +157,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 6
-        ComboBox {
+        ThemedComboBox {
             Layout.preferredWidth: 96
             model: ["8-bit", "16-bit", "32-bit"]
             currentIndex: view.unitBytes === 4 ? 2 : view.unitBytes === 2 ? 1 : 0
@@ -170,7 +167,7 @@ ColumnLayout {
                 view.refreshMemory()
             }
         }
-        ComboBox {
+        ThemedComboBox {
             Layout.preferredWidth: 96
             model: ["128 B", "256 B", "512 B", "1024 B", "2048 B", "4096 B"]
             currentIndex: Math.max(0, [128, 256, 512, 1024, 2048, 4096].indexOf(view.pageSize))
@@ -181,11 +178,10 @@ ColumnLayout {
                 view.refreshMemory()
             }
         }
-        CheckBox {
+        ThemedCheckBox {
             visible: view.liveReadable
             text: "自动"
             checked: view.autoRefresh
-            palette.windowText: "#acbdd5"
             onToggled: { view.autoRefresh = checked; view.emitEdit() }
         }
         PillButton {

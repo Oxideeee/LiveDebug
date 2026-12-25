@@ -372,6 +372,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if monitor.is_some() || replay.is_some() {
         return Err("monitor requires a project".into());
     }
+    if path.is_none() && !smoke {
+        let blank = serde_json::json!({
+            "source": "",
+            "warning": "",
+            "profile": {
+                "name": "LiveDebug",
+                "target": {"device": "STM32F407IG", "elf": ""},
+                "watch": [],
+                "windows": [{
+                    "kind": "wave",
+                    "win_id": "wave-1",
+                    "short_tag": "波1",
+                    "title": "波形 1",
+                    "snap_zone": "full",
+                    "active": true,
+                    "state": {}
+                }]
+            },
+            "symbols": []
+        })
+        .to_string();
+        if ffi::run_project(Box::default(), &blank, include_str!("Project.qml"), false) != 0 {
+            return Err("workspace failed".into());
+        }
+        return Ok(());
+    }
     let data = match path {
         Some(p) if p == "--live-demo" => Recording::streaming(
             vec!["sin".into(), "cos".into()],

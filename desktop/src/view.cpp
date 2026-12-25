@@ -382,6 +382,9 @@ static void registerComponents() {
     Q_INIT_RESOURCE(desktop);
     qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/desktop/Theme.qml")), "LiveDebug", 1, 0, "Theme");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/PillButton.qml")), "LiveDebug", 1, 0, "PillButton");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedCheckBox.qml")), "LiveDebug", 1, 0, "ThemedCheckBox");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedComboBox.qml")), "LiveDebug", 1, 0, "ThemedComboBox");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedTextField.qml")), "LiveDebug", 1, 0, "ThemedTextField");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SettingsDialog.qml")), "LiveDebug", 1, 0, "SettingsDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HudCapsule.qml")), "LiveDebug", 1, 0, "HudCapsule");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SymbolPaletteDialog.qml")), "LiveDebug", 1, 0, "SymbolPaletteDialog");
