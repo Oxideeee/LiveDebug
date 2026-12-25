@@ -751,7 +751,7 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     {"connect_and_add_vars", 750, "blank_03_live_wave_hud_menu.png"},
                     {"bind_pose_and_verify", 600, "blank_04_live_pose3d_svd.png"},
                     {"test_palette_expand", 260, "blank_05_palette_expanded.png"},
-                    {"prep_hud_expand", 280, nullptr},
+                    {"prep_hud_expand", 420, nullptr},
                     {"test_hud_expand", 360, "blank_06_hud_expanded.png"},
                     {"save_and_disconnect", 550, nullptr},
                     {"verify_rerun_and_disconnect", 600, nullptr},
@@ -760,7 +760,11 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     {"drawer_pose_test", 360, "blank_08_drawer_pose.png"},
                     {"drawer_xy_test", 420, "blank_09_drawer_xy.png"},
                     {"drawer_fft_test", 520, "blank_10_drawer_fft.png"},
-                    {"final_disconnect", 220, nullptr}
+                    {"prep_ab_tm_test", 220, nullptr},
+                    {"send_plain_left_click_wave", 160, nullptr},
+                    {"verify_no_left_click_and_open_ab_tm", 320, "blank_11_ab_timemachine_live.png"},
+                    {"verify_tm_replay_and_resume", 260, "blank_12_ab_timemachine_replay.png"},
+                    {"resume_and_final_disconnect", 220, nullptr}
                 };
                 auto idx = std::make_shared<int>(0);
                 auto runStep = std::make_shared<std::function<void()>>();
@@ -831,6 +835,14 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                             QCoreApplication::exit(1);
                             return;
                         }
+                    } else if (QLatin1String(spec.name) == QLatin1String("send_plain_left_click_wave")) {
+                        const QPointF pos(window->width() * 0.45, window->height() * 0.45);
+                        for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                            QMouseEvent ev(type, pos, window->mapToGlobal(pos), Qt::LeftButton,
+                                type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(window, &ev);
+                        }
+                        QCoreApplication::processEvents();
                     } else {
                         QVariant res;
                         QMetaObject::invokeMethod(window, "exerciseBlankStep",

@@ -85,7 +85,8 @@ QtObject {
     readonly property int radiusPill: 18
 
     function withAlpha(c, a) {
-        return Qt.rgba(c.r, c.g, c.b, Math.max(0, Math.min(1, a)))
+        const q = Qt.color(c)
+        return Qt.rgba(q.r, q.g, q.b, Math.max(0, Math.min(1, a)))
     }
     readonly property color glassSurface: bgImage.length > 0 ? withAlpha(headBg, Math.max(0.76, winOpacity)) : headBg
     readonly property color glassTopBar: withAlpha(statusBg, isDark ? 0.88 : 0.92)

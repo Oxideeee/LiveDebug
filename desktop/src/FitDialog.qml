@@ -40,6 +40,12 @@ Dialog {
     property var lastResult: null
     readonly property string methodKey: methods[methodBox.currentIndex]?.key || "linear"
 
+    function openWithMethod(key) {
+        const idx = methods.findIndex(m => m.key === key)
+        if (idx >= 0) methodBox.currentIndex = idx
+        open()
+    }
+
     function runFit() {
         if (!channelList.length || channelBox.currentIndex < 0) return null
         const ch = channelList[channelBox.currentIndex]

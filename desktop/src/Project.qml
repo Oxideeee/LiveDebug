@@ -23,6 +23,8 @@ ApplicationWindow {
     readonly property bool isHardware: (inPlaceConnected && targetProbe !== "mock") || (cliLiveSession && recording.isHardware())
     property bool collecting: cliLiveSession
     property bool playing: false
+    property bool tmBarVisible: false
+    property real replaySpeed: 1.0
     property real previousTime: 0
     property real reviewTime: -1
     readonly property bool reviewing: !replay && reviewTime>=0
@@ -40,11 +42,21 @@ ApplicationWindow {
         const start=recording.start(), span=Math.max(1e-12,recording.duration())
         if (replay) {
             fraction=Math.max(0,Math.min(1,(t-start)/span))
+            tmBarVisible=true
             stage.revealCursor()
         } else {
             reviewTime=Math.max(start,Math.min(start+span,t))
+            tmBarVisible=true
             syncReview()
         }
+    }
+    function stepReplaySample(dir) {
+        const start=recording.start(), span=recording.duration()
+        if (span<=0.001) return
+        const hz=Math.max(10, recording.rate() || 200)
+        const step=Math.max(1.0/hz, span/2500.0)
+        const cur=browsing ? (start+span*fraction) : (start+span)
+        seekTime(cur+dir*step)
     }
     function followLatest() {
         playing=false
@@ -52,17 +64,37 @@ ApplicationWindow {
         fraction=1
         stage.revealCursor()
     }
+    function exitTimeMachine(hideBar) {
+        followLatest()
+        if (hideBar && !replay) tmBarVisible=false
+    }
     function advance(now) {
-        const elapsed=Math.max(0,now-previousTime)/1000
+        const elapsed=Math.max(0,now-previousTime)/1000 * replaySpeed
         previousTime=now
         if (reviewing) {
             reviewTime+=elapsed
             syncReview()
-            if (fraction>=1) followLatest()
+            if (fraction>=1) playing=false
         } else {
-            fraction=Math.min(1,fraction+elapsed/recording.duration())
+            fraction=Math.min(1,fraction+elapsed/Math.max(1e-12,recording.duration()))
             if (fraction>=1) playing=false
         }
+    }
+    function fmtDtInterval(dt) {
+        if (!isFinite(dt)) return ["—", "—"]
+        const sign = dt >= 0 ? "+" : "−"
+        const a = Math.abs(dt)
+        const dtStr = a < 1e-3 ? (sign + (a * 1e6).toFixed(1) + " µs")
+                    : a < 1.0 ? (sign + (a * 1e3).toFixed(2) + " ms")
+                    : (sign + a.toFixed(4) + " s")
+        if (a <= 1e-9) return [dtStr, "∞ Hz"]
+        const f = 1.0 / a
+        const fStr = f >= 1e6 ? ((f / 1e6).toFixed(3) + " MHz")
+                   : f >= 1e3 ? ((f / 1e3).toFixed(3) + " kHz")
+                   : f >= 100 ? (f.toFixed(1) + " Hz")
+                   : f >= 10 ? (f.toFixed(2) + " Hz")
+                   : (f.toFixed(3) + " Hz")
+        return [dtStr, fStr]
     }
     Timer {
         interval: 16
@@ -188,6 +220,7 @@ ApplicationWindow {
         topbarRow.hardwarePaused = false
         root.collecting = false
         root.playing = false
+        root.tmBarVisible = false
         root.reviewTime = -1
         root.fraction = 1
         root.dynamicChannels = []
@@ -878,9 +911,42 @@ ApplicationWindow {
             fp.showSpectrum()
             return "OK:fft_drawer_open"
         }
-        if (step === "final_disconnect") {
+        if (step === "prep_ab_tm_test") {
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== 0)
+            const wp = panels.itemAt(0)
+            wp.zone = "full"
+            wp.setDrawerOpen(false)
+            wp.axis = {yscale_mode: "当前Y", ymin_custom: -2, ymax_custom: 2, force_normalize: false, channel_norm: ({})}
+            wp.clearMarksForTest()
+            stage.activate(0)
+            hudCapsule.collapsed = true
+            root.exitTimeMachine(true)
+            return "OK:ready_for_left_click_test"
+        }
+        if (step === "verify_no_left_click_and_open_ab_tm") {
+            const wp = panels.itemAt(0)
+            if (wp.markCount() !== 0 || root.browsing || root.reviewTime >= 0)
+                return "FAIL:left_click_created_mark_or_seek:marks=" + wp.markCount() + ",browsing=" + root.browsing
+            // Pause MCU -> auto-reveals Time Machine bar in LIVE mode (1:1 Python screenshot!)
+            topbarPauseBtn.clicked()
+            if (!topbarRow.hardwarePaused || !tmBar.visible || root.browsing)
+                return "FAIL:pause_tm_state:paused=" + topbarRow.hardwarePaused + ",tm=" + tmBar.visible + ",browsing=" + root.browsing
+            // Place A/B cursors at 55% and 78% of view
+            wp.placeTestAb(0.55, 0.78)
+            if (wp.markCount() !== 2) return "FAIL:ab_not_placed"
+            return "OK:ab_and_tm_live"
+        }
+        if (step === "verify_tm_replay_and_resume") {
+            root.stepReplaySample(-25)
+            if (!root.browsing || !tmBar.visible) return "FAIL:tm_step_replay"
+            return "OK:tm_replay_active"
+        }
+        if (step === "resume_and_final_disconnect") {
+            topbarPauseBtn.clicked()
+            if (topbarRow.hardwarePaused || root.browsing || tmBar.visible)
+                return "FAIL:resume_failed:paused=" + topbarRow.hardwarePaused + ",browsing=" + root.browsing + ",tm=" + tmBar.visible
             root.disconnectInPlaceNow()
-            if (root.connected || root.live || root.replay) return "FAIL:final_disconnect"
+            if (root.connected || root.live || root.replay || tmBar.visible) return "FAIL:final_disconnect"
             return "OK:final_disconnected"
         }
         return "FAIL:unknown_step"
@@ -2337,7 +2403,7 @@ ApplicationWindow {
                         root.recording.run(true)
                         topbarRow.hardwarePaused = false
                         root.collecting = true
-                        root.followLatest()
+                        root.exitTimeMachine(true)
                         ++root.tick
                         root.notice = "采集中"
                     }
@@ -2356,7 +2422,13 @@ ApplicationWindow {
                         if (err) root.notice = "暂停切换失败 · " + err
                         else {
                             topbarRow.hardwarePaused = next
-                            root.notice = next ? "已暂停采集" : "已恢复采集"
+                            if (next) {
+                                if (root.recording.duration() > 0.002) root.tmBarVisible = true
+                                root.notice = root.isHardware ? "MCU 已暂停 (Halt)" : "已暂停采集"
+                            } else {
+                                root.exitTimeMachine(true)
+                                root.notice = root.collecting ? "采集中" : "已恢复运行"
+                            }
                         }
                     }
                 }
@@ -2371,6 +2443,7 @@ ApplicationWindow {
                         root.collecting = false
                         topbarRow.hardwarePaused = false
                         root.recording.run(false)
+                        if (root.recording.duration() > 0.002) root.tmBarVisible = true
                         ++root.tick
                         root.notice = "已停止采集（保持探针连接）"
                     }
@@ -2767,6 +2840,15 @@ ApplicationWindow {
                         function waveDrawerSpan() {
                             return timeline.seconds
                         }
+                        function clearMarksForTest() {
+                            timeline.marks = []
+                        }
+                        function markCount() {
+                            return timeline.marks.length
+                        }
+                        function placeTestAb(f0, f1) {
+                            timeline.marks = [timeline.timeAt(f0), timeline.timeAt(f1)]
+                        }
                         function autoIncludeVar(varName) {
                             if (!varName) return
                             if (body.wave) {
@@ -3114,11 +3196,18 @@ ApplicationWindow {
                         }
                         Rectangle {
                             id: stats
-                            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
-                            visible: body.wave && timeline.marks.length>=2
-                            height: visible ? Math.min(panel.height*0.36,54+22*Math.max(1,body.bound.length)) : 0
-                            color: "#101620"
+                            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                            visible: body.wave && timeline.marks.length >= 2
+                            property bool folded: false
+                            readonly property real tA: visible ? timeline.marks[0] : 0
+                            readonly property real tB: visible ? timeline.marks[1] : 0
+                            readonly property var dtPair: visible ? root.fmtDtInterval(tB - tA) : ["—", "—"]
+                            readonly property color colA: Theme.isDark ? "#60A5FA" : "#1D5FD6"
+                            readonly property color colB: Theme.isDark ? "#F5B841" : "#C46300"
+                            height: visible ? (folded ? 38 : Math.min(panel.height * 0.36, 70 + Math.min(3, Math.max(1, stats.rows.length)) * 28)) : 0
+                            color: Theme.headBg
                             clip: true
+                            Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.border }
                             readonly property var headings: [archived ? "变量 · 归档估算" : "变量","A","B","B − A","均值","RMS","峰峰值","最小值","最大值","点数"]
                             readonly property bool archived: visible && root.archiveEnd>0 &&
                                 Math.min(timeline.marks[0],timeline.marks[1])<=root.archiveEnd
@@ -3126,7 +3215,6 @@ ApplicationWindow {
                                 Math.min(timeline.marks[0],timeline.marks[1])<timeline.start
                             readonly property var rows: {
                                 if (!visible || expired) return []
-                                const boundary=root.archiveEnd
                                 return body.bound.map(i=>{
                                     const factor=body.multiplier(i)
                                     const name=i>=root.names.length ? "|"+root.waveNames[i]+"|" : root.names[i]
@@ -3135,53 +3223,195 @@ ApplicationWindow {
                                         !isFinite(values[j]) ? "—" : j===8 ? String(values[j]) : root.numberText(values[j]*factor)))
                                 })
                             }
+                            readonly property var rowColors: {
+                                if (!visible || expired) return []
+                                return body.bound.map((i, idx) => body.owners[i]?.color || root.lineColors[idx % root.lineColors.length])
+                            }
+                            function signedDelta(raw) {
+                                if (!raw || raw === "—") return "—"
+                                const n = Number(raw)
+                                return isFinite(n) && n > 0 ? ("+" + raw) : raw
+                            }
                             function tableText() {
                                 return [headings].concat(rows).map(row=>row.join("\t")).join("\n")
                             }
-                            Flickable {
-                                anchors.fill: parent
-                                clip: true
-                                contentWidth: 186+9*112
-                                contentHeight: 22*(stats.rows.length+1)+14
-                                boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.horizontal: ScrollBar {}
-                                ScrollBar.vertical: ScrollBar {}
-                                Column {
+                            ColumnLayout {
+                                anchors { fill: parent; leftMargin: 10; rightMargin: 10; topMargin: 6; bottomMargin: 6 }
+                                spacing: 4
+                                // Header row: A / B / Δt / 1/Δt pills + Fit / FFT / Swap / Fold / Clear (1:1 Python qt_wave.py)
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
                                     Repeater {
-                                        model: [stats.headings].concat(stats.rows)
-                                        Row {
-                                            id: statRow
+                                        model: [
+                                            {txt: "A  " + stats.tA.toFixed(4) + "s", fg: stats.colA, bg: Theme.withAlpha(stats.colA, 0.16)},
+                                            {txt: "B  " + stats.tB.toFixed(4) + "s", fg: stats.colB, bg: Theme.withAlpha(stats.colB, 0.16)},
+                                            {txt: "Δt  " + stats.dtPair[0], fg: Theme.fg, bg: Theme.withAlpha(Theme.accent, 0.18)},
+                                            {txt: "1/Δt  " + stats.dtPair[1], fg: Theme.accent, bg: Theme.withAlpha(Theme.accent, 0.12)}
+                                        ]
+                                        Rectangle {
+                                            required property var modelData
+                                            implicitHeight: 24
+                                            implicitWidth: pillLbl.implicitWidth + 16
+                                            radius: 7
+                                            color: modelData.bg
+                                            Label {
+                                                id: pillLbl
+                                                anchors.centerIn: parent
+                                                text: modelData.txt
+                                                color: modelData.fg
+                                                font.family: "monospace"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                                textFormat: Text.PlainText
+                                            }
+                                        }
+                                    }
+                                    Label {
+                                        visible: stats.archived
+                                        text: "归档估算"
+                                        color: Theme.warn
+                                        font.pixelSize: 11
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    PillButton {
+                                        compact: true; implicitHeight: 24; variant: "tonal"
+                                        leftPadding: 10; rightPadding: 10
+                                        text: "拟合"
+                                        ToolTip.visible: hovered; ToolTip.text: "选择拟合方式（线性、多项式、正弦、指数等）"
+                                        contentItem: Row {
+                                            spacing: 5
+                                            Canvas {
+                                                width: 12; height: 12; anchors.verticalCenter: parent.verticalCenter
+                                                onPaint: {
+                                                    const ctx = getContext("2d"); ctx.clearRect(0,0,12,12)
+                                                    ctx.strokeStyle = Theme.accent; ctx.lineWidth = 1.4
+                                                    ctx.beginPath(); ctx.moveTo(1,9.5); ctx.lineTo(4.2,6.2); ctx.lineTo(7,7.6); ctx.lineTo(11,2.5); ctx.stroke()
+                                                }
+                                            }
+                                            Label { anchors.verticalCenter: parent.verticalCenter; text: "拟合"; color: Theme.fg; font.pixelSize: 11; font.bold: true }
+                                        }
+                                        onClicked: abFitMenu.popup()
+                                        ThemedMenu {
+                                            id: abFitMenu
+                                            Instantiator {
+                                                model: fitDialog.methods
+                                                delegate: ThemedMenuItem {
+                                                    required property var modelData
+                                                    text: modelData.label
+                                                    onTriggered: fitDialog.openWithMethod(modelData.key)
+                                                }
+                                                onObjectAdded: (i, item) => abFitMenu.insertItem(i, item)
+                                                onObjectRemoved: (i, item) => abFitMenu.removeItem(item)
+                                            }
+                                            ThemedMenuSeparator { visible: !!body.fitOverlayData }
+                                            ThemedMenuItem {
+                                                visible: !!body.fitOverlayData
+                                                text: "清除画布拟合曲线"
+                                                onTriggered: { body.fitOverlayChannel = -1; body.fitOverlayData = null; fitOverlay.requestPaint() }
+                                            }
+                                        }
+                                    }
+                                    PillButton {
+                                        compact: true; implicitHeight: 24; variant: "tonal"
+                                        leftPadding: 10; rightPadding: 10
+                                        text: "频谱分析"
+                                        ToolTip.visible: hovered; ToolTip.text: "对当前 [A, B] 时间区间执行 FFT 频谱分析"
+                                        contentItem: Row {
+                                            spacing: 5
+                                            Canvas {
+                                                width: 12; height: 12; anchors.verticalCenter: parent.verticalCenter
+                                                onPaint: {
+                                                    const ctx = getContext("2d"); ctx.clearRect(0,0,12,12)
+                                                    ctx.fillStyle = Theme.accent
+                                                    ctx.fillRect(1, 6, 2.2, 5); ctx.fillRect(4.8, 2, 2.2, 9); ctx.fillRect(8.6, 4.5, 2.2, 6.5)
+                                                }
+                                            }
+                                            Label { anchors.verticalCenter: parent.verticalCenter; text: "频谱分析"; color: Theme.fg; font.pixelSize: 11; font.bold: true }
+                                        }
+                                        onClicked: fft.open()
+                                    }
+                                    PillButton {
+                                        compact: true; implicitHeight: 24; variant: "ghost"
+                                        text: "⇄ 交换"
+                                        ToolTip.visible: hovered; ToolTip.text: "交换 A / B 标尺方向 (影响 B − A 符号)"
+                                        onClicked: timeline.swap(0, 1)
+                                    }
+                                    PillButton {
+                                        compact: true; implicitHeight: 24; implicitWidth: 26; leftPadding: 0; rightPadding: 0; variant: "ghost"
+                                        text: stats.folded ? "▸" : "▾"
+                                        ToolTip.visible: hovered; ToolTip.text: "收起或展开区间统计表"
+                                        onClicked: stats.folded = !stats.folded
+                                    }
+                                    PillButton {
+                                        compact: true; implicitHeight: 24; variant: "ghost"
+                                        text: "✕ 清除"
+                                        ToolTip.visible: hovered; ToolTip.text: "清除全部时间标尺"
+                                        onClicked: { timeline.marks = []; body.fitOverlayChannel = -1; body.fitOverlayData = null; fitOverlay.requestPaint() }
+                                    }
+                                }
+                                // 7-column proportional header & rows (1:1 Python _COL_STRETCHES = 18:11:11:12:11:11:12)
+                                ColumnLayout {
+                                    visible: !stats.folded && !stats.expired
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    spacing: 2
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 6; Layout.rightMargin: 6
+                                        spacing: 6
+                                        Label { Layout.fillWidth: true; Layout.preferredWidth: 18; text: "通道"; color: Theme.muted; font.pixelSize: 11; font.bold: true }
+                                        Label { Layout.fillWidth: true; Layout.preferredWidth: 11; horizontalAlignment: Text.AlignRight; text: "A 值"; color: Theme.muted; font.pixelSize: 11; font.bold: true }
+                                        Label { Layout.fillWidth: true; Layout.preferredWidth: 11; horizontalAlignment: Text.AlignRight; text: "B 值"; color: Theme.muted; font.pixelSize: 11; font.bold: true }
+                                        Label { Layout.fillWidth: true; Layout.preferredWidth: 12; horizontalAlignment: Text.AlignRight; text: "B − A"; color: Theme.muted; font.pixelSize: 11; font.bold: true }
+                                        Label { Layout.fillWidth: true; Layout.preferredWidth: 11; horizontalAlignment: Text.AlignRight; text: "均值 Mean"; color: Theme.muted; font.pixelSize: 11; font.bold: true }
+                                        Label { Layout.fillWidth: true; Layout.preferredWidth: 11; horizontalAlignment: Text.AlignRight; text: "RMS"; color: Theme.muted; font.pixelSize: 11; font.bold: true }
+                                        Label { Layout.fillWidth: true; Layout.preferredWidth: 12; horizontalAlignment: Text.AlignRight; text: "峰峰值 Pk-Pk"; color: Theme.muted; font.pixelSize: 11; font.bold: true }
+                                    }
+                                    ListView {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        clip: true
+                                        spacing: 2
+                                        model: stats.rows
+                                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                        delegate: Rectangle {
                                             required property var modelData
                                             required property int index
-                                            Repeater {
-                                                model: statRow.modelData
-                                                Label {
-                                                    required property string modelData
-                                                    required property int index
-                                                    width: index===0 ? 186 : 112
-                                                    height: 22
-                                                    leftPadding: 6
-                                                    text: modelData
-                                                    textFormat: Text.PlainText
-                                                    elide: Text.ElideMiddle
-                                                    color: statRow.index===0 ? "#acbdd5" : index===0 ? "#62dfce" : "#e6edf6"
-                                                    verticalAlignment: Text.AlignVCenter
+                                            width: ListView.view.width
+                                            height: 24
+                                            radius: 6
+                                            color: Theme.withAlpha(Theme.entryBg, 0.45)
+                                            RowLayout {
+                                                anchors { fill: parent; leftMargin: 6; rightMargin: 6 }
+                                                spacing: 6
+                                                RowLayout {
+                                                    Layout.fillWidth: true; Layout.preferredWidth: 18; spacing: 5
+                                                    Rectangle { width: 8; height: 8; radius: 4; color: stats.rowColors[index] || Theme.accent }
+                                                    Label { Layout.fillWidth: true; text: modelData[0]; color: Theme.fg; font.pixelSize: 11; font.bold: true; elide: Text.ElideMiddle; textFormat: Text.PlainText }
                                                 }
+                                                Label { Layout.fillWidth: true; Layout.preferredWidth: 11; horizontalAlignment: Text.AlignRight; font.family: "monospace"; font.pixelSize: 11; color: Theme.fg; text: modelData[1]; textFormat: Text.PlainText }
+                                                Label { Layout.fillWidth: true; Layout.preferredWidth: 11; horizontalAlignment: Text.AlignRight; font.family: "monospace"; font.pixelSize: 11; color: Theme.fg; text: modelData[2]; textFormat: Text.PlainText }
+                                                Label { Layout.fillWidth: true; Layout.preferredWidth: 12; horizontalAlignment: Text.AlignRight; font.family: "monospace"; font.pixelSize: 11; color: Theme.fg; text: stats.signedDelta(modelData[3]); textFormat: Text.PlainText }
+                                                Label { Layout.fillWidth: true; Layout.preferredWidth: 11; horizontalAlignment: Text.AlignRight; font.family: "monospace"; font.pixelSize: 11; color: Theme.fg; text: modelData[4]; textFormat: Text.PlainText }
+                                                Label { Layout.fillWidth: true; Layout.preferredWidth: 11; horizontalAlignment: Text.AlignRight; font.family: "monospace"; font.pixelSize: 11; color: Theme.fg; text: modelData[5]; textFormat: Text.PlainText }
+                                                Label { Layout.fillWidth: true; Layout.preferredWidth: 12; horizontalAlignment: Text.AlignRight; font.family: "monospace"; font.pixelSize: 11; color: Theme.fg; text: modelData[6]; textFormat: Text.PlainText }
                                             }
                                         }
                                     }
                                 }
                             }
                             Label {
-                                visible: stats.expired
+                                visible: stats.expired && !stats.folded
                                 anchors.centerIn: parent
                                 text: "标尺已超出实时历史范围"
-                                color: "#ffb46a"
+                                color: Theme.warn
+                                font.pixelSize: 12
                             }
                         }
                         Item {
                             id: body
-                            anchors { left: parent.left; right: parent.right; top: bar.bottom; bottom: stats.top; margins: 12 }
+                            anchors { left: parent.left; right: parent.right; top: bar.bottom; bottom: stats.visible ? stats.top : parent.bottom; margins: body.wave ? 0 : 12 }
                             clip: true
                             readonly property var stateData: panel.modelData.state || {}
                             readonly property string style: panel.renderStyle ?? stateData.render_style ?? Theme.defaultWaveStyle
@@ -3317,10 +3547,18 @@ ApplicationWindow {
                                     }
                                     c.globalAlpha=1
                                     const last=pts[pts.length-1]
-                                    c.strokeStyle="#FFFFFF"; c.lineWidth=2
-                                    c.beginPath(); c.arc(last[0],last[1],4.5,0,Math.PI*2); c.stroke()
-                                    c.fillStyle=cfg.color
-                                    c.beginPath(); c.arc(last[0],last[1],2.5,0,Math.PI*2); c.fill()
+                                    if (root.browsing) {
+                                        const tmCol = Theme.isDark ? "#C084FC" : "#7C3AED"
+                                        c.fillStyle = Theme.withAlpha(tmCol, 0.35)
+                                        c.beginPath(); c.arc(last[0],last[1],9,0,Math.PI*2); c.fill()
+                                        c.fillStyle = tmCol; c.strokeStyle = Theme.fg; c.lineWidth = 1.5
+                                        c.beginPath(); c.arc(last[0],last[1],4.6,0,Math.PI*2); c.fill(); c.stroke()
+                                    } else {
+                                        c.strokeStyle="#FFFFFF"; c.lineWidth=2
+                                        c.beginPath(); c.arc(last[0],last[1],4.5,0,Math.PI*2); c.stroke()
+                                        c.fillStyle=cfg.color
+                                        c.beginPath(); c.arc(last[0],last[1],2.5,0,Math.PI*2); c.fill()
+                                    }
                                     c.restore()
                                     root.xyDrawn=true
                                 }
@@ -3869,7 +4107,7 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            // Left Y-axis numeric ticks + subplot headers + vertical dashed hover crosshair & on-curve callout pills (Screenshot 4)
+                            // Left Y-axis ticks + subplot headers + A/B cursors (shaded band, caliper Δt, pills, curve callouts) + Time Machine ⏱ + hover crosshair
                             Canvas {
                                 id: waveOverlay
                                 visible: body.wave
@@ -3879,6 +4117,7 @@ ApplicationWindow {
                                     target: root
                                     function onTickChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
                                     function onFractionChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
+                                    function onBrowsingChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
                                 }
                                 Connections {
                                     target: body
@@ -3889,6 +4128,7 @@ ApplicationWindow {
                                     target: timeline
                                     function onZoomChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
                                     function onPanChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
+                                    function onMarksChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
                                 }
                                 onWidthChanged: if (visible) requestPaint()
                                 onHeightChanged: if (visible) requestPaint()
@@ -3896,15 +4136,35 @@ ApplicationWindow {
                                     const c = getContext("2d")
                                     c.clearRect(0, 0, width, height)
                                     const ph = body.paneHeight
+                                    const plotH = body.panes * ph
+                                    const visW = waveDrawer.visible ? Math.max(120, width - waveDrawer.width - 12) : width
+                                    const colA = Theme.isDark ? "#60A5FA" : "#1D5FD6"
+                                    const colB = Theme.isDark ? "#F5B841" : "#C46300"
+                                    const colTm = Theme.isDark ? "#C084FC" : "#7C3AED"
+                                    const spanT = timeline.span
+                                    const loT = timeline.viewStart
+                                    const hiT = loT + spanT
+
+                                    // 1. Shaded A/B interval band across all subplots (1:1 Python)
+                                    if (timeline.marks.length >= 2 && spanT > 1e-12) {
+                                        const ax = (timeline.marks[0] - loT) / spanT * width
+                                        const bx = (timeline.marks[1] - loT) / spanT * width
+                                        const sx0 = Math.max(0, Math.min(ax, bx))
+                                        const sx1 = Math.min(width, Math.max(ax, bx))
+                                        if (sx1 > sx0 + 1) {
+                                            c.fillStyle = Theme.withAlpha(Theme.accent, Theme.isDark ? 0.08 : 0.10)
+                                            c.fillRect(sx0, 0, sx1 - sx0, plotH)
+                                        }
+                                    }
+
+                                    // 2. Subplot separators, Y-axis ticks & headers
                                     c.font = "10px monospace"
                                     for (let p = 0; p < body.panes; ++p) {
                                         const topY = p * ph
                                         const botY = (p + 1) * ph
-                                        // Subplot separator
                                         c.strokeStyle = Theme.withAlpha(Theme.border, 0.55)
                                         c.lineWidth = 1
                                         c.beginPath(); c.moveTo(0, botY - 0.5); c.lineTo(width, botY - 0.5); c.stroke()
-                                        // 5 Left Y-axis numeric ticks (spaced cleanly away from subplot divider)
                                         const ax = body.scales.axes[p]
                                         if (ax) {
                                             c.fillStyle = Theme.muted
@@ -3912,83 +4172,193 @@ ApplicationWindow {
                                             for (let k = 0; k <= 4; ++k) {
                                                 const v = ax.hi - spanY * k / 4
                                                 const ty = topY + 14 + (ph - 26) * k / 4
-                                                c.fillText(root.fmtAxisTick(v, spanY), 4, ty)
+                                                c.fillText(root.fmtAxisTick(v, spanY), 6, ty)
                                             }
                                         }
-                                        // Subplot header ("图 1", "图 2 · 无通道 (右键变量可分配)")
                                         const hasCh = body.bound.some(i => body.paneFor(body.owners[i].name) === p)
                                         c.fillStyle = Theme.withAlpha(Theme.muted, 0.9)
                                         c.font = "11px sans-serif"
                                         c.fillText(hasCh ? ("图 " + (p + 1)) : ("图 " + (p + 1) + " · 无通道 (右键变量可分配)"), 60, topY + 18)
                                         c.font = "10px monospace"
                                     }
-                                    // Interactive vertical dashed crosshair + top time pill + on-curve value callout pills (Screenshot 4)
-                                    const showCross = root.live && body.bound.length > 0 && timeline.pointer >= 0 && timeline.pointer <= 1 && (waveMouse.containsMouse || root.browsing || root.auditHoverForced)
-                                    if (showCross) {
-                                        const visW = waveDrawer.visible ? Math.max(120, width - waveDrawer.width - 12) : width
-                                        const cx = Math.floor(width * timeline.pointer) + 0.5
-                                        const curT = timeline.start + timeline.duration * root.fraction
+
+                                    // Helper: draw one vertical time probe (pinned A/B/M/T or transient dashed hover crosshair)
+                                    const topRightAvoid = waveDrawer.visible ? 6 : 86
+                                    function drawProbe(px, curT, pinned, roleLabel, roleCol, minBadgeX) {
+                                        const cx = Math.floor(px) + 0.5
                                         c.save()
-                                        c.setLineDash([4, 4])
-                                        c.strokeStyle = Theme.withAlpha(Theme.fg, 0.65)
-                                        c.lineWidth = 1
-                                        c.beginPath(); c.moveTo(cx, 0); c.lineTo(cx, body.panes * ph); c.stroke()
-                                        c.setLineDash([])
-                                        // Top time pill ("t = 15.2062s") using true Canvas roundRect
-                                        const tText = "t = " + curT.toFixed(4) + "s"
-                                        const tw = Math.max(84, tText.length * 6.4 + 14)
-                                        const tx = Math.max(6, Math.min(visW - tw - 6, cx - tw / 2))
-                                        c.fillStyle = Theme.glassPopup
-                                        c.strokeStyle = Theme.glassBorder
-                                        root.drawRoundRect(c, tx, 8, tw, 20, 6)
-                                        c.fill(); c.stroke()
-                                        c.fillStyle = Theme.fg
-                                        c.fillText(tText, tx + 7, 22)
-                                        // Per-curve intersection dot & value callout pill with vertical collision avoidance
-                                        const usedPills = [{x: tx, y: 8, w: tw, h: 20}]
-                                        for (let ci = 0; ci < body.bound.length; ++ci) {
-                                            const chIdx = body.bound[ci]
-                                            const p = body.paneFor(body.owners[chIdx].name)
-                                            const rawVal = root.recording.intersection(chIdx, curT, body.style)
-                                            if (!isFinite(rawVal)) continue
-                                            const val = rawVal * body.multiplier(chIdx)
-                                            const rng = body.rangeFor(chIdx)
-                                            if (!rng || rng.length < 2) continue
-                                            let fracY = 0.5
-                                            if (rng.length >= 4) {
-                                                const normV = (rawVal - rng[2]) / Math.max(1e-12, rng[3] - rng[2])
-                                                fracY = (normV - rng[0]) / Math.max(1e-12, rng[1] - rng[0])
-                                            } else {
-                                                fracY = (rawVal - rng[0]) / Math.max(1e-12, rng[1] - rng[0])
-                                            }
-                                            fracY = Math.max(0.02, Math.min(0.98, fracY))
-                                            const py = p * ph + (1 - fracY) * Math.max(1, ph - 2)
-                                            const col = body.owners[chIdx]?.color || root.lineColors[ci % root.lineColors.length]
-                                            // Circle marker on curve
-                                            c.fillStyle = Theme.plotBg
-                                            c.strokeStyle = col
-                                            c.lineWidth = 2
-                                            c.beginPath(); c.arc(cx, py, 3.8, 0, Math.PI * 2); c.fill(); c.stroke()
-                                            // Value pill next to dot
-                                            const vText = root.numberText(val)
-                                            const vw = Math.max(66, vText.length * 6.4 + 14)
-                                            const vx = cx + 10 + vw < visW - 6 ? (cx + 10) : Math.max(6, cx - 10 - vw)
-                                            let vy = Math.max(p * ph + 6, Math.min((p + 1) * ph - 24, py - 9))
-                                            for (const u of usedPills) {
-                                                if (Math.abs(vy - u.y) < 22 && vx < u.x + u.w + 4 && vx + vw + 4 > u.x) {
-                                                    vy = u.y + 23
-                                                }
-                                            }
-                                            usedPills.push({x: vx, y: vy, w: vw, h: 19})
-                                            c.fillStyle = Theme.glassPopup
-                                            c.strokeStyle = Theme.withAlpha(col, 0.78)
+                                        if (pinned) {
+                                            c.strokeStyle = Theme.withAlpha(roleCol, 0.92)
+                                            c.lineWidth = 1.6
+                                            c.beginPath(); c.moveTo(cx, 23); c.lineTo(cx, plotH); c.stroke()
+                                        } else {
+                                            c.setLineDash([4, 4])
+                                            c.strokeStyle = Theme.withAlpha(Theme.fg, 0.65)
                                             c.lineWidth = 1
-                                            root.drawRoundRect(c, vx, vy, vw, 19, 6)
-                                            c.fill(); c.stroke()
-                                            c.fillStyle = Theme.fg
-                                            c.fillText(vText, vx + 7, vy + 13)
+                                            c.beginPath(); c.moveTo(cx, 0); c.lineTo(cx, plotH); c.stroke()
+                                            c.setLineDash([])
+                                        }
+                                        // Top time pill using exact Canvas measureText
+                                        c.font = pinned ? "bold 10px monospace" : "10px monospace"
+                                        const isClock = pinned && roleLabel === "TM"
+                                        const tText = (pinned && roleLabel && !isClock ? (roleLabel + "  ") : "") + "t = " + curT.toFixed(4) + "s"
+                                        const measured = c.measureText(tText).width
+                                        const iconW = isClock ? 14 : 0
+                                        const tw = Math.ceil(measured + iconW + 16)
+                                        let txPref = cx - tw / 2
+                                        if (pinned && minBadgeX > 6) txPref = Math.max(txPref, minBadgeX)
+                                        const tx = Math.max(6, Math.min(visW - tw - topRightAvoid, txPref))
+                                        const ty = pinned ? 4 : 8
+                                        const th = 19
+                                        c.fillStyle = Theme.withAlpha(Theme.winBg, 0.94)
+                                        c.strokeStyle = pinned ? Theme.withAlpha(roleCol, 0.92) : Theme.glassBorder
+                                        c.lineWidth = pinned ? 1.3 : 1
+                                        root.drawRoundRect(c, tx, ty, tw, th, 7)
+                                        c.fill(); c.stroke()
+                                        if (pinned) {
+                                            const stemX = Math.max(tx + 4, Math.min(tx + tw - 4, cx))
+                                            c.beginPath(); c.moveTo(cx, 25); c.lineTo(stemX, ty + th); c.stroke()
+                                        }
+                                        if (isClock) {
+                                            const icx = tx + 11, icy = ty + 9.5
+                                            c.strokeStyle = roleCol; c.lineWidth = 1.2
+                                            c.beginPath(); c.arc(icx, icy, 4.5, 0, Math.PI * 2); c.stroke()
+                                            c.beginPath(); c.moveTo(icx, icy - 2.6); c.lineTo(icx, icy); c.lineTo(icx + 2.2, icy + 1.2); c.stroke()
+                                        }
+                                        c.fillStyle = pinned ? (Theme.isDark ? roleCol : Theme.fg) : Theme.fg
+                                        c.fillText(tText, tx + 8 + iconW, ty + 13)
+
+                                        // Per-curve intersection glow dots + value callout pills (1:1 Python)
+                                        c.font = "10px monospace"
+                                        const usedPills = [{x: tx, y: ty, w: tw, h: th}]
+                                        if (root.live && body.bound.length > 0) {
+                                            for (let ci = 0; ci < body.bound.length; ++ci) {
+                                                const chIdx = body.bound[ci]
+                                                const p = body.paneFor(body.owners[chIdx].name)
+                                                const rawVal = root.recording.intersection(chIdx, curT, body.style)
+                                                if (!isFinite(rawVal)) continue
+                                                const val = rawVal * body.multiplier(chIdx)
+                                                const rng = body.rangeFor(chIdx)
+                                                if (!rng || rng.length < 2) continue
+                                                let fracY = 0.5
+                                                if (rng.length >= 4) {
+                                                    const normV = (rawVal - rng[2]) / Math.max(1e-12, rng[3] - rng[2])
+                                                    fracY = (normV - rng[0]) / Math.max(1e-12, rng[1] - rng[0])
+                                                } else {
+                                                    fracY = (rawVal - rng[0]) / Math.max(1e-12, rng[1] - rng[0])
+                                                }
+                                                fracY = Math.max(0.02, Math.min(0.98, fracY))
+                                                const py = p * ph + (1 - fracY) * Math.max(1, ph - 2)
+                                                const col = body.owners[chIdx]?.color || root.lineColors[ci % root.lineColors.length]
+                                                // Outer glow halo + filled curve dot
+                                                c.fillStyle = Theme.withAlpha(col, pinned ? 0.36 : 0.28)
+                                                c.beginPath(); c.arc(cx, py, pinned ? 6.8 : 6.0, 0, Math.PI * 2); c.fill()
+                                                c.fillStyle = col
+                                                c.strokeStyle = Theme.plotBg
+                                                c.lineWidth = 1.8
+                                                c.beginPath(); c.arc(cx, py, 3.9, 0, Math.PI * 2); c.fill(); c.stroke()
+                                                // Value callout pill sized via measureText
+                                                const vText = root.numberText(val)
+                                                const vw = Math.ceil(c.measureText(vText).width + 14)
+                                                const vx = cx + 10 + vw < visW - 6 ? (cx + 10) : Math.max(6, cx - 10 - vw)
+                                                let vy = Math.max(p * ph + (p === 0 ? 48 : 8), Math.min((p + 1) * ph - 22, py - 9))
+                                                for (const u of usedPills) {
+                                                    if (Math.abs(vy - u.y) < 21 && vx < u.x + u.w + 4 && vx + vw + 4 > u.x) {
+                                                        vy = u.y + 22
+                                                    }
+                                                }
+                                                usedPills.push({x: vx, y: vy, w: vw, h: 18})
+                                                if (Math.abs((vy + 9) - py) > 4) {
+                                                    c.strokeStyle = Theme.withAlpha(col, 0.65)
+                                                    c.lineWidth = 1
+                                                    c.beginPath(); c.moveTo(cx, py); c.lineTo(vx > cx ? vx : vx + vw, vy + 9); c.stroke()
+                                                }
+                                                c.fillStyle = Theme.withAlpha(Theme.winBg, 0.92)
+                                                c.strokeStyle = Theme.withAlpha(col, pinned ? 0.72 : 0.55)
+                                                c.lineWidth = 1
+                                                root.drawRoundRect(c, vx, vy, vw, 18, 6)
+                                                c.fill(); c.stroke()
+                                                c.fillStyle = col
+                                                c.fillText(vText, vx + 7, vy + 12.5)
+                                            }
                                         }
                                         c.restore()
+                                        return {x: tx, y: ty, w: tw, h: th, right: tx + tw}
+                                    }
+
+                                    // 3. Pinned A / B / M3+ markers + badge rects for direct badge-pill dragging
+                                    const badges = []
+                                    const pinnedXs = []
+                                    if (spanT > 1e-12 && timeline.marks.length > 0) {
+                                        let lastBadgeR = 2
+                                        for (let mi = 0; mi < timeline.marks.length; ++mi) {
+                                            const tm = timeline.marks[mi]
+                                            if (tm < loT || tm > hiT) continue
+                                            const mx = (tm - loT) / spanT * width
+                                            pinnedXs.push(mx)
+                                            const role = mi === 0 ? "A" : mi === 1 ? "B" : ("M" + (mi + 1))
+                                            const rcol = mi === 0 ? colA : mi === 1 ? colB : Theme.accent
+                                            const rect = drawProbe(mx, tm, true, role, rcol, lastBadgeR + 4)
+                                            lastBadgeR = rect.right
+                                            badges.push({index: mi, x: rect.x, y: rect.y, w: rect.w, h: rect.h})
+                                        }
+                                        // Top A/B horizontal double-arrow caliper & "Δt +2.9410 s · 0.340 Hz" pill (1:1 Screenshot!)
+                                        if (timeline.marks.length >= 2) {
+                                            const ax = (timeline.marks[0] - loT) / spanT * width
+                                            const bx = (timeline.marks[1] - loT) / spanT * width
+                                            const sx0 = Math.max(0, Math.min(ax, bx))
+                                            const sx1 = Math.min(visW, Math.max(ax, bx))
+                                            if (sx1 - sx0 >= 14) {
+                                                const pair = root.fmtDtInterval(timeline.marks[1] - timeline.marks[0])
+                                                const calTxt = "Δt " + pair[0] + " · " + pair[1]
+                                                const cy = 36
+                                                c.save()
+                                                c.strokeStyle = Theme.withAlpha(Theme.accent, 0.78)
+                                                c.lineWidth = 1.3
+                                                c.beginPath(); c.moveTo(sx0, cy); c.lineTo(sx1, cy); c.stroke()
+                                                // Left & right caliper arrowheads
+                                                c.beginPath()
+                                                c.moveTo(sx0, cy); c.lineTo(sx0 + 6, cy - 3.5)
+                                                c.moveTo(sx0, cy); c.lineTo(sx0 + 6, cy + 3.5)
+                                                c.moveTo(sx1, cy); c.lineTo(sx1 - 6, cy - 3.5)
+                                                c.moveTo(sx1, cy); c.lineTo(sx1 - 6, cy + 3.5)
+                                                c.stroke()
+                                                c.font = "bold 10px monospace"
+                                                const cw = Math.ceil(c.measureText(calTxt).width + 18)
+                                                const cx0 = Math.max(6, Math.min(visW - cw - 6, 0.5 * (sx0 + sx1) - cw / 2))
+                                                c.fillStyle = Theme.withAlpha(Theme.winBg, 0.94)
+                                                c.strokeStyle = Theme.withAlpha(Theme.accent, 0.85)
+                                                c.lineWidth = 1
+                                                root.drawRoundRect(c, cx0, cy - 9.5, cw, 19, 7)
+                                                c.fill(); c.stroke()
+                                                c.fillStyle = Theme.isDark ? Theme.accent : Theme.fg
+                                                c.fillText(calTxt, cx0 + 9, cy + 3.5)
+                                                c.restore()
+                                            }
+                                        }
+                                    }
+                                    timeline.markerBadges = badges
+
+                                    // 4. Time Machine synchronized purple replay cursor ("TM" clock icon)
+                                    let tmHitX = -1
+                                    if (root.browsing && timeline.pointer >= 0 && timeline.pointer <= 1) {
+                                        const rx = timeline.pointer * width
+                                        tmHitX = rx
+                                        const rt = timeline.start + timeline.duration * root.fraction
+                                        const rRect = drawProbe(rx, rt, true, "TM", colTm, 2)
+                                        timeline.replayBadge = rRect
+                                    } else {
+                                        timeline.replayBadge = null
+                                    }
+
+                                    // 5. Transient mouse hover dashed crosshair (hidden when hovering right on top of A/B/⏱)
+                                    const hx = waveMouse.containsMouse && waveMouse.hoverX >= 0 ? waveMouse.hoverX
+                                             : (root.auditHoverForced && root.live && body.bound.length > 0 ? width * timeline.pointer : -1)
+                                    if (root.live && body.bound.length > 0 && hx >= 0 && hx <= visW) {
+                                        const nearPinned = (tmHitX >= 0 && Math.abs(hx - tmHitX) <= 5) || pinnedXs.some(px => Math.abs(hx - px) <= 5)
+                                        if (!nearPinned) {
+                                            drawProbe(hx, timeline.timeAt(hx / Math.max(1, width)), false, "", Theme.fg, 0)
+                                        }
                                     }
                                 }
                             }
@@ -4122,6 +4492,23 @@ ApplicationWindow {
                                 readonly property real initialSeconds: body.stateData.fit_width ? 0 : Number(body.stateData.win_secs || (root.replay ? 0 : 10))
                                 property real pan: 1
                                 property var marks: []
+                                property var markerBadges: []
+                                property var replayBadge: null
+                                function hitMarkerBadge(mx, my) {
+                                    for (let i = markerBadges.length - 1; i >= 0; --i) {
+                                        const b = markerBadges[i]
+                                        if (mx >= b.x - 4 && mx <= b.x + b.w + 4 && my >= b.y - 3 && my <= b.y + b.h + 4)
+                                            return b.index
+                                    }
+                                    return -1
+                                }
+                                function hitReplayHandle(mx, my) {
+                                    if (!root.browsing) return false
+                                    if (replayBadge && mx >= replayBadge.x - 4 && mx <= replayBadge.x + replayBadge.w + 4 &&
+                                        my >= replayBadge.y - 3 && my <= replayBadge.y + replayBadge.h + 4)
+                                        return true
+                                    return Math.abs(mx - pointer * width) <= 8
+                                }
                                 readonly property real duration: { const tick = root.tick; return Math.max(1e-12,root.recording.duration()) }
                                 readonly property real start: { const tick = root.tick; return root.recording.start() }
                                 readonly property real zoom: seconds > 0 ? Math.min(1024,Math.max(1,duration/seconds)) : 1
@@ -4206,43 +4593,17 @@ ApplicationWindow {
                                         text: timeline.timeAt(Math.min(1, (visW / Math.max(1, parent.width)) * (index / 3.0))).toFixed(2)
                                     }
                                 }
-                                Repeater {
-                                    model: timeline.marks
-                                    Rectangle {
-                                        required property real modelData
-                                        required property int index
-                                        width: 1; height: parent.height-20
-                                        x: (modelData-timeline.viewStart)/timeline.span*parent.width
-                                        color: index===0 ? "#ffcf67" : index===1 ? "#ff86ad" : "#b6abff"
-                                        Label {
-                                            x: 3
-                                            color: parent.color
-                                            text: (parent.index===0?"A":parent.index===1?"B":"#"+(parent.index+1))+" "+parent.modelData.toFixed(4)
-                                        }
-                                    }
-                                }
-                                Label {
-                                    visible: timeline.marks.length>=2
-                                    anchors.bottom: parent.bottom
-                                    anchors.bottomMargin: 22
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    color: "#ffcf67"
-                                    text: {
-                                        if (!visible) return ""
-                                        const dt = timeline.marks[1]-timeline.marks[0]
-                                        return "Δt "+dt.toPrecision(6)+" s"+(dt ? "   "+Math.abs(1/dt).toPrecision(5)+" Hz" : "")
-                                    }
-                                }
                                 MouseArea {
                                     id: waveMouse
                                     anchors.fill: parent
                                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-                                    hoverEnabled: !root.browsing
+                                    hoverEnabled: true
+                                    property real hoverX: -1
                                     property real origin: 0
                                     property real initialPan: 1
                                     property int marker: -1
                                     property bool seeking: false
-                                    property bool moved: false
+                                    property bool panning: false
                                     property int pane: 0
                                     property real menuTime: 0
                                     onWheel: event => {
@@ -4253,31 +4614,68 @@ ApplicationWindow {
                                     onPressed: mouse => {
                                         origin = mouse.x
                                         initialPan = timeline.pan
-                                        moved = false
-                                        marker = timeline.nearest(mouse.x)
+                                        seeking = false
+                                        panning = false
+                                        marker = -1
                                         const t = timeline.timeAt(mouse.x/width)
-                                        if (mouse.button===Qt.MiddleButton) { timeline.toggle(marker,t); return }
-                                        if (mouse.button===Qt.RightButton) { pane=Math.min(body.panes-1,Math.floor(mouse.y/body.paneHeight)); menuTime=t; waveMenu.popup(); return }
-                                        seeking = !!(mouse.modifiers & Qt.AltModifier) ||
-                                            (root.browsing && Math.abs(mouse.x-timeline.pointer*width)<8)
-                                        if (seeking) timeline.seek(t)
-                                        if (seeking || (mouse.y>22 && !(mouse.modifiers & Qt.ShiftModifier))) marker=-1
+                                        if (mouse.button===Qt.MiddleButton) {
+                                            timeline.toggle(timeline.nearest(mouse.x), t)
+                                            return
+                                        }
+                                        if (mouse.button===Qt.RightButton) {
+                                            marker = timeline.nearest(mouse.x)
+                                            pane = Math.min(body.panes-1, Math.floor(mouse.y/body.paneHeight))
+                                            menuTime = t
+                                            waveMenu.popup()
+                                            return
+                                        }
+                                        // 1:1 Python qt_wave.py: NO plain left-click marking/seeking!
+                                        // Alt+Left or dragging the purple Time Machine ⏱ cursor seeks Time Machine:
+                                        if ((mouse.modifiers & Qt.AltModifier) || timeline.hitReplayHandle(mouse.x, mouse.y)) {
+                                            seeking = true
+                                            cursorShape = Qt.SizeHorCursor
+                                            timeline.seek(t)
+                                            return
+                                        }
+                                        // Dragging A/B top badge pill, or Shift+Left near a marker line, drags that marker:
+                                        let mIdx = timeline.hitMarkerBadge(mouse.x, mouse.y)
+                                        if (mIdx < 0 && (mouse.modifiers & Qt.ShiftModifier))
+                                            mIdx = timeline.nearest(mouse.x)
+                                        if (mIdx >= 0) {
+                                            marker = mIdx
+                                            cursorShape = Qt.SizeHorCursor
+                                            return
+                                        }
+                                        // Plain Left-Drag pans horizontally ONLY when zoomed (never places a marker or seeks):
+                                        panning = true
+                                        cursorShape = Qt.ClosedHandCursor
                                     }
                                     onPositionChanged: mouse => {
+                                        hoverX = mouse.x
                                         const t = timeline.timeAt(mouse.x/width)
                                         if (pressedButtons & Qt.LeftButton) {
-                                            moved = moved || Math.abs(mouse.x-origin)>2
-                                            if (marker>=0) timeline.moveMarker(marker,t)
-                                            else if (seeking || timeline.zoom===1) timeline.seek(t)
-                                            else timeline.pan = timeline.clamp(initialPan+(origin-mouse.x)/width/(timeline.zoom-1))
-                                        } else if (!root.browsing && !pressedButtons) root.fraction=timeline.clamp((t-timeline.start)/timeline.duration)
+                                            if (seeking) timeline.seek(t)
+                                            else if (marker >= 0) timeline.moveMarker(marker, t)
+                                            else if (panning && timeline.zoom > 1)
+                                                timeline.pan = timeline.clamp(initialPan + (origin - mouse.x) / width / (timeline.zoom - 1))
+                                        } else {
+                                            cursorShape = (timeline.hitReplayHandle(mouse.x, mouse.y) || timeline.hitMarkerBadge(mouse.x, mouse.y) >= 0)
+                                                ? Qt.SizeHorCursor : Qt.ArrowCursor
+                                        }
+                                        if (waveOverlay.visible) waveOverlay.requestPaint()
                                     }
                                     onReleased: mouse => {
-                                        if (mouse.button===Qt.LeftButton && !moved && marker<0)
-                                            timeline.seek(timeline.timeAt(mouse.x/width))
+                                        if (mouse.button === Qt.LeftButton) {
+                                            seeking = false
+                                            panning = false
+                                            marker = -1
+                                            cursorShape = (timeline.hitReplayHandle(mouse.x, mouse.y) || timeline.hitMarkerBadge(mouse.x, mouse.y) >= 0)
+                                                ? Qt.SizeHorCursor : Qt.ArrowCursor
+                                        }
                                     }
                                     onExited: {
-                                        if (!root.browsing) root.fraction = 1
+                                        hoverX = -1
+                                        cursorShape = Qt.ArrowCursor
                                         if (waveOverlay.visible) waveOverlay.requestPaint()
                                     }
                                     onContainsMouseChanged: if (waveOverlay.visible) waveOverlay.requestPaint()
@@ -4291,7 +4689,7 @@ ApplicationWindow {
                                         checked: body.components
                                         onTriggered: body.components=!body.components
                                     }
-                                    ThemedMenuItem { text: waveMouse.marker<0 ? "标记此处时间点" : "删除此时间标记"; onTriggered: timeline.toggle(waveMouse.marker,waveMouse.menuTime) }
+                                    ThemedMenuItem { text: waveMouse.marker<0 ? "标记此处时间点 (中键)" : "删除此时间标记"; onTriggered: timeline.toggle(waveMouse.marker,waveMouse.menuTime) }
                                     ThemedMenuItem { text: "放置 A/B 双标尺"; onTriggered: timeline.marks=[timeline.timeAt(0.25),timeline.timeAt(0.75)].concat(timeline.marks.slice(2)) }
                                     ThemedMenuItem { text: "设为标尺 A"; enabled: waveMouse.marker>=0; onTriggered: timeline.swap(0,waveMouse.marker) }
                                     ThemedMenuItem { text: "设为标尺 B"; enabled: waveMouse.marker>=0 && timeline.marks.length>=2; onTriggered: timeline.swap(1,waveMouse.marker) }
@@ -4303,12 +4701,8 @@ ApplicationWindow {
                                     ThemedMenuItem { text: "交换标尺 A / B"; enabled: timeline.marks.length>=2; onTriggered: timeline.swap(0,1) }
                                     ThemedMenuItem { text: "清除全部标记"; enabled: timeline.marks.length>0; onTriggered: timeline.marks=[] }
                                     ThemedMenuItem {
-                                        text: "从此时刻回放"
-                                        onTriggered: {
-                                            timeline.seek(waveMouse.marker>=0 ? timeline.marks[waveMouse.marker] : waveMouse.menuTime)
-                                            root.previousTime=Date.now()
-                                            root.playing=true
-                                        }
+                                        text: waveMouse.marker>=0 ? "⏱ 从此标记开始时光机回放" : "⏱ 从此时刻打开时光机回放"
+                                        onTriggered: timeline.seek(waveMouse.marker>=0 ? timeline.marks[waveMouse.marker] : waveMouse.menuTime)
                                     }
                                     ThemedMenuSeparator {}
                                     ThemedMenu {
@@ -5733,44 +6127,127 @@ ApplicationWindow {
             Label { anchors.centerIn: parent; visible: !list.count; color: Theme.muted; text: "暂无匹配项" }
         }
 
-        // 2.5 Time Machine historical review / replay scrubber bar
+        // 2.5 Time Machine historical review / replay bar (1:1 Python qt_app.py::_build_time_machine_bar)
         Rectangle {
-            visible: root.browsing
+            id: tmBar
+            visible: root.browsing || root.tmBarVisible
             Layout.fillWidth: true
-            implicitHeight: 38
-            color: Theme.withAlpha(Theme.statusBg, 0.94)
-            Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.glassBorder }
+            implicitHeight: 44
+            color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.border }
+            readonly property color tmAccent: Theme.isDark ? "#C084FC" : "#7C3AED"
+            readonly property real curTime: { const _t = root.tick; return root.recording.start() + root.recording.duration() * root.fraction }
+            readonly property real endTime: { const _t = root.tick; return root.recording.start() + root.recording.duration() }
             RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
+                anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
                 spacing: 8
-                PillButton {
-                    visible: root.reviewing
-                    compact: true
-                    variant: "primary"
-                    text: root.collecting ? "返回实时" : "回到末尾"
-                    onClicked: root.followLatest()
+                // LIVE / REPLAY badge
+                Rectangle {
+                    implicitWidth: 62; implicitHeight: 24; radius: 6
+                    color: root.browsing ? Theme.withAlpha(tmBar.tmAccent, 0.18) : Theme.withAlpha(Theme.ok, 0.14)
+                    Label {
+                        anchors.centerIn: parent
+                        text: root.browsing ? "REPLAY" : "LIVE"
+                        color: root.browsing ? tmBar.tmAccent : Theme.ok
+                        font.pixelSize: 11; font.bold: true
+                    }
                 }
-                Label {
-                    visible: root.reviewing
-                    text: root.reviewTime<=root.archiveEnd && root.archiveEnd>0 ? "历史回看 · 归档估算" : "历史回看"
-                    color: Theme.accent
-                    font.pixelSize: 12
-                }
+                // Previous sample step (monochrome vector icon — 1:1 Python make_step_icon)
                 PillButton {
-                    compact: true
-                    text: root.playing ? "暂停" : "播放"
+                    compact: true; implicitWidth: 38; implicitHeight: 28; leftPadding: 0; rightPadding: 0
+                    text: ""
+                    ToolTip.visible: hovered; ToolTip.text: "上一采样点"
+                    contentItem: Item {
+                        Canvas {
+                            anchors.centerIn: parent; width: 12; height: 12
+                            onPaint: {
+                                const ctx = getContext("2d"); ctx.clearRect(0,0,12,12)
+                                ctx.fillStyle = Theme.fg
+                                ctx.fillRect(1.5, 2, 1.8, 8)
+                                ctx.beginPath(); ctx.moveTo(10.5, 2); ctx.lineTo(10.5, 10); ctx.lineTo(4.2, 6); ctx.closePath(); ctx.fill()
+                            }
+                        }
+                    }
+                    onClicked: root.stepReplaySample(-1)
+                }
+                // Play / Pause primary pill (monochrome vector icon — 1:1 Python make_play_icon / make_pause_icon)
+                PillButton {
+                    compact: true; variant: "primary"; implicitWidth: 46; implicitHeight: 28; leftPadding: 0; rightPadding: 0
+                    text: ""
+                    ToolTip.visible: hovered; ToolTip.text: "播放 / 暂停同步回放"
+                    contentItem: Item {
+                        Canvas {
+                            id: tmPlayIcon
+                            anchors.centerIn: parent; width: 12; height: 12
+                            property bool isPlaying: root.playing
+                            onIsPlayingChanged: requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d"); ctx.clearRect(0,0,12,12)
+                                ctx.fillStyle = Theme.primaryText
+                                if (isPlaying) {
+                                    ctx.fillRect(2, 1.8, 2.8, 8.4)
+                                    ctx.fillRect(7.2, 1.8, 2.8, 8.4)
+                                } else {
+                                    ctx.beginPath(); ctx.moveTo(2.5, 1.5); ctx.lineTo(2.5, 10.5); ctx.lineTo(10.5, 6); ctx.closePath(); ctx.fill()
+                                }
+                            }
+                        }
+                    }
                     onClicked: {
-                        if (root.fraction >= 1) root.seekTime(root.recording.start())
+                        if (!root.playing && (!root.browsing || root.fraction >= 0.9999))
+                            root.seekTime(root.recording.start())
                         root.previousTime = Date.now()
                         root.playing = !root.playing
                     }
                 }
+                // Next sample step (monochrome vector icon — 1:1 Python make_step_icon)
+                PillButton {
+                    compact: true; implicitWidth: 38; implicitHeight: 28; leftPadding: 0; rightPadding: 0
+                    text: ""
+                    ToolTip.visible: hovered; ToolTip.text: "下一采样点"
+                    contentItem: Item {
+                        Canvas {
+                            anchors.centerIn: parent; width: 12; height: 12
+                            onPaint: {
+                                const ctx = getContext("2d"); ctx.clearRect(0,0,12,12)
+                                ctx.fillStyle = Theme.fg
+                                ctx.beginPath(); ctx.moveTo(1.5, 2); ctx.lineTo(1.5, 10); ctx.lineTo(7.8, 6); ctx.closePath(); ctx.fill()
+                                ctx.fillRect(8.7, 2, 1.8, 8)
+                            }
+                        }
+                    }
+                    onClicked: root.stepReplaySample(1)
+                }
+                // Global Time Machine scrubber slider
                 ThemedSlider {
                     Layout.fillWidth: true
                     value: root.fraction
-                    onMoved: root.seekTime(root.recording.start()+value*root.recording.duration())
+                    onMoved: root.seekTime(root.recording.start() + value * root.recording.duration())
+                }
+                // Current / total time monospace readout ("35.697s / 35.697s")
+                Label {
+                    Layout.minimumWidth: 142
+                    horizontalAlignment: Text.AlignRight
+                    font.family: "monospace"; font.pixelSize: 12; font.bold: true
+                    color: Theme.fg
+                    textFormat: Text.PlainText
+                    text: tmBar.curTime.toFixed(3) + "s / " + tmBar.endTime.toFixed(3) + "s"
+                }
+                // Replay speed selector
+                ThemedComboBox {
+                    Layout.preferredWidth: 72
+                    popupMinWidth: 72
+                    implicitHeight: 28
+                    model: ["0.25×", "0.5×", "1×", "2×", "5×"]
+                    currentIndex: 2
+                    onActivated: i => root.replaySpeed = [0.25, 0.5, 1.0, 2.0, 5.0][i] || 1.0
+                }
+                // Collapse button
+                PillButton {
+                    compact: true; implicitHeight: 28
+                    text: "收起"
+                    ToolTip.visible: hovered; ToolTip.text: "退出历史回放并收起回放栏"
+                    onClicked: root.exitTimeMachine(true)
                 }
             }
         }
@@ -5825,7 +6302,7 @@ ApplicationWindow {
                 Rectangle {
                     width: 7; height: 7; radius: 4
                     color: root.failure ? Theme.danger
-                         : root.data.warning ? Theme.warn
+                         : topbarRow.hardwarePaused || root.data.warning ? Theme.warn
                          : root.collecting ? Theme.ok : Theme.muted
                 }
                 Label {
