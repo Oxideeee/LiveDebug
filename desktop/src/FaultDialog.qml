@@ -25,7 +25,7 @@ Dialog {
     property var report: null
     property int activeTab: 0
     property string diagTimestamp: ""
-    readonly property bool hardwareConnected: !!backend && backend.isHardware()
+    property bool hardwareConnected: false
 
     function formatNow() {
         const d = new Date()

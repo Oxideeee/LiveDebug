@@ -11,6 +11,7 @@
 #include <QPainter>
 #include <QTimer>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QJSValue>
 #include <QSGGeometryNode>
 #include <QSGFlatColorMaterial>
@@ -379,6 +380,7 @@ public:
         if (!source) return;
         data = &source->data;
         color = tint;
+        update();
     }
     Q_INVOKABLE void setStyle(const QString &style) {
         scatter = style == QStringLiteral("散点");
@@ -439,6 +441,9 @@ protected:
             material->setColor(color);
             node->setMaterial(material);
             node->setFlag(QSGNode::OwnsMaterial);
+        } else if (auto *mat = static_cast<QSGFlatColorMaterial *>(node->material()); mat && mat->color() != color) {
+            mat->setColor(color);
+            node->markDirty(QSGNode::DirtyMaterial);
         }
         auto g = node->geometry();
         g->setDrawingMode(scatter || line.size() == 1 ? QSGGeometry::DrawPoints : QSGGeometry::DrawLineStrip);
@@ -748,7 +753,14 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     {"test_palette_expand", 260, "blank_05_palette_expanded.png"},
                     {"prep_hud_expand", 280, nullptr},
                     {"test_hud_expand", 360, "blank_06_hud_expanded.png"},
-                    {"save_and_disconnect", 220, nullptr}
+                    {"save_and_disconnect", 550, nullptr},
+                    {"verify_rerun_and_disconnect", 600, nullptr},
+                    {"verify_reconnected_and_drawers", 300, nullptr},
+                    {"test_drawer_wheel_isolation", 260, "blank_07_drawer_wave.png"},
+                    {"drawer_pose_test", 360, "blank_08_drawer_pose.png"},
+                    {"drawer_xy_test", 420, "blank_09_drawer_xy.png"},
+                    {"drawer_fft_test", 520, "blank_10_drawer_fft.png"},
+                    {"final_disconnect", 220, nullptr}
                 };
                 auto idx = std::make_shared<int>(0);
                 auto runStep = std::make_shared<std::function<void()>>();
@@ -799,6 +811,26 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                                 && verifyHudClick("pxCurrentTCB->pcTaskName", "pxCurrentTCB->pcTaskName[0]")
                                 && verifyHudClick("@0x20007588", "@0x20007588[0]");
                         if (!hok) { QCoreApplication::exit(1); return; }
+                    } else if (QLatin1String(spec.name) == QLatin1String("test_drawer_wheel_isolation")) {
+                        QVariant info1;
+                        QMetaObject::invokeMethod(window, "waveDrawerPointAndSpan", Q_RETURN_ARG(QVariant, info1));
+                        const auto l1 = info1.value<QJSValue>().toVariant().toList();
+                        if (l1.size() != 3) { qWarning() << "Missing wave drawer probe"; QCoreApplication::exit(1); return; }
+                        const QPointF wpos(l1[0].toDouble(), l1[1].toDouble());
+                        const double spanBefore = l1[2].toDouble();
+                        QWheelEvent wev(wpos, window->mapToGlobal(wpos), QPoint(0, 0), QPoint(0, 120),
+                            Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                        QCoreApplication::sendEvent(window, &wev);
+                        QCoreApplication::processEvents();
+                        QVariant info2;
+                        QMetaObject::invokeMethod(window, "waveDrawerPointAndSpan", Q_RETURN_ARG(QVariant, info2));
+                        const double spanAfter = info2.value<QJSValue>().toVariant().toList().value(2).toDouble();
+                        qInfo() << "Drawer wheel isolation:" << spanBefore << "->" << spanAfter;
+                        if (qAbs(spanAfter - spanBefore) > 1e-6) {
+                            qWarning() << "Wheel leaked through Wave drawer!";
+                            QCoreApplication::exit(1);
+                            return;
+                        }
                     } else {
                         QVariant res;
                         QMetaObject::invokeMethod(window, "exerciseBlankStep",

@@ -144,9 +144,10 @@ ColumnLayout {
         includeSideEffects = !!initialState.include_side_effects
         requestLoad(svdPath, useMock)
     }
-    readonly property bool liveReadable: demoMode || hardwareConnected || (!!backend && backend.isHardware())
+    readonly property bool liveReadable: demoMode || hardwareConnected
     onLiveReadableChanged: {
         if (liveReadable && device) refreshRegisters()
+        else if (!liveReadable) autoRefresh = false
     }
     function refreshRegisters() {
         if (!device || !liveReadable) return
@@ -454,7 +455,7 @@ ColumnLayout {
                         readonly property var regVal: view.regValues[addrKey]
                         readonly property bool changed: isReg && hasVal && view.prevValues[addrKey] !== undefined && view.prevValues[addrKey] !== regVal
                         readonly property bool skippedSide: isReg && !!reg.read_action && !view.includeSideEffects
-                        readonly property bool writable: (view.hardwareConnected || (!!view.backend && view.backend.isHardware())) && (isReg ? reg.access !== "RO" : field.access !== "RO")
+                        readonly property bool writable: view.hardwareConnected && (isReg ? reg.access !== "RO" : field.access !== "RO")
                         property bool editing: false
 
                         width: regList.width

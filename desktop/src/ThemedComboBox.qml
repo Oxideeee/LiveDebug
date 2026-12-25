@@ -6,9 +6,12 @@ ComboBox {
     id: control
     implicitHeight: 28
     hoverEnabled: true
+    property real popupMinWidth: 0
+    signal committed(string value)
+    onActivated: i => committed(textAt(i))
 
     delegate: ItemDelegate {
-        width: control.width
+        width: ListView.view ? ListView.view.width : control.width
         height: 30
         highlighted: control.highlightedIndex === index
         contentItem: Text {
@@ -32,19 +35,45 @@ ComboBox {
         color: control.enabled ? Theme.muted : Theme.border
     }
 
-    contentItem: TextInput {
-        leftPadding: 10
-        rightPadding: 22
-        text: control.editable ? control.editText : control.displayText
-        readOnly: !control.editable
-        font.pixelSize: 12
-        color: control.enabled ? Theme.fg : Theme.muted
-        selectionColor: Theme.selBg
-        selectedTextColor: Theme.containerText
-        verticalAlignment: Text.AlignVCenter
-        selectByMouse: control.editable
-        clip: true
-        onTextEdited: if (control.editable) control.editText = text
+    contentItem: Item {
+        implicitHeight: 24
+        Text {
+            visible: !control.editable
+            anchors { fill: parent; leftMargin: 10; rightMargin: 22 }
+            text: control.displayText
+            font.pixelSize: 12
+            color: control.enabled ? Theme.fg : Theme.muted
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        TextInput {
+            id: editableField
+            visible: control.editable
+            enabled: control.editable
+            anchors { fill: parent; leftMargin: 10; rightMargin: 22 }
+            text: control.editText
+            font.pixelSize: 12
+            color: control.enabled ? Theme.fg : Theme.muted
+            selectionColor: Theme.selBg
+            selectedTextColor: Theme.containerText
+            verticalAlignment: Text.AlignVCenter
+            selectByMouse: true
+            clip: true
+            onTextEdited: control.editText = text
+            onEditingFinished: {
+                if (control.editable) control.committed(text)
+            }
+            Keys.onReturnPressed: {
+                control.editText = text
+                control.accepted()
+                control.committed(text)
+            }
+            Keys.onEnterPressed: {
+                control.editText = text
+                control.accepted()
+                control.committed(text)
+            }
+        }
     }
 
     background: Rectangle {
@@ -57,9 +86,11 @@ ComboBox {
 
     popup: Popup {
         y: control.height + 4
-        width: Math.max(control.width, 130)
+        x: Math.min(0, control.width - width)
+        width: Math.max(control.width, control.popupMinWidth)
         implicitHeight: Math.min(260, contentItem.implicitHeight + 8)
         padding: 4
+        margins: 6
         contentItem: ListView {
             clip: true
             implicitHeight: contentHeight

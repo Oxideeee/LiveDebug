@@ -16,8 +16,8 @@ Item {
 
     signal valueEdited(real newValue)
 
-    implicitWidth: 140
-    implicitHeight: 32
+    implicitWidth: 96
+    implicitHeight: 30
 
     function clampVal(v) {
         if (!isFinite(v)) return value
@@ -63,13 +63,14 @@ Item {
 
     TextInput {
         id: field
-        anchors { left: parent.left; right: arrows.left; top: parent.top; bottom: parent.bottom; leftMargin: 10; rightMargin: 4 }
+        anchors { left: parent.left; right: arrows.left; top: parent.top; bottom: parent.bottom; leftMargin: 8; rightMargin: 3 }
         verticalAlignment: Text.AlignVCenter
         color: root.enabledInput ? Theme.fg : Theme.muted
         selectionColor: Theme.selBg
         selectedTextColor: Theme.containerText
         font.pixelSize: 12
         selectByMouse: true
+        clip: true
         enabled: root.enabledInput
         onEditingFinished: root.commitText()
         Keys.onUpPressed: root.stepBy(root.stepSize)
@@ -77,7 +78,7 @@ Item {
     }
 
     WheelHandler {
-        enabled: root.enabledInput
+        enabled: root.enabledInput && field.activeFocus
         onWheel: e => root.stepBy(e.angleDelta.y > 0 ? root.stepSize : -root.stepSize)
     }
 

@@ -26,6 +26,14 @@ Popup {
 
     property var expandedMap: ({})
     property int selectedIndex: 0
+    property var pickCallback: null
+    property string customTitle: ""
+
+    function openForPick(titleText, cb) {
+        customTitle = titleText || ""
+        pickCallback = cb || null
+        open()
+    }
 
     function parentOfName(sn) {
         if (!sn) return ""
@@ -232,6 +240,14 @@ Popup {
         if (!entry || !entry.row) return
         const row = entry.row
         const dtype = pickDefaultType(row)
+        if (typeof dlg.pickCallback === "function") {
+            const cb = dlg.pickCallback
+            dlg.pickCallback = null
+            dlg.customTitle = ""
+            dlg.close()
+            cb(row, dtype)
+            return
+        }
         dlg.watchAdded(row, dtype)
     }
 
@@ -262,6 +278,10 @@ Popup {
         }
     }
 
+    onClosed: {
+        pickCallback = null
+        customTitle = ""
+    }
     onOpened: {
         selectedIndex = 0
         searchField.forceActiveFocus()
@@ -289,7 +309,7 @@ Popup {
             Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Theme.withAlpha(Theme.border, 0.5) }
             Label {
                 anchors.centerIn: parent
-                text: "变量索引 — Live Debug"
+                text: (dlg.customTitle || "变量索引") + " — Live Debug"
                 color: Theme.fg
                 font.pixelSize: 13
                 font.bold: true

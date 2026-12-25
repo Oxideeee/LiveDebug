@@ -226,14 +226,15 @@ impl Recording {
             plan.names.clone()
         };
         let shared = std::sync::Arc::new(std::sync::Mutex::new(plan));
-        let mut stream = if is_demo {
+        let stream = if is_demo {
             let p_clone = shared.clone();
-            crate::stream::Stream::spawn_paced(
+            crate::stream::Stream::spawn_paced_with_start(
                 move |t| {
                     let mut p = p_clone.lock().unwrap();
                     p.sample_demo_frame(t)
                 },
                 poll_ms.clamp(0.5, 5000.0),
+                auto_run,
             )
         } else if let Some(serial) = mode.strip_prefix("jlink:") {
             crate::jlink::connect_dynamic(
@@ -243,13 +244,11 @@ impl Recording {
                 speed_khz,
                 poll_ms,
                 adaptive_pace,
+                auto_run,
             )?
         } else {
             return Err(format!("暂不支持的探针模式: {mode}"));
         };
-        if !auto_run {
-            stream.set_running(false);
-        }
         self.channels = raw_names
             .iter()
             .map(|name| Channel {
@@ -276,11 +275,15 @@ impl Recording {
         self.stream = None;
         self.live_plan = None;
         self.demo_stream = false;
+        self.channels.clear();
+        self.magnitudes.clear();
+        self.start = 0.;
+        self.end = 0.001;
     }
     /// Hot-swap the active watch list on an open live session without disconnecting the probe.
     pub fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>, String> {
         let Some(shared) = self.live_plan.as_ref() else {
-            return Ok(vec![]);
+            return Ok(self.names());
         };
         let new_plan = crate::watch::Plan::project_allow_empty(project_json)?;
         let raw_names: Vec<String> = if self.demo_stream {
@@ -292,11 +295,10 @@ impl Recording {
         } else {
             new_plan.names.clone()
         };
-        let was_running = self.stream.as_ref().is_some_and(|s| s.running);
-        if let Some(s) = self.stream.as_mut() {
-            s.set_running(false);
-        }
         *shared.lock().unwrap() = new_plan;
+        if let Some(s) = self.stream.as_mut() {
+            s.swap_generation();
+        }
         let mut old_by_name: std::collections::HashMap<String, Channel> = self
             .channels
             .drain(..)
@@ -311,14 +313,10 @@ impl Recording {
                 })
             })
             .collect();
+        self.magnitudes.clear();
         if let Ok(doc) = serde_json::from_str::<serde_json::Value>(project_json) {
             if let Some(ws) = doc["profile"]["watch"].as_array() {
                 self.bind_arrays(ws);
-            }
-        }
-        if was_running {
-            if let Some(s) = self.stream.as_mut() {
-                s.set_running(true);
             }
         }
         Ok(raw_names)
@@ -608,7 +606,7 @@ impl Recording {
         stream.set_paused(paused)
     }
     pub fn reset_target(&mut self, halt: bool) -> Result<(), String> {
-        let Some(stream) = self.stream.as_ref() else {
+        let Some(stream) = self.stream.as_mut() else {
             return Err("未连接真机探针".into());
         };
         if !stream.hardware {
@@ -1636,6 +1634,59 @@ fn in_place_connect_hot_swaps_watches_and_exports_history() {
     rec.clear_samples();
     let cleared: serde_json::Value = serde_json::from_str(&rec.history_summary()).unwrap();
     assert_eq!(cleared["rows"], 0);
+    rec.disconnect_in_place();
+    assert!(!rec.live());
+    assert!(rec.names().is_empty());
+
+    // Reconnect in idle state (auto_run=false), start run(true), hot-swap watch preserving monotonic clock,
+    // pause -> stop -> re-run -> disconnect cleanly.
+    let ch_re = rec
+        .connect_in_place("demo", &two.to_string(), 4000, 1.0, true, false)
+        .unwrap();
+    assert_eq!(ch_re, vec!["[模拟] a", "[模拟] b"]);
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    assert!(rec.pump().is_empty());
+    let idle_sum: serde_json::Value = serde_json::from_str(&rec.history_summary()).unwrap();
+    assert_eq!(idle_sum["rows"], 0, "auto_run=false must stay idle before run(true)");
+
+    rec.run(true);
+    std::thread::sleep(std::time::Duration::from_millis(35));
+    assert!(rec.pump().is_empty());
+    let t_before = rec.start_time() + rec.duration();
+    assert!(t_before > 0.005);
+
+    // Hot-swap back to 1 channel while running: timestamps on kept channel must stay strictly monotonic!
+    let one = serde_json::json!({
+        "profile": {
+            "target": {"device": "STM32F407IG"},
+            "watch": [
+                {"name": "a", "addr": "0x20000000", "size": 4, "dtype": "u32", "count": 1}
+            ]
+        },
+        "symbols": [
+            {"name": "a", "addr": "0x20000000", "size": 4, "dtype": "u32"}
+        ]
+    });
+    let ch1 = rec.update_live_watches(&one.to_string()).unwrap();
+    assert_eq!(ch1, vec!["[模拟] a"]);
+    std::thread::sleep(std::time::Duration::from_millis(35));
+    assert!(rec.pump().is_empty());
+    let ts = &rec.channels[0].t;
+    assert!(ts.len() >= 10);
+    assert!(
+        ts.windows(2).all(|w| w[1] >= w[0]),
+        "timestamps must remain monotonic after hot-swapping watches while running"
+    );
+
+    // Pause -> Stop -> Re-run must unpause and collect fresh samples from t=0
+    rec.set_paused(true).unwrap();
+    assert!(rec.paused());
+    rec.run(false);
+    assert!(!rec.paused());
+    rec.run(true);
+    std::thread::sleep(std::time::Duration::from_millis(35));
+    assert!(rec.pump().is_empty());
+    assert!(rec.channels[0].t.len() >= 5);
     rec.disconnect_in_place();
     assert!(!rec.live());
 }

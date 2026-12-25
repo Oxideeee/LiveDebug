@@ -72,9 +72,10 @@ ColumnLayout {
         lastRawHex = ""
         refreshMemory()
     }
-    readonly property bool liveReadable: demoMode || hardwareConnected || (!!backend && backend.isHardware())
+    readonly property bool liveReadable: demoMode || hardwareConnected
     onLiveReadableChanged: {
         if (liveReadable) refreshMemory()
+        else { autoRefresh = false; refreshMemory() }
     }
     function refreshMemory() {
         if (!liveReadable) {

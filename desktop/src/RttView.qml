@@ -73,7 +73,10 @@ ColumnLayout {
         logLines = next.length > 400 ? next.slice(next.length - 400) : next
         if (autoScroll && logList.count > 0) logList.positionViewAtEnd()
     }
-    readonly property bool liveCapable: demoMode || hardwareConnected || (!!backend && backend.isHardware())
+    readonly property bool liveCapable: demoMode || hardwareConnected
+    onLiveCapableChanged: {
+        if (!liveCapable) active = false
+    }
     function parsedCbAddr() {
         const s = cbAddr.trim().replace(/_/g, "")
         if (!s) return NaN
@@ -81,7 +84,7 @@ ColumnLayout {
         return isFinite(v) && v >= 0x1000 ? (v >>> 0) : NaN
     }
     function pollOnce() {
-        if (backend && backend.isHardware()) {
+        if (hardwareConnected) {
             const addr = parsedCbAddr()
             if (!isFinite(addr)) {
                 statusText = "请填写 _SEGGER_RTT 控制块地址 (Hex)"
@@ -105,7 +108,7 @@ ColumnLayout {
     function sendCommand(raw) {
         const txt = String(raw || "").trim()
         if (!txt || !liveCapable) return false
-        if (backend && backend.isHardware()) {
+        if (hardwareConnected) {
             const addr = parsedCbAddr()
             if (!isFinite(addr)) { statusText = "无效 RTT 控制块地址"; return false }
             const payload = hexSend ? txt : (txt + eol)

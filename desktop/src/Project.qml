@@ -11,13 +11,17 @@ ApplicationWindow {
     property var dynamicChannels: null
     readonly property var activeChannels: dynamicChannels !== null ? dynamicChannels : Array.from(channels)
     property bool inPlaceConnected: false
+    property bool cliDisconnected: false
     readonly property var names: activeChannels.map(n => n.replace(/^\[模拟\] /,""))
     readonly property var magnitudes: { const _t = tick; return Array.from(recording.magnitudeNames()) }
     readonly property var waveNames: names.concat(magnitudes)
     readonly property real archiveEnd: { const frame=tick; return recording.archiveEnd() }
-    readonly property bool live: inPlaceConnected || activeChannels.length > 0
-    readonly property bool replay: !inPlaceConnected && activeChannels.length > 0 && !recording.isLive()
-    property bool collecting: (activeChannels.length > 0) && !replay
+    readonly property bool cliLiveSession: !inPlaceConnected && !cliDisconnected && channels.length > 0 && recording.isLive()
+    readonly property bool connected: inPlaceConnected || cliLiveSession
+    readonly property bool replay: !inPlaceConnected && !cliDisconnected && channels.length > 0 && !recording.isLive()
+    readonly property bool live: connected || replay
+    readonly property bool isHardware: (inPlaceConnected && targetProbe !== "mock") || (cliLiveSession && recording.isHardware())
+    property bool collecting: cliLiveSession
     property bool playing: false
     property real previousTime: 0
     property real reviewTime: -1
@@ -70,7 +74,7 @@ ApplicationWindow {
     property real fraction: replay ? 0 : 1
     property string failure: ""
     Timer {
-        interval: 33
+        interval: Math.max(8, Math.min(1000, Math.round(1000 / Math.max(1, Math.min(125, Number(Theme.config.wave_max_hz || 60))))))
         repeat: true
         running: root.collecting
         onTriggered: {
@@ -122,7 +126,7 @@ ApplicationWindow {
         })
     }
     function syncLiveWatches() {
-        if (!root.inPlaceConnected) return
+        if (!root.connected) return
         const res = root.recording.updateLiveWatches(buildLiveProjectJson())
         if (res.ok) {
             root.dynamicChannels = Array.from(res.channels || [])
@@ -167,6 +171,8 @@ ApplicationWindow {
             const rerr = root.recording.resetTarget(false)
             if (rerr) root.appendLog("复位提示: " + rerr)
         }
+        topbarRow.hardwarePaused = false
+        root.cliDisconnected = false
         root.inPlaceConnected = true
         root.dynamicChannels = Array.from(res.channels || [])
         root.collecting = !!autoRun
@@ -178,11 +184,18 @@ ApplicationWindow {
         return true
     }
     function disconnectInPlaceNow() {
-        root.collecting = false
-        root.inPlaceConnected = false
         root.recording.disconnectInPlace()
+        topbarRow.hardwarePaused = false
+        root.collecting = false
+        root.playing = false
+        root.reviewTime = -1
+        root.fraction = 1
+        root.dynamicChannels = []
+        root.failure = ""
+        root.inPlaceConnected = false
+        root.cliDisconnected = true
         ++root.tick
-        root.notice = "已断开探针连接"
+        root.notice = "已断开"
     }
     function loadElfOnly(path) {
         if (!path) return false
@@ -225,7 +238,7 @@ ApplicationWindow {
             root.notice = "加载失败 · " + parsed.error
             return false
         }
-        if (root.inPlaceConnected) disconnectInPlaceNow()
+        if (root.connected) disconnectInPlaceNow()
         root.docOverride = parsed
         root.liveSymbols = parsed.symbols || []
         root.targetElf = parsed.profile?.target?.elf || ""
@@ -791,11 +804,91 @@ ApplicationWindow {
             const outFile = outDir + "/blank_saved.livedebug"
             const saved = root.saveCopy(root.recording.localFile(outFile))
             if (!saved || saved.startsWith("保存失败")) return "FAIL:save:" + saved
-            root.disconnectInPlaceNow()
-            if (root.inPlaceConnected) return "FAIL:still_connected"
+            // 1. Pause -> Stop while connected must resume MCU & keep connected (not replay!)
+            topbarPauseBtn.clicked()
+            if (!topbarRow.hardwarePaused) return "FAIL:pause_failed:" + root.notice
+            topbarStopBtn.clicked()
+            if (root.collecting || topbarRow.hardwarePaused || !root.connected || root.replay || !topbarRunBtn.enabled)
+                return "FAIL:stop_after_pause:col=" + root.collecting + ",p=" + topbarRow.hardwarePaused + ",conn=" + root.connected + ",rep=" + root.replay
+            // 2. Re-run after Stop
+            topbarRunBtn.clicked()
+            if (!root.collecting || !root.connected) return "FAIL:rerun_after_stop"
             return "OK:drawn=" + drawn + ",saved=" + saved
         }
+        if (step === "verify_rerun_and_disconnect") {
+            const hz1 = Math.round(root.recording.rate())
+            if (hz1 < 20) return "FAIL:low_hz_after_stop_rerun:" + hz1
+            // 3. Disconnect completely -> must clear connected, live, replay, collecting, channels & disable run/pause/stop
+            root.disconnectInPlaceNow()
+            if (root.connected || root.live || root.replay || root.collecting || root.activeChannels.length !== 0
+                || topbarRunBtn.enabled || topbarPauseBtn.enabled || topbarStopBtn.enabled)
+                return "FAIL:disconnect_dirty:conn=" + root.connected + ",live=" + root.live + ",rep=" + root.replay + ",ch=" + root.activeChannels.length
+            // 4. Reconnect idle (1:1 Python Attach) -> verify idle + Run enabled -> click Run!
+            if (!root.connectInPlaceNow(false, false)) return "FAIL:reconnect:" + root.notice
+            if (!root.connected || root.collecting || !topbarRunBtn.enabled || !topbarPauseBtn.enabled || topbarStopBtn.enabled)
+                return "FAIL:reconnect_idle_state:conn=" + root.connected + ",col=" + root.collecting
+            topbarRunBtn.clicked()
+            if (!root.collecting) return "FAIL:reconnect_run_start"
+            return "OK:hz_after_stop=" + hz1 + ",reconnected=true"
+        }
+        if (step === "verify_reconnected_and_drawers") {
+            const hz2 = Math.round(root.recording.rate())
+            if (hz2 < 20) return "FAIL:low_hz_after_reconnect:" + hz2
+            // Verify Wave drawer open + locked-Y inline bounds + prepare wheel isolation check
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== 0)
+            const wp = panels.itemAt(0)
+            wp.zone = "full"
+            stage.activate(0)
+            wp.setDrawerOpen(true)
+            wp.axis = {yscale_mode: "锁定Y", ymin_custom: -2, ymax_custom: 2, force_normalize: false, channel_norm: ({})}
+            hudCapsule.collapsed = true
+            return "OK:reconnected_hz=" + hz2
+        }
+        if (step === "drawer_pose_test") {
+            // Test 3D Pose drawerChoices includes VQF_INS.q (no 160-symbol cap!) + open Pose drawer full
+            const qChoices = poseDialog.drawerChoices("q")
+            if (!qChoices.includes("VQF_INS.q")) return "FAIL:pose_choices_missing_vqf_q:" + qChoices.length
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== 1)
+            const pp = panels.itemAt(1)
+            pp.zone = "full"
+            stage.activate(1)
+            pp.setDrawerOpen(true)
+            return "OK:pose_q_choices=" + qChoices.length
+        }
+        if (step === "drawer_xy_test") {
+            stage.addXY()
+            const xi = panels.count - 1
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== xi)
+            const xp = panels.itemAt(xi)
+            xp.zone = "full"
+            xp.xyEdits = {x_var: "VQF_INS.Pitch", y_var: "VQF_INS.Yaw", win_secs: 6}
+            stage.activate(xi)
+            xp.setDrawerOpen(true)
+            return "OK:xy_drawer_open"
+        }
+        if (step === "drawer_fft_test") {
+            stage.addSpectrum()
+            const fi = panels.count - 1
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== fi)
+            const fp = panels.itemAt(fi)
+            fp.zone = "full"
+            fp.fftEdits = {vars: ["VQF_INS.Yaw"], win_secs: 2, freq_mode: "手动范围", fmin: 0, fmax: 250, show_peaks: true, remove_dc: true}
+            stage.activate(fi)
+            fp.setDrawerOpen(true)
+            fp.showSpectrum()
+            return "OK:fft_drawer_open"
+        }
+        if (step === "final_disconnect") {
+            root.disconnectInPlaceNow()
+            if (root.connected || root.live || root.replay) return "FAIL:final_disconnect"
+            return "OK:final_disconnected"
+        }
         return "FAIL:unknown_step"
+    }
+    function waveDrawerPointAndSpan() {
+        const wp = panels.itemAt(0)
+        if (!wp) return []
+        return [root.width - 120, root.height / 2, wp.waveDrawerSpan()]
     }
     function paletteOpenForExpand(query) {
         symbolPalette.open()
@@ -1023,6 +1116,26 @@ ApplicationWindow {
             const names=new Set(scalars)
             return scalars.filter(x=>x.endsWith("[0]")).map(x=>x.slice(0,-3))
                 .filter(x=>Array.from({length:n},(_,i)=>names.has(x+"["+i+"]")).every(Boolean))
+        }
+        function drawerChoices(key) {
+            const base = choices(key)
+            const seen = new Set(base)
+            const extra = []
+            const n = ({q:4,e:3,r9:9,m4:16})[key] || 0
+            const validScalars = ["f32","f64","i32","u32","i16","u16","i8","u8"]
+            for (const s of (root.liveSymbols || [])) {
+                const sn = String(s.watch_name || s.name || "")
+                if (!sn || seen.has(sn) || s.is_struct || s.dtype === "struct" || s.dtype === "union" || s.dtype === "array") continue
+                if (!validScalars.includes(s.dtype)) continue
+                const cnt = Number(s.count || 1)
+                if (n > 0) {
+                    if (cnt === n) { seen.add(sn); extra.push(sn) }
+                } else if (cnt === 1 && extra.length < 500) {
+                    seen.add(sn); extra.push(sn)
+                }
+            }
+            extra.sort()
+            return base.concat(extra)
         }
         function begin(panel) {
             target=panel
@@ -1353,6 +1466,7 @@ ApplicationWindow {
         parent: Overlay.overlay
         anchors.centerIn: parent
         backend: root.recording
+        hardwareConnected: root.isHardware
         projectSource: root.projectSource
         elfRaw: root.targetElf || root.profile.target?.elf || ""
         deviceName: root.targetDevice || root.profile.target?.device || ""
@@ -2008,6 +2122,7 @@ ApplicationWindow {
                 color: Theme.withAlpha(Theme.border, 0.55)
             }
             RowLayout {
+                id: topbarRow
                 anchors.fill: parent
                 anchors.leftMargin: 16
                 anchors.rightMargin: 12
@@ -2174,19 +2289,15 @@ ApplicationWindow {
                 PillButton {
                     compact: true
                     implicitHeight: 32
-                    variant: root.live ? "ok" : "primary"
-                    text: root.live ? "断开" : "连接 ▾"
+                    variant: root.connected ? "ok" : "primary"
+                    text: root.connected ? "断开" : "连接 ▾"
                     ToolTip.visible: hovered
-                    ToolTip.text: root.live ? "断开当前探针连接（保留已采样历史）" : "连接探针（Download & Reset / Attach）"
+                    ToolTip.text: root.connected ? "断开当前探针连接" : "连接探针（Download & Reset / Attach）"
                     onClicked: {
-                        if (root.inPlaceConnected) {
+                        if (root.connected) {
                             root.disconnectInPlaceNow()
-                        } else if (root.live) {
-                            root.collecting = false
-                            root.recording.run(false)
-                            root.notice = "已停止当前会话"
                         } else if (root.targetProbe === "mock") {
-                            root.connectInPlaceNow(true, false)
+                            root.connectInPlaceNow(false, false)
                         } else {
                             connMenu.popup()
                         }
@@ -2199,14 +2310,14 @@ ApplicationWindow {
                         }
                         ThemedMenuItem {
                             text: "Attach"
-                            onTriggered: root.connectInPlaceNow(true, false)
+                            onTriggered: root.connectInPlaceNow(false, false)
                         }
                         ThemedMenuSeparator {}
                         ThemedMenuItem {
                             text: "离线模拟 (Mock)"
                             onTriggered: {
                                 root.targetProbe = "mock"
-                                root.connectInPlaceNow(true, false)
+                                root.connectInPlaceNow(false, false)
                             }
                         }
                         ThemedMenuItem {
@@ -2216,54 +2327,58 @@ ApplicationWindow {
                     }
                 }
                 PillButton {
+                    id: topbarRunBtn
                     compact: true
                     implicitHeight: 32
-                    variant: root.live && !root.collecting ? "primary" : "tonal"
-                    enabled: root.live && !root.replay && !root.failure && !root.collecting
+                    variant: root.connected && !root.collecting ? "primary" : "tonal"
+                    enabled: root.connected && !root.failure && !root.collecting
                     text: "▶ 运行"
                     onClicked: {
-                        root.collecting = true
-                        parent.hardwarePaused = false
-                        root.followLatest()
                         root.recording.run(true)
+                        topbarRow.hardwarePaused = false
+                        root.collecting = true
+                        root.followLatest()
                         ++root.tick
+                        root.notice = "采集中"
                     }
                 }
                 PillButton {
                     id: topbarPauseBtn
                     compact: true
                     implicitHeight: 32
-                    enabled: root.live && !root.replay && !root.failure && root.collecting
-                    text: parent.hardwarePaused ? "▶ 继续" : "‖ 暂停"
+                    enabled: root.connected && !root.failure
+                    text: topbarRow.hardwarePaused ? "▶ 恢复" : "‖ 暂停"
                     ToolTip.visible: hovered
-                    ToolTip.text: root.recording.isHardware() ? "暂停/恢复 MCU 内核与采集（无缝补偿时间轴）" : "暂停/恢复采集"
+                    ToolTip.text: root.isHardware ? "暂停/恢复 MCU 内核与采集（无缝补偿时间轴）" : "暂停/恢复采集"
                     onClicked: {
-                        const next = !parent.hardwarePaused
+                        const next = !topbarRow.hardwarePaused
                         const err = root.recording.setPaused(next)
                         if (err) root.notice = "暂停切换失败 · " + err
                         else {
-                            parent.hardwarePaused = next
+                            topbarRow.hardwarePaused = next
                             root.notice = next ? "已暂停采集" : "已恢复采集"
                         }
                     }
                 }
                 PillButton {
+                    id: topbarStopBtn
                     compact: true
                     implicitHeight: 32
                     variant: "tonal"
-                    enabled: root.live && !root.replay && !root.failure && root.collecting
+                    enabled: root.connected && !root.failure && root.collecting
                     text: "■ 停止"
                     onClicked: {
                         root.collecting = false
-                        parent.hardwarePaused = false
+                        topbarRow.hardwarePaused = false
                         root.recording.run(false)
                         ++root.tick
+                        root.notice = "已停止采集（保持探针连接）"
                     }
                 }
                 PillButton {
                     compact: true
                     implicitHeight: 32
-                    enabled: root.live && !root.replay && !root.failure && root.recording.isHardware()
+                    enabled: root.connected && !root.failure && root.isHardware
                     text: "复位 ▾"
                     onClicked: resetMenu.popup()
                     ThemedMenu {
@@ -2272,6 +2387,7 @@ ApplicationWindow {
                             text: "Reset & Run（复位并运行）"
                             onTriggered: {
                                 const err = root.recording.resetTarget(false)
+                                if (!err) topbarRow.hardwarePaused = false
                                 root.notice = err ? ("复位失败 · " + err) : "已执行目标板运行复位"
                             }
                         }
@@ -2279,7 +2395,8 @@ ApplicationWindow {
                             text: "Reset & Halt（复位并暂停）"
                             onTriggered: {
                                 const err = root.recording.resetTarget(true)
-                                root.notice = err ? ("复位失败 · " + err) : "已执行目标板复位并暂停"
+                                if (!err) topbarRow.hardwarePaused = true
+                                root.notice = err ? ("复位失败 · " + err) : "MCU 复位暂停 (Halt)"
                             }
                         }
                     }
@@ -2353,7 +2470,7 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 ThemedCheckBox {
                     id: writeUnlockBox
-                    visible: tabs.currentIndex === 0 && root.recording.isHardware()
+                    visible: tabs.currentIndex === 0 && root.isHardware
                     checked: root.writeUnlocked
                     text: "允许写入"
                     onToggled: root.writeUnlocked = checked
@@ -2620,7 +2737,7 @@ ApplicationWindow {
                                 newRtt:i>=root.profile.windows.length && w.kind==="rtt" ? w.win_id : null,
                                 rtt:i>=root.profile.windows.length && w.kind==="rtt" ? Object.assign({},w.state,p.rttEdits || {}) : p.rttEdits,
                                 newFft:i>=root.profile.windows.length && w.kind==="fft" ? w.win_id : null,
-                                fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots ?? (i>=root.profile.windows.length && w.kind==="wave" ? w.state : null), waveSeconds:p.waveSeconds, camera:p.camera, minimized:p.hidden, active:focused===i && !p.hidden}
+                                fft:i>=root.profile.windows.length && w.kind==="fft" ? Object.assign({},w.state,p.fftEdits || {}) : p.fftEdits, axis:p.axis, renderStyle:p.renderStyle, plots:p.plots ?? (i>=root.profile.windows.length && w.kind==="wave" ? w.state : null), waveSeconds:p.waveSeconds, camera:p.camera, poseBounds:p.poseBoundsEdits, minimized:p.hidden, active:focused===i && !p.hidden}
                     })
                 }
                 ListModel { id: panelRows }
@@ -2646,6 +2763,9 @@ ApplicationWindow {
                             body.poseDrawerOpen = open && body.pose
                             body.xyDrawerOpen = open && body.xy
                             body.fftDrawerOpen = open && body.spectrum
+                        }
+                        function waveDrawerSpan() {
+                            return timeline.seconds
                         }
                         function autoIncludeVar(varName) {
                             if (!varName) return
@@ -2728,6 +2848,7 @@ ApplicationWindow {
                         }
                         function checkWave() { return !body.wave || ((!root.live || timeline.testView()) && body.checkPanes()) }
                         property var poseEdits: null
+                        property var poseBoundsEdits: null
                         function reviewPoint() {
                             const p=scene.points.find(v=>v.f>0.05 && v.f<0.8 &&
                                 v.x>10 && v.x<scene.width-10 && v.y>10 && v.y<scene.height-60)
@@ -2783,6 +2904,8 @@ ApplicationWindow {
                             timeline.seconds = timeline.initialSeconds
                             timeline.pan = 1
                             poseEdits = null
+                            poseBoundsEdits = null
+                            body.poseBounds = ({})
                             camera = null
                             scene.follow = body.stateData.follow_idx ?? -1
                             scene.rotateWith = !!body.stateData.follow_rot
@@ -3069,9 +3192,8 @@ ApplicationWindow {
                             readonly property bool rtt: panel.modelData.kind === "rtt"
                             readonly property bool isDemoMode: root.inPlaceConnected
                                 ? (root.targetProbe === "mock")
-                                : (root.live && !root.replay && root.activeChannels.length > 0 && root.activeChannels[0].startsWith("[模拟]"))
-                            readonly property bool isHardwareLive: (root.inPlaceConnected && root.targetProbe !== "mock")
-                                || (!root.inPlaceConnected && root.recording.isHardware())
+                                : (root.cliLiveSession && root.activeChannels.length > 0 && root.activeChannels[0].startsWith("[模拟]"))
+                            readonly property bool isHardwareLive: root.isHardware
                             Rectangle {
                                 anchors.fill: parent
                                 z: -3
@@ -3215,7 +3337,7 @@ ApplicationWindow {
                             }
                             PillButton {
                                 visible: body.xy
-                                anchors { top: parent.top; right: xyDrawer.visible ? xyDrawer.left : parent.right; topMargin: 8; rightMargin: 10 }
+                                anchors { top: parent.top; right: xyDrawer.visible ? xyDrawer.left : parent.right; topMargin: 10; rightMargin: xyDrawer.visible ? -1 : 12 }
                                 z: 20; compact: true; implicitHeight: 28
                                 text: body.xyDrawerOpen ? "收起 ▸" : "⚙ XY"
                                 onClicked: body.xyDrawerOpen = !body.xyDrawerOpen
@@ -3223,21 +3345,31 @@ ApplicationWindow {
                             Rectangle {
                                 id: xyDrawer
                                 visible: body.xy && body.xyDrawerOpen
-                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; margins: 4 }
-                                width: Math.min(286, body.width * 0.45)
+                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                width: Math.max(220, Math.min(326, Math.max(220, body.width - 56)))
                                 z: 19; radius: 14
                                 color: Theme.glassPopup
                                 border.color: Theme.glassBorder
+                                Rectangle {
+                                    anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                    width: 14; color: Theme.glassPopup; z: -1
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.AllButtons
+                                    hoverEnabled: true
+                                    onWheel: w => w.accepted = true
+                                }
                                 ScrollView {
+                                    id: xyScroll
                                     anchors.fill: parent; anchors.margins: 12
                                     clip: true; contentWidth: availableWidth
                                     ColumnLayout {
-                                        width: parent.width; spacing: 10
+                                        width: xyScroll.availableWidth; spacing: 10
                                         RowLayout {
                                             Layout.fillWidth: true
                                             Label { text: "XY 相图配置"; color: Theme.fg; font.bold: true; font.pixelSize: 13 }
                                             Item { Layout.fillWidth: true }
-                                            PillButton { compact: true; variant: "ghost"; implicitHeight: 24; text: "收起 ▸"; onClicked: body.xyDrawerOpen = false }
                                         }
                                         Repeater {
                                             model: [{k:"x_var", l:"X 轴变量"}, {k:"y_var", l:"Y 轴变量"}]
@@ -3249,30 +3381,19 @@ ApplicationWindow {
                                                 ThemedTextField {
                                                     Layout.fillWidth: true; readOnly: true
                                                     text: body.xyConfig[xyAxisRow.modelData.k] || ""
-                                                    placeholderText: "未选择"
+                                                    placeholderText: "未选择（点选择）"
                                                 }
                                                 PillButton {
                                                     compact: true; variant: "primary"; text: "选择"
-                                                    onClicked: xyPickMenu.popup()
-                                                    ThemedMenu {
-                                                        id: xyPickMenu
-                                                        Instantiator {
-                                                            model: [...new Set(body.available.concat(root.names))]
-                                                            delegate: ThemedMenuItem {
-                                                                required property string modelData
-                                                                text: modelData
-                                                                onTriggered: {
-                                                                    const ed = {}; ed[xyAxisRow.modelData.k] = modelData
-                                                                    body.updateXy(ed)
-                                                                }
-                                                            }
-                                                            onObjectAdded: (i, item) => xyPickMenu.insertItem(i, item)
-                                                            onObjectRemoved: (i, item) => xyPickMenu.removeItem(item)
-                                                        }
-                                                    }
+                                                    onClicked: symbolPalette.openForPick("选择 " + xyAxisRow.modelData.l, (row, dtype) => {
+                                                        root.addWatch(row, dtype)
+                                                        const ed = {}; ed[xyAxisRow.modelData.k] = row.watch_name || row.name
+                                                        body.updateXy(ed)
+                                                    })
                                                 }
                                                 PillButton {
                                                     compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "×"
+                                                    enabled: !!(body.xyConfig[xyAxisRow.modelData.k] || "")
                                                     onClicked: { const ed = {}; ed[xyAxisRow.modelData.k] = ""; body.updateXy(ed) }
                                                 }
                                             }
@@ -3304,16 +3425,17 @@ ApplicationWindow {
                                                 Layout.fillWidth: true; spacing: 6
                                                 Label { Layout.preferredWidth: 58; text: modelData.l; color: Theme.muted; font.pixelSize: 12 }
                                                 ThemedTextField {
-                                                    Layout.fillWidth: true; enabled: body.xyConfig.lock_bounds
+                                                    Layout.preferredWidth: 68
                                                     text: String(body.xyConfig[bRow.modelData.lo])
-                                                    onEditingFinished: { const v = Number(text); if (isFinite(v) && v < body.xyConfig[bRow.modelData.hi]) { const e = {}; e[bRow.modelData.lo] = v; body.updateXy(e) } }
+                                                    onEditingFinished: { const v = Number(text); if (isFinite(v) && v < body.xyConfig[bRow.modelData.hi]) { const e = {lock_bounds: true}; e[bRow.modelData.lo] = v; body.updateXy(e) } }
                                                 }
                                                 Label { text: "~"; color: Theme.muted }
                                                 ThemedTextField {
-                                                    Layout.fillWidth: true; enabled: body.xyConfig.lock_bounds
+                                                    Layout.preferredWidth: 68
                                                     text: String(body.xyConfig[bRow.modelData.hi])
-                                                    onEditingFinished: { const v = Number(text); if (isFinite(v) && v > body.xyConfig[bRow.modelData.lo]) { const e = {}; e[bRow.modelData.hi] = v; body.updateXy(e) } }
+                                                    onEditingFinished: { const v = Number(text); if (isFinite(v) && v > body.xyConfig[bRow.modelData.lo]) { const e = {lock_bounds: true}; e[bRow.modelData.hi] = v; body.updateXy(e) } }
                                                 }
+                                                Item { Layout.fillWidth: true }
                                             }
                                         }
                                         RowLayout {
@@ -3321,11 +3443,12 @@ ApplicationWindow {
                                             Label { Layout.preferredWidth: 58; text: "颜色"; color: Theme.muted; font.pixelSize: 12 }
                                             PillButton {
                                                 Layout.fillWidth: true; compact: true
+                                                leftPadding: 20
                                                 text: "轨迹颜色"
                                                 onClicked: { xyColorPicker.selectedColor = body.xyConfig.color; xyColorPicker.open() }
                                                 Rectangle {
-                                                    anchors { left: parent.left; leftMargin: 8; verticalCenter: parent.verticalCenter }
-                                                    width: 10; height: 10; radius: 5; color: body.xyConfig.color
+                                                    anchors { left: parent.left; leftMargin: 6; top: parent.top; bottom: parent.bottom; topMargin: 4; bottomMargin: 4 }
+                                                    width: 5; radius: 3; color: body.xyConfig.color
                                                 }
                                             }
                                         }
@@ -3381,29 +3504,39 @@ ApplicationWindow {
                             property bool fftDrawerOpen: false
                             PillButton {
                                 visible: body.spectrum
-                                anchors { top: parent.top; right: fftDrawer.visible ? fftDrawer.left : parent.right; topMargin: 8; rightMargin: 10 }
+                                anchors { top: parent.top; right: fftDrawer.visible ? fftDrawer.left : parent.right; topMargin: 10; rightMargin: fftDrawer.visible ? -1 : 12 }
                                 z: 20; compact: true; implicitHeight: 28
-                                text: body.fftDrawerOpen ? "收起 ▸" : "⚙ FFT"
+                                text: body.fftDrawerOpen ? "收起 ▸" : "⚙ 频谱"
                                 onClicked: body.fftDrawerOpen = !body.fftDrawerOpen
                             }
                             Rectangle {
                                 id: fftDrawer
                                 visible: body.spectrum && body.fftDrawerOpen
-                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; margins: 4 }
-                                width: Math.min(286, body.width * 0.45)
+                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                width: Math.max(220, Math.min(320, Math.max(220, body.width - 56)))
                                 z: 19; radius: 14
                                 color: Theme.glassPopup
                                 border.color: Theme.glassBorder
+                                Rectangle {
+                                    anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                    width: 14; color: Theme.glassPopup; z: -1
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.AllButtons
+                                    hoverEnabled: true
+                                    onWheel: w => w.accepted = true
+                                }
                                 ScrollView {
+                                    id: fftScroll
                                     anchors.fill: parent; anchors.margins: 12
                                     clip: true; contentWidth: availableWidth
                                     ColumnLayout {
-                                        width: parent.width; spacing: 10
+                                        width: fftScroll.availableWidth; spacing: 10
                                         RowLayout {
                                             Layout.fillWidth: true
                                             Label { text: "FFT 频谱配置"; color: Theme.fg; font.bold: true; font.pixelSize: 13 }
                                             Item { Layout.fillWidth: true }
-                                            PillButton { compact: true; variant: "ghost"; implicitHeight: 24; text: "收起 ▸"; onClicked: body.fftDrawerOpen = false }
                                         }
                                         RowLayout {
                                             Layout.fillWidth: true
@@ -3411,35 +3544,35 @@ ApplicationWindow {
                                             Item { Layout.fillWidth: true }
                                             PillButton {
                                                 compact: true; variant: "primary"; text: "+ 添加变量"
-                                                onClicked: fftAddMenu.popup()
-                                                ThemedMenu {
-                                                    id: fftAddMenu
-                                                    Instantiator {
-                                                        model: body.spectrum ? body.available.filter(n => !body.selected.includes(n)) : []
-                                                        delegate: ThemedMenuItem {
-                                                            required property string modelData
-                                                            text: modelData
-                                                            onTriggered: body.updateFft({vars: body.selected.concat([modelData])})
-                                                        }
-                                                        onObjectAdded: (i, item) => fftAddMenu.insertItem(i, item)
-                                                        onObjectRemoved: (i, item) => fftAddMenu.removeItem(item)
-                                                    }
-                                                }
+                                                onClicked: symbolPalette.openForPick("添加 FFT 分析变量", (row, dtype) => {
+                                                    root.addWatch(row, dtype)
+                                                    const wn = row.watch_name || row.name
+                                                    if (!body.selected.includes(wn)) body.updateFft({vars: body.selected.concat([wn])})
+                                                })
                                             }
+                                        }
+                                        Label {
+                                            visible: body.spectrum && body.selected.length === 0
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            color: Theme.muted
+                                            font.pixelSize: 11
+                                            text: "点击「+ 添加变量」选择分析信号"
                                         }
                                         Repeater {
                                             model: body.spectrum ? body.selected : []
                                             delegate: Rectangle {
                                                 required property string modelData
                                                 required property int index
+                                                readonly property var owner: root.watches.find(w => (w.watch_name || w.name) === modelData) || ({})
                                                 Layout.fillWidth: true; implicitHeight: 30; radius: 8
                                                 color: Theme.withAlpha(Theme.entryBg, 0.72)
                                                 border.color: Theme.withAlpha(Theme.border, 0.45)
                                                 RowLayout {
                                                     anchors { fill: parent; leftMargin: 8; rightMargin: 6 }
                                                     spacing: 6
-                                                    Rectangle { width: 8; height: 8; radius: 4; color: root.lineColors[index % root.lineColors.length] }
-                                                    Label { Layout.fillWidth: true; text: modelData; color: Theme.fg; font.pixelSize: 12; elide: Text.ElideMiddle }
+                                                    Rectangle { width: 8; height: 8; radius: 4; color: owner.color || root.lineColors[index % root.lineColors.length] }
+                                                    Label { Layout.fillWidth: true; text: modelData; color: Theme.fg; font.pixelSize: 12; elide: Text.ElideMiddle; textFormat: Text.PlainText }
                                                     PillButton {
                                                         compact: true; variant: "ghost"; implicitWidth: 22; implicitHeight: 22; leftPadding: 0; rightPadding: 0; text: "×"
                                                         onClicked: body.updateFft({vars: body.selected.filter(n => n !== modelData)})
@@ -3458,20 +3591,22 @@ ApplicationWindow {
                                             }
                                         }
                                         RowLayout {
+                                            visible: body.fftConfig.freq_mode === "手动范围"
                                             Layout.fillWidth: true; spacing: 6
                                             Label { Layout.preferredWidth: 56; text: "频段起止"; color: Theme.muted; font.pixelSize: 12 }
                                             ThemedTextField {
-                                                Layout.fillWidth: true; enabled: body.fftConfig.freq_mode === "手动范围"
+                                                Layout.preferredWidth: 64
                                                 text: String(body.fftConfig.fmin)
                                                 onEditingFinished: { const v = Number(text); if (isFinite(v) && v >= 0 && v < body.fftConfig.fmax) body.updateFft({fmin: v}) }
                                             }
                                             Label { text: "~"; color: Theme.muted }
                                             ThemedTextField {
-                                                Layout.fillWidth: true; enabled: body.fftConfig.freq_mode === "手动范围"
+                                                Layout.preferredWidth: 64
                                                 text: String(body.fftConfig.fmax)
                                                 onEditingFinished: { const v = Number(text); if (isFinite(v) && v > body.fftConfig.fmin) body.updateFft({fmax: v}) }
                                             }
                                             Label { text: "Hz"; color: Theme.muted; font.pixelSize: 11 }
+                                            Item { Layout.fillWidth: true }
                                         }
                                         RowLayout {
                                             Layout.fillWidth: true; spacing: 6
@@ -3942,6 +4077,7 @@ ApplicationWindow {
                                     width: body.width
                                     clip: true
                                     readonly property color tint: body.owners[modelData]?.color || root.lineColors[index % root.lineColors.length]
+                                    onTintChanged: attach(root.recording, tint)
                                     Component.onCompleted: {
                                         setStyle(body.style)
                                         setLineWidth(Theme.waveLineWidth)
@@ -4392,9 +4528,9 @@ ApplicationWindow {
                                     const ctx=getContext("2d")
                                     ctx.clearRect(0,0,width,height)
                                     // 1:1 replica of Python live_debug/qt_pose.py::PoseCanvasWidget::paintEvent (Screenshot 6)
-                                    const xLo = Number(body.stateData.xmin ?? -1.4), xHi = Number(body.stateData.xmax ?? 1.4)
-                                    const yLo = Number(body.stateData.ymin ?? -0.7), yHi = Number(body.stateData.ymax ?? 0.7)
-                                    const zLo = Number(body.stateData.zmin ?? -0.7), zHi = Number(body.stateData.zmax ?? 0.7)
+                                    const xLo = Number(body.poseBounds.xmin ?? body.stateData.xmin ?? -1.4), xHi = Number(body.poseBounds.xmax ?? body.stateData.xmax ?? 1.4)
+                                    const yLo = Number(body.poseBounds.ymin ?? body.stateData.ymin ?? -0.7), yHi = Number(body.poseBounds.ymax ?? body.stateData.ymax ?? 0.7)
+                                    const zLo = Number(body.poseBounds.zmin ?? body.stateData.zmin ?? -0.7), zHi = Number(body.poseBounds.zmax ?? body.stateData.zmax ?? 0.7)
                                     const axMid = [(xLo + xHi) / 2, (yLo + yHi) / 2, (zLo + zHi) / 2]
                                     const span = Math.max(xHi - xLo, yHi - yLo, zHi - zLo) || 2.8
                                     const visW = poseDrawer.visible ? Math.max(240, width - poseDrawer.width) : width
@@ -4637,17 +4773,43 @@ ApplicationWindow {
                             // Collapsible right frosted drawer for 3D Pose ("3D 姿态配置", Screenshots 6 & 16)
                             property bool poseDrawerOpen: false
                             property int poseSlot: 0
+                            property var poseBounds: ({})
                             readonly property var poseObjectsList: panel.poseEdits ?? body.stateData.pose_objects ?? []
                             readonly property var poseCurObj: poseObjectsList[Math.min(poseSlot, Math.max(0, poseObjectsList.length - 1))] || ({})
                             function editPoseObj(key, val) {
                                 const objs = poseObjectsList.slice()
-                                if (!objs.length) return
+                                if (!objs.length) {
+                                    objs.push({mode: "四元数 (wxyz)", model: "正方体", fill: "实心", size: "0.5", trail: "1.0"})
+                                    body.poseSlot = 0
+                                }
                                 const idx = Math.min(poseSlot, objs.length - 1)
                                 const next = Object.assign({}, objs[idx])
                                 next[key] = val
                                 objs[idx] = next
+                                // Auto-watch selected ELF variable if not yet in root.watches (1:1 Python PoseView)
+                                const varKeys = ["q","qw","qx","qy","qz","e","roll","yaw","pitch","r9","m4","px","py","pz"]
+                                if (varKeys.includes(key) && val && !root.watches.some(w => (w.watch_name || w.name) === val)) {
+                                    const sym = (root.liveSymbols || []).find(s => (s.watch_name || s.name) === val)
+                                    if (sym) {
+                                        const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(sym.dtype) ? sym.dtype : "f32"
+                                        root.addWatch(sym, dt)
+                                    }
+                                }
                                 panel.updatePose(objs)
                                 if (key === "file" || key === "model" || key === "max_tris") stage.reloadMeshes()
+                                scene.requestPaint()
+                            }
+                            function editPoseBound(key, val, otherKey, isLo, dOther) {
+                                const v = Number(val)
+                                if (!isFinite(v)) return
+                                const other = Number(body.poseBounds[otherKey] ?? body.stateData[otherKey] ?? dOther)
+                                if ((isLo && v >= other) || (!isLo && v <= other)) return
+                                const next = Object.assign({}, body.poseBounds)
+                                next[key] = v
+                                body.poseBounds = next
+                                panel.poseBoundsEdits = next
+                                stage.dirty = true
+                                scene.requestPaint()
                             }
                             ThemedFileDialog {
                                 id: poseDrawerMeshPicker
@@ -4664,7 +4826,7 @@ ApplicationWindow {
                             }
                             PillButton {
                                 visible: body.pose
-                                anchors { top: parent.top; right: poseDrawer.visible ? poseDrawer.left : parent.right; topMargin: 8; rightMargin: 10 }
+                                anchors { top: parent.top; right: poseDrawer.visible ? poseDrawer.left : parent.right; topMargin: 10; rightMargin: poseDrawer.visible ? -1 : 12 }
                                 z: 20; compact: true; implicitHeight: 28
                                 text: body.poseDrawerOpen ? "收起 ▸" : "⚙ 姿态"
                                 onClicked: body.poseDrawerOpen = !body.poseDrawerOpen
@@ -4672,21 +4834,35 @@ ApplicationWindow {
                             Rectangle {
                                 id: poseDrawer
                                 visible: body.pose && body.poseDrawerOpen
-                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; margins: 4 }
-                                width: Math.min(298, body.width * 0.45)
+                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                width: Math.max(220, Math.min(340, Math.max(220, body.width - 56)))
                                 z: 19; radius: 14
                                 color: Theme.glassPopup
                                 border.color: Theme.glassBorder
+                                Rectangle {
+                                    anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                    width: 14; color: Theme.glassPopup; z: -1
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.AllButtons
+                                    hoverEnabled: true
+                                    onWheel: w => w.accepted = true
+                                }
                                 ScrollView {
+                                    id: poseScroll
                                     anchors.fill: parent; anchors.margins: 12
                                     clip: true; contentWidth: availableWidth
                                     ColumnLayout {
-                                        width: parent.width; spacing: 9
+                                        width: poseScroll.availableWidth; spacing: 9
                                         RowLayout {
                                             Layout.fillWidth: true
                                             Label { text: "3D 姿态配置"; color: Theme.fg; font.bold: true; font.pixelSize: 13 }
                                             Item { Layout.fillWidth: true }
-                                            PillButton { compact: true; variant: "ghost"; implicitHeight: 24; text: "收起 ▸"; onClicked: body.poseDrawerOpen = false }
+                                            PillButton {
+                                                compact: true; variant: "ghost"; implicitHeight: 24; text: "重置视角"
+                                                onClicked: { scene.az = -60; scene.el = 25; scene.zoom = 1; scene.panX = 0; scene.panY = 0; panel.storeCamera(); scene.requestPaint() }
+                                            }
                                         }
                                         // 对象 [物体 1 ▾] + -
                                         RowLayout {
@@ -4749,6 +4925,7 @@ ApplicationWindow {
                                             }
                                             ThemedComboBox {
                                                 Layout.preferredWidth: 74
+                                                popupMinWidth: 74
                                                 model: ["实心", "边框"]
                                                 currentIndex: body.poseCurObj.fill === "边框" ? 1 : 0
                                                 onActivated: i => body.editPoseObj("fill", model[i])
@@ -4757,9 +4934,15 @@ ApplicationWindow {
                                         RowLayout {
                                             visible: body.poseCurObj.model === "文件"
                                             Layout.fillWidth: true; spacing: 6
-                                            Item { Layout.preferredWidth: 52; height: 1 }
-                                            PillButton { compact: true; text: "选择 3MF/STL…"; onClicked: poseDrawerMeshPicker.open() }
-                                            Label { Layout.fillWidth: true; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: 11; text: body.poseCurObj.file ? body.poseCurObj.file.split(/[\\/]/).pop() : "未选择" }
+                                            Label { Layout.preferredWidth: 52; text: "网格"; color: Theme.muted; font.pixelSize: 12 }
+                                            PillButton { compact: true; text: "浏览…"; onClicked: poseDrawerMeshPicker.open() }
+                                            Label { Layout.fillWidth: true; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: 11; text: body.poseCurObj.file ? body.poseCurObj.file.split(/[\\/]/).pop() : "未选" }
+                                            ThemedSpinBox {
+                                                Layout.preferredWidth: 88
+                                                from: 500; to: 30000; stepSize: 1000; decimals: 0
+                                                value: Number(body.poseCurObj.max_tris || 8000)
+                                                onValueEdited: v => body.editPoseObj("max_tris", String(Math.round(v)))
+                                            }
                                         }
                                         // 姿态源
                                         RowLayout {
@@ -4778,13 +4961,23 @@ ApplicationWindow {
                                             RowLayout {
                                                 id: pfRow
                                                 required property string modelData
-                                                Layout.fillWidth: true; spacing: 6
+                                                Layout.fillWidth: true; spacing: 4
                                                 Label { Layout.preferredWidth: 52; text: modelData === "q" ? "wxyz" : (poseDialog.labels[modelData] || modelData); color: Theme.muted; font.pixelSize: 12 }
                                                 ThemedComboBox {
                                                     Layout.fillWidth: true
-                                                    model: [...new Set(["", body.poseCurObj[pfRow.modelData] || ""].concat(poseDialog.choices(pfRow.modelData)))]
+                                                    editable: true
+                                                    model: [...new Set(["", body.poseCurObj[pfRow.modelData] || ""].concat(poseDialog.drawerChoices(pfRow.modelData)))]
                                                     currentIndex: Math.max(0, model.indexOf(body.poseCurObj[pfRow.modelData] || ""))
-                                                    onActivated: i => body.editPoseObj(pfRow.modelData, model[i])
+                                                    editText: body.poseCurObj[pfRow.modelData] || ""
+                                                    onCommitted: txt => body.editPoseObj(pfRow.modelData, txt.trim())
+                                                }
+                                                PillButton {
+                                                    compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "…"
+                                                    ToolTip.visible: hovered; ToolTip.text: "从变量索引选择"
+                                                    onClicked: symbolPalette.openForPick("选择 3D " + (pfRow.modelData === "q" ? "wxyz" : (poseDialog.labels[pfRow.modelData] || pfRow.modelData)), (row, dtype) => {
+                                                        root.addWatch(row, dtype)
+                                                        body.editPoseObj(pfRow.modelData, row.watch_name || row.name)
+                                                    })
                                                 }
                                             }
                                         }
@@ -4794,21 +4987,31 @@ ApplicationWindow {
                                             RowLayout {
                                                 id: xyzRow
                                                 required property var modelData
-                                                Layout.fillWidth: true; spacing: 6
-                                                Label { Layout.preferredWidth: 38; text: modelData.l; color: Theme.muted; font.pixelSize: 12 }
+                                                Layout.fillWidth: true; spacing: 4
+                                                Label { Layout.preferredWidth: 36; text: modelData.l; color: Theme.muted; font.pixelSize: 12 }
                                                 Label { Layout.preferredWidth: 12; text: modelData.sub; color: Theme.muted; font.pixelSize: 11 }
                                                 ThemedComboBox {
                                                     Layout.fillWidth: true
-                                                    model: [...new Set(["", body.poseCurObj[xyzRow.modelData.k] || ""].concat(poseDialog.scalars))]
+                                                    editable: true
+                                                    model: [...new Set(["", body.poseCurObj[xyzRow.modelData.k] || ""].concat(poseDialog.drawerChoices(xyzRow.modelData.k)))]
                                                     currentIndex: Math.max(0, model.indexOf(body.poseCurObj[xyzRow.modelData.k] || ""))
-                                                    onActivated: i => body.editPoseObj(xyzRow.modelData.k, model[i])
+                                                    editText: body.poseCurObj[xyzRow.modelData.k] || ""
+                                                    onCommitted: txt => body.editPoseObj(xyzRow.modelData.k, txt.trim())
+                                                }
+                                                PillButton {
+                                                    compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "…"
+                                                    ToolTip.visible: hovered; ToolTip.text: "从变量索引选择"
+                                                    onClicked: symbolPalette.openForPick("选择位置 " + xyzRow.modelData.sub, (row, dtype) => {
+                                                        root.addWatch(row, dtype)
+                                                        body.editPoseObj(xyzRow.modelData.k, row.watch_name || row.name)
+                                                    })
                                                 }
                                             }
                                         }
                                         // 比例 尺寸 & 轨迹
                                         RowLayout {
                                             Layout.fillWidth: true; spacing: 6
-                                            Label { Layout.preferredWidth: 36; text: "比例"; color: Theme.muted; font.pixelSize: 12 }
+                                            Label { Layout.preferredWidth: 34; text: "比例"; color: Theme.muted; font.pixelSize: 12 }
                                             Label { text: "尺寸"; color: Theme.muted; font.pixelSize: 11 }
                                             ThemedSpinBox {
                                                 Layout.fillWidth: true; from: 0.02; to: 100; stepSize: 0.1; decimals: 2
@@ -4822,19 +5025,35 @@ ApplicationWindow {
                                                 onValueEdited: v => body.editPoseObj("trail", String(v))
                                             }
                                         }
-                                        // 着色
+                                        // 着色 (left-click pick, right-click reset to auto — 1:1 Python)
                                         RowLayout {
                                             Layout.fillWidth: true; spacing: 6
                                             Label { Layout.preferredWidth: 52; text: "着色"; color: Theme.muted; font.pixelSize: 12 }
                                             PillButton {
                                                 Layout.fillWidth: true; compact: true
-                                                text: body.poseCurObj.color ? "物体颜色" : "物体颜色 (自动)"
+                                                leftPadding: body.poseCurObj.color ? 18 : 10
+                                                text: body.poseCurObj.color ? ("● " + body.poseCurObj.color) : "物体颜色 (自动)"
+                                                ToolTip.visible: hovered; ToolTip.text: "左键选色，右键恢复自动"
                                                 onClicked: { poseDrawerColorPicker.key = "color"; poseDrawerColorPicker.open() }
+                                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: body.editPoseObj("color", "") }
+                                                Rectangle {
+                                                    visible: !!body.poseCurObj.color
+                                                    anchors { left: parent.left; leftMargin: 6; top: parent.top; bottom: parent.bottom; topMargin: 4; bottomMargin: 4 }
+                                                    width: 4; radius: 2; color: body.poseCurObj.color || "transparent"
+                                                }
                                             }
                                             PillButton {
                                                 Layout.fillWidth: true; compact: true
-                                                text: body.poseCurObj.trail_color ? "轨迹颜色" : "轨迹颜色 (自动)"
+                                                leftPadding: body.poseCurObj.trail_color ? 18 : 10
+                                                text: body.poseCurObj.trail_color ? ("● " + body.poseCurObj.trail_color) : "轨迹颜色 (自动)"
+                                                ToolTip.visible: hovered; ToolTip.text: "左键选色，右键恢复自动"
                                                 onClicked: { poseDrawerColorPicker.key = "trail_color"; poseDrawerColorPicker.open() }
+                                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: body.editPoseObj("trail_color", "") }
+                                                Rectangle {
+                                                    visible: !!body.poseCurObj.trail_color
+                                                    anchors { left: parent.left; leftMargin: 6; top: parent.top; bottom: parent.bottom; topMargin: 4; bottomMargin: 4 }
+                                                    width: 4; radius: 2; color: body.poseCurObj.trail_color || "transparent"
+                                                }
                                             }
                                         }
                                         // X 域 / Y 域 / Z 域
@@ -4850,16 +5069,17 @@ ApplicationWindow {
                                                 Layout.fillWidth: true; spacing: 6
                                                 Label { Layout.preferredWidth: 52; text: modelData.l; color: Theme.muted; font.pixelSize: 12 }
                                                 ThemedTextField {
-                                                    Layout.fillWidth: true
-                                                    text: String(body.stateData[domRow.modelData.lo] ?? domRow.modelData.dlo)
-                                                    onEditingFinished: { const v = Number(text); if (isFinite(v)) { body.stateData[domRow.modelData.lo] = v; scene.requestPaint() } }
+                                                    Layout.preferredWidth: 66
+                                                    text: String(body.poseBounds[domRow.modelData.lo] ?? body.stateData[domRow.modelData.lo] ?? domRow.modelData.dlo)
+                                                    onEditingFinished: body.editPoseBound(domRow.modelData.lo, text, domRow.modelData.hi, true, domRow.modelData.dhi)
                                                 }
                                                 Label { text: "~"; color: Theme.muted }
                                                 ThemedTextField {
-                                                    Layout.fillWidth: true
-                                                    text: String(body.stateData[domRow.modelData.hi] ?? domRow.modelData.dhi)
-                                                    onEditingFinished: { const v = Number(text); if (isFinite(v)) { body.stateData[domRow.modelData.hi] = v; scene.requestPaint() } }
+                                                    Layout.preferredWidth: 66
+                                                    text: String(body.poseBounds[domRow.modelData.hi] ?? body.stateData[domRow.modelData.hi] ?? domRow.modelData.dhi)
+                                                    onEditingFinished: body.editPoseBound(domRow.modelData.hi, text, domRow.modelData.lo, false, domRow.modelData.dlo)
                                                 }
+                                                Item { Layout.fillWidth: true }
                                             }
                                         }
                                     }
@@ -4867,9 +5087,20 @@ ApplicationWindow {
                             }
                             // Floating top-right "⚙ 波形" / "收起 ▸" toggle & collapsible right frosted drawer ("波形窗口设置", Screenshot 4)
                             property bool waveDrawerOpen: false
+                            Dialogs.ColorDialog {
+                                id: waveVarColorPicker
+                                property string targetName: ""
+                                title: "通道颜色: " + targetName
+                                onAccepted: {
+                                    if (!targetName) return
+                                    const hex = selectedColor.toString()
+                                    root.watches = root.watches.map(w => (w.watch_name || w.name) === targetName ? Object.assign({}, w, {color: hex}) : w)
+                                    ++root.tick
+                                }
+                            }
                             PillButton {
                                 visible: body.wave
-                                anchors { top: parent.top; right: waveDrawer.visible ? waveDrawer.left : parent.right; topMargin: 8; rightMargin: 10 }
+                                anchors { top: parent.top; right: waveDrawer.visible ? waveDrawer.left : parent.right; topMargin: 10; rightMargin: waveDrawer.visible ? -1 : 12 }
                                 z: 20
                                 compact: true
                                 implicitHeight: 28
@@ -4879,54 +5110,57 @@ ApplicationWindow {
                             Rectangle {
                                 id: waveDrawer
                                 visible: body.wave && body.waveDrawerOpen
-                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; margins: 4 }
-                                width: Math.min(296, body.width * 0.46)
+                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                width: Math.max(220, Math.min(340, Math.max(220, body.width - 56)))
                                 z: 19
                                 radius: 14
                                 color: Theme.glassPopup
                                 border.color: Theme.glassBorder
+                                Rectangle {
+                                    anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                    width: 14; color: Theme.glassPopup; z: -1
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.AllButtons
+                                    hoverEnabled: true
+                                    onWheel: w => w.accepted = true
+                                }
                                 ScrollView {
+                                    id: waveScroll
                                     anchors.fill: parent
                                     anchors.margins: 12
                                     clip: true
                                     contentWidth: availableWidth
                                     ColumnLayout {
-                                        width: parent.width
+                                        width: waveScroll.availableWidth
                                         spacing: 10
                                         RowLayout {
                                             Layout.fillWidth: true
                                             Label { text: "波形窗口设置"; color: Theme.fg; font.bold: true; font.pixelSize: 13 }
                                             Item { Layout.fillWidth: true }
-                                            PillButton { compact: true; variant: "ghost"; implicitHeight: 24; text: "收起 ▸"; onClicked: body.waveDrawerOpen = false }
                                         }
-                                        // 窗口变量 + blue "+ 添加变量"
+                                        // 窗口变量 + blue "+ 添加变量" (directly opens SymbolPaletteDialog — 1:1 Python)
                                         RowLayout {
                                             Layout.fillWidth: true
                                             Label { text: "窗口变量"; color: Theme.muted; font.pixelSize: 12 }
                                             Item { Layout.fillWidth: true }
                                             PillButton {
                                                 compact: true; variant: "primary"; text: "+ 添加变量"
-                                                onClicked: {
-                                                    const avail = body.available.filter(n => !body.groups.includes(n))
-                                                    if (avail.length > 0) waveAddMenu.popup()
-                                                    else symbolPalette.open()
-                                                }
-                                                ThemedMenu {
-                                                    id: waveAddMenu
-                                                    Instantiator {
-                                                        model: body.wave ? body.available.filter(n => !body.groups.includes(n)) : []
-                                                        delegate: ThemedMenuItem {
-                                                            required property string modelData
-                                                            text: modelData
-                                                            onTriggered: body.configure(body.panes, body.selected.concat([modelData]), (n, i, p) => p)
-                                                        }
-                                                        onObjectAdded: (i, item) => waveAddMenu.insertItem(i, item)
-                                                        onObjectRemoved: (i, item) => waveAddMenu.removeItem(item)
-                                                    }
-                                                    ThemedMenuSeparator {}
-                                                    ThemedMenuItem { text: "打开变量索引 (Ctrl+K)…"; onTriggered: symbolPalette.open() }
-                                                }
+                                                onClicked: symbolPalette.openForPick("添加波形观测变量", (row, dtype) => {
+                                                    root.addWatch(row, dtype)
+                                                    const wn = row.watch_name || row.name
+                                                    panel.autoIncludeVar(wn)
+                                                })
                                             }
+                                        }
+                                        Label {
+                                            visible: body.wave && body.groups.length === 0
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            color: Theme.muted
+                                            font.pixelSize: 11
+                                            text: "点击「+ 添加变量」或按 Ctrl+K 添加观测变量"
                                         }
                                         // Per-variable pill cards ("● VQF_INS.Yaw | [图1 ▾] | 归 | ×", Screenshot 4)
                                         Repeater {
@@ -4935,7 +5169,7 @@ ApplicationWindow {
                                                 id: varCard
                                                 required property string modelData
                                                 required property int index
-                                                readonly property var owner: body.owners.find(w => w.name === modelData) || ({})
+                                                readonly property var owner: body.owners.find(w => (w.watch_name || w.name) === modelData) || ({})
                                                 readonly property bool isNorm: body.normalized(owner)
                                                 Layout.fillWidth: true
                                                 implicitHeight: 34
@@ -4946,8 +5180,17 @@ ApplicationWindow {
                                                     anchors { fill: parent; leftMargin: 8; rightMargin: 6 }
                                                     spacing: 5
                                                     Rectangle {
-                                                        width: 9; height: 9; radius: 5
+                                                        width: 11; height: 11; radius: 6
                                                         color: varCard.owner.color || root.lineColors[index % root.lineColors.length]
+                                                        MouseArea {
+                                                            anchors.fill: parent; anchors.margins: -4
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: {
+                                                                waveVarColorPicker.targetName = varCard.modelData
+                                                                waveVarColorPicker.selectedColor = parent.color
+                                                                waveVarColorPicker.open()
+                                                            }
+                                                        }
                                                     }
                                                     Label {
                                                         Layout.fillWidth: true
@@ -4959,6 +5202,7 @@ ApplicationWindow {
                                                     }
                                                     ThemedComboBox {
                                                         Layout.preferredWidth: 66
+                                                        popupMinWidth: 72
                                                         implicitHeight: 24
                                                         model: Array.from({length: body.panes}, (_, k) => "图" + (k + 1))
                                                         currentIndex: body.paneFor(modelData)
@@ -5015,9 +5259,31 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 model: ["当前Y", "全局Y", "锁定Y"]
                                                 currentIndex: Math.max(0, model.indexOf(body.yMode))
-                                                onActivated: i => {
-                                                    if (model[i] === "锁定Y") limitsDialog.open()
-                                                    else body.editAxis({yscale_mode: model[i]})
+                                                onActivated: i => body.editAxis({yscale_mode: model[i]})
+                                            }
+                                        }
+                                        // Inline ymin / ymax when 锁定Y (1:1 Python qt_wave.py)
+                                        RowLayout {
+                                            visible: body.yMode === "锁定Y"
+                                            Layout.fillWidth: true; spacing: 6
+                                            Item { Layout.preferredWidth: 48; height: 1 }
+                                            ThemedTextField {
+                                                Layout.fillWidth: true
+                                                placeholderText: "min"
+                                                text: String(body.lower)
+                                                onEditingFinished: {
+                                                    const v = Number(text)
+                                                    if (isFinite(v) && v < body.upper) body.editAxis({yscale_mode: "锁定Y", ymin_custom: v})
+                                                }
+                                            }
+                                            Label { text: "~"; color: Theme.muted }
+                                            ThemedTextField {
+                                                Layout.fillWidth: true
+                                                placeholderText: "max"
+                                                text: String(body.upper)
+                                                onEditingFinished: {
+                                                    const v = Number(text)
+                                                    if (isFinite(v) && v > body.lower) body.editAxis({yscale_mode: "锁定Y", ymax_custom: v})
                                                 }
                                             }
                                         }
@@ -5314,7 +5580,7 @@ ApplicationWindow {
                     }
                     onImportCsvRequested: csvImportDialog.open()
                     onExportCsvRequested: {
-                        if (root.live && root.recording.isLive()) recordBtn.clicked()
+                        if (root.connected) recordBtn.clicked()
                         else historyDialog.open()
                     }
                     onPositionCommitted: (hx, hy, col) => {
@@ -5383,7 +5649,7 @@ ApplicationWindow {
                         ToolTip.text: valueHover.hovered ? root.valueText(modelData,watchRow.samples,false) : ""
                     }
                     PillButton {
-                        visible: tabs.currentIndex === 0 && root.recording.isHardware() && writeUnlockBox.checked &&
+                        visible: tabs.currentIndex === 0 && root.isHardware && writeUnlockBox.checked &&
                                  !modelData.is_struct && Number(modelData.count || 1) === 1
                         compact: true
                         variant: "danger"

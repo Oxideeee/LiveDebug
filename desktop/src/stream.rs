@@ -34,6 +34,7 @@ pub enum ProbeOp {
 
 enum Command {
     Run(u64),
+    SwapGeneration(u64),
     Stop,
     StopAndConfirm,
     Pause,
@@ -59,6 +60,13 @@ impl Stream {
         sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
         poll_ms: f64,
     ) -> Self {
+        Self::spawn_paced_with_start(sample, poll_ms, true)
+    }
+    pub fn spawn_paced_with_start(
+        sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
+        poll_ms: f64,
+        start_running: bool,
+    ) -> Self {
         Self::worker_with_ops(
             sample,
             |op| match op {
@@ -78,6 +86,7 @@ impl Stream {
             true,
             false,
             poll_ms.clamp(0.2, 5000.0),
+            start_running,
         )
     }
     #[allow(dead_code)]
@@ -101,20 +110,37 @@ impl Stream {
             false,
             false,
             0.0,
+            true,
         )
     }
     pub fn hardware_unpaced(
         sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
         on_op: impl FnMut(ProbeOp) + Send + 'static,
     ) -> Self {
-        Self::worker_with_ops(sample, on_op, false, true, 0.0)
+        Self::worker_with_ops(sample, on_op, false, true, 0.0, true)
     }
+    #[allow(dead_code)]
     pub fn hardware_paced(
         sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
         on_op: impl FnMut(ProbeOp) + Send + 'static,
         poll_ms: f64,
     ) -> Self {
-        Self::worker_with_ops(sample, on_op, poll_ms > 0.0, true, poll_ms.clamp(0.0, 5000.0))
+        Self::hardware_paced_with_start(sample, on_op, poll_ms, true)
+    }
+    pub fn hardware_paced_with_start(
+        sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
+        on_op: impl FnMut(ProbeOp) + Send + 'static,
+        poll_ms: f64,
+        start_running: bool,
+    ) -> Self {
+        Self::worker_with_ops(
+            sample,
+            on_op,
+            poll_ms > 0.0,
+            true,
+            poll_ms.clamp(0.0, 5000.0),
+            start_running,
+        )
     }
     fn worker_with_ops(
         mut sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
@@ -122,11 +148,12 @@ impl Stream {
         paced: bool,
         hardware: bool,
         poll_ms: f64,
+        start_running: bool,
     ) -> Self {
         let (commands, control) = mpsc::channel::<Command>();
         let (tx, frames) = mpsc::sync_channel(2048);
         let worker = thread::spawn(move || {
-            let mut generation = 1u64;
+            let mut generation = if start_running { 1u64 } else { 0u64 };
             let mut paused = false;
             let mut paused_at: Option<Instant> = None;
             let mut paused_total = Duration::ZERO;
@@ -148,6 +175,9 @@ impl Stream {
                         paused_at = None;
                         paused_total = Duration::ZERO;
                         start = Instant::now();
+                    }
+                    Some(Command::SwapGeneration(id)) => {
+                        generation = id;
                     }
                     Some(Command::Stop) => {
                         generation = 0;
@@ -200,8 +230,21 @@ impl Stream {
                     (generation, ts, y)
                 });
                 let failed = frame.is_err();
-                if tx.send(frame).is_err() || failed {
-                    break;
+                match tx.try_send(frame) {
+                    Ok(()) => {
+                        if failed {
+                            break;
+                        }
+                    }
+                    Err(mpsc::TrySendError::Full(err_frame)) => {
+                        // Never block the probe worker thread on a full UI queue, or side-channel
+                        // Stop/Pause/Reset/ReadMem commands would time out.
+                        if failed {
+                            let _ = tx.send(err_frame);
+                            break;
+                        }
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => break,
                 }
                 if paced && poll_ms > 0.0 {
                     let period = Duration::from_secs_f64(poll_ms / 1000.0);
@@ -218,13 +261,18 @@ impl Stream {
             commands,
             worker: Some(worker),
             generation: 1,
-            running: true,
+            running: start_running,
             paused: false,
             hardware,
             error: String::new(),
         }
     }
     pub fn set_running(&mut self, run: bool) {
+        if self.hardware && self.paused {
+            let _ = self.resume();
+            let _ = self.commands.send(Command::Unpause);
+            self.paused = false;
+        }
         if self.running == run || !self.error.is_empty() {
             return;
         }
@@ -236,6 +284,18 @@ impl Stream {
         } else {
             Command::Stop
         });
+        while self.frames.try_recv().is_ok() {}
+    }
+    /// Bump generation without resetting the session timestamp clock (used when hot-swapping watches).
+    pub fn swap_generation(&mut self) {
+        if !self.error.is_empty() {
+            return;
+        }
+        self.generation += 1;
+        if self.running {
+            let _ = self.commands.send(Command::SwapGeneration(self.generation));
+        }
+        while self.frames.try_recv().is_ok() {}
     }
     pub fn stop_and_confirm(&mut self) {
         self.generation += 1;
@@ -297,13 +357,28 @@ impl Stream {
         rx.recv_timeout(Duration::from_secs(2))
             .map_err(|_| "probe resume timeout".to_owned())?
     }
-    pub fn reset(&self, halt: bool) -> Result<(), String> {
+    pub fn reset(&mut self, halt: bool) -> Result<(), String> {
+        if halt && !self.paused {
+            let _ = self.commands.send(Command::Pause);
+        }
         let (tx, rx) = mpsc::channel();
         self.commands
             .send(Command::Op(ProbeOp::Reset { halt, reply: tx }))
             .map_err(|_| "probe worker stopped".to_owned())?;
-        rx.recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "probe reset timeout".to_owned())?
+        let res = rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "probe reset timeout".to_owned())?;
+        if res.is_ok() {
+            if halt {
+                self.paused = true;
+            } else if self.paused {
+                let _ = self.commands.send(Command::Unpause);
+                self.paused = false;
+            }
+        } else if halt && !self.paused {
+            let _ = self.commands.send(Command::Unpause);
+        }
+        res
     }
     pub fn read_core_regs(&self) -> Result<Vec<(String, u32)>, String> {
         let (tx, rx) = mpsc::channel();

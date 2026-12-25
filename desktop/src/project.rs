@@ -611,6 +611,20 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     window["state"][key] = camera[key].clone();
                 }
             }
+            if let Some(bounds) = entry["poseBounds"].as_object() {
+                if window["kind"] != "pose" || !window["state"].is_object() {
+                    return Err("invalid pose bounds".into());
+                }
+                for (key, v) in bounds {
+                    if matches!(
+                        key.as_str(),
+                        "xmin" | "xmax" | "ymin" | "ymax" | "zmin" | "zmax"
+                    ) && v.as_f64().is_some_and(f64::is_finite)
+                    {
+                        window["state"][key] = v.clone();
+                    }
+                }
+            }
             for key in ["snap_zone", "float_rect", "active", "minimized"] {
                 window[key] = entry[key].clone();
             }

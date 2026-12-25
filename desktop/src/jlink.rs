@@ -356,6 +356,7 @@ pub fn connect_dynamic(
     speed_khz: u32,
     poll_ms: f64,
     adaptive_pace: bool,
+    start_running: bool,
 ) -> Result<Stream, String> {
     let sn = serial
         .trim()
@@ -363,7 +364,6 @@ pub fn connect_dynamic(
         .ok()
         .filter(|s| *s > 0)
         .ok_or_else(|| "需要有效的 J-Link USB 序列号".to_owned())?;
-    ACTIVE_JLINK_SERIAL.store(sn, Ordering::Relaxed);
     let dev = sanitize_device(device);
     let khz = speed_khz.clamp(100, 50000);
     // Open synchronously before returning so connection errors surface immediately in the UI.
@@ -376,7 +376,7 @@ pub fn connect_dynamic(
     } else {
         poll_ms.clamp(0.1, 5000.0)
     };
-    Ok(Stream::hardware_paced(
+    Ok(Stream::hardware_paced_with_start(
         move |_| {
             let mut p = plan.lock().unwrap();
             if p.regions.is_empty() {
@@ -392,6 +392,7 @@ pub fn connect_dynamic(
             link.handle_op(op);
         },
         effective_poll_ms,
+        start_running,
     ))
 }
 
