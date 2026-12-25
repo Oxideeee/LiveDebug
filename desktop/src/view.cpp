@@ -497,6 +497,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedComboBox.qml")), "LiveDebug", 1, 0, "ThemedComboBox");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedTextField.qml")), "LiveDebug", 1, 0, "ThemedTextField");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedSpinBox.qml")), "LiveDebug", 1, 0, "ThemedSpinBox");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedSlider.qml")), "LiveDebug", 1, 0, "ThemedSlider");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedFileDialog.qml")), "LiveDebug", 1, 0, "ThemedFileDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TargetPopover.qml")), "LiveDebug", 1, 0, "TargetPopover");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
@@ -704,6 +705,37 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                 QMetaObject::invokeMethod(window, "exerciseTheme", Q_RETURN_ARG(QVariant, ok));
                 qInfo() << "Theme settings verified:" << ok.toBool();
                 if (!ok.toBool()) return QCoreApplication::exit(1);
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_AUDIT_DIR")) {
+                const auto dir = qEnvironmentVariable("LIVEDEBUG_SMOKE_AUDIT_DIR");
+                window->resize(1440, 900);
+                const QStringList views{
+                    "00_empty", "01_target", "02_filedlg", "04_wave_drawer",
+                    "05_symbol_palette", "06_pose3d_drawer", "07_xy_drawer",
+                    "08_fft_drawer", "09_svd", "10_mem", "11_aibridge",
+                    "12_settings_theme", "13_settings_bg", "14_settings_acq", "15_fault"
+                };
+                auto idx = std::make_shared<int>(0);
+                auto step = std::make_shared<std::function<void()>>();
+                *step = [window, dir, views, idx, step]() {
+                    if (*idx >= views.size()) {
+                        QCoreApplication::exit(0);
+                        return;
+                    }
+                    const auto name = views.at(*idx);
+                    QMetaObject::invokeMethod(window, "prepareAuditView", Q_ARG(QVariant, QVariant(name)));
+                    const int delayMs = (name == "09_svd" || name == "08_fft_drawer" || name == "15_fault") ? 450 : 220;
+                    QTimer::singleShot(delayMs, window, [window, dir, name, idx, step]() {
+                        const auto path = dir + "/" + name + ".png";
+                        const bool ok = window->grabWindow().save(path);
+                        qInfo() << "Audit captured:" << name << ok << path;
+                        if (!ok) { QCoreApplication::exit(1); return; }
+                        (*idx)++;
+                        (*step)();
+                    });
+                };
+                QTimer::singleShot(250, window, [step]() { (*step)(); });
+                return;
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_SCREENSHOT")) {
                 const auto outPath = qEnvironmentVariable("LIVEDEBUG_SMOKE_SCREENSHOT");

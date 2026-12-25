@@ -212,8 +212,9 @@ fn resolve_code_addr(index: Option<&Code>, addr: u32) -> Value {
         return json!({"addr": format!("0x{addr:08X}"), "display": format!("0x{clean:08X}")});
     };
     let mut loc = idx.resolve(addr as u64);
-    let display = loc["display"]
+    let display = loc["formatted"]
         .as_str()
+        .or_else(|| loc["display"].as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| format!("0x{clean:08X}"));

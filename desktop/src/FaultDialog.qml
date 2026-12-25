@@ -12,6 +12,8 @@ Dialog {
     width: Math.min(720, (parent?.width || 780) - 24)
     height: Math.min(580, (parent?.height || 640) - 24)
     padding: 0
+    header: Item { visible: false; height: 0 }
+    footer: Item { visible: false; height: 0 }
 
     required property QtObject backend
     required property string projectSource

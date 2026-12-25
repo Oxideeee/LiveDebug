@@ -57,8 +57,15 @@ Rectangle {
             let rest = ""
             if (sn.startsWith(pname + ".")) rest = sn.slice(pname.length + 1)
             else if (sn.startsWith(pname + "->")) rest = sn.slice(pname.length + 2)
+            else if (sn.startsWith(pname + "[")) rest = sn.slice(pname.length)
             else continue
-            if (rest.includes(".") || rest.includes("->")) continue
+            if (rest.startsWith("[")) {
+                // Direct array element like pname[0] (must not have further . or -> or [ after ])
+                if (!/^\[\d+\]$/.test(rest)) continue
+            } else {
+                // Direct struct field (must not contain nested ., ->, or [)
+                if (rest.includes(".") || rest.includes("->") || rest.includes("[")) continue
+            }
             seen[sn] = true
             out.push(s)
         }
@@ -183,8 +190,8 @@ Rectangle {
     readonly property int expandedWidth: 316
     readonly property int expandedHeight: {
         const n = flatRows.length
-        const listH = n === 0 ? 52 : Math.min(n, 14) * 30 + 8
-        return Math.min(540, 38 + listH + 34)
+        const listH = n === 0 ? 52 : Math.min(n, 14) * 30 + 12
+        return Math.min(548, 38 + listH + 40)
     }
 
     x: Math.max(8, Math.min(savedX, Math.max(8, (parent?.width || 900) - width - 8)))
@@ -347,7 +354,7 @@ Rectangle {
                         if (!hud.live) return hud.typeFormatter(w)
                         if (isRoot) {
                             const _t = hud.tick
-                            if (w.is_struct || modelData.expandable) {
+                            if (w.is_struct) {
                                 const _b = liveBucket
                                 return hud.readStructHexPreview(w)
                             }

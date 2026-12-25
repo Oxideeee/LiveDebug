@@ -120,10 +120,14 @@ Popup {
     }
 
     function formatTypeCol(row) {
-        const base = dlg.typeFormatter(row) || "u8"
+        const dt = String(row.dtype || "")
+        if (row.is_struct || dt === "struct" || dt === "union") return dt || "struct"
+        const validScalars = ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64", "bool"]
+        if (!validScalars.includes(dt)) return "u8"
+        const base = dlg.typeFormatter(row) || dt
         const sz = Number(row.size || 0)
-        const elemBytes = Number((row.dtype || "u8").slice(1)) / 8 || 1
-        const cnt = row.count ? Number(row.count) : (sz > elemBytes && !row.is_struct ? Math.floor(sz / elemBytes) : 1)
+        const elemBytes = Number(dt.slice(1)) / 8 || 1
+        const cnt = row.count ? Number(row.count) : (sz > elemBytes ? Math.floor(sz / elemBytes) : 1)
         if (cnt > 1 && !base.includes("[")) return base + "[" + cnt + "]"
         return base
     }

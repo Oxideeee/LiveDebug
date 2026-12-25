@@ -755,10 +755,11 @@ impl Recording {
                     let lr = core_regs.get("LR").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                     let msp = core_regs.get("MSP").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                     let psp = core_regs.get("PSP").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                    if (lr & 0xF000_0000) == 0xF000_0000 {
-                        let use_psp = (lr & 0x4) != 0;
-                        fpu_extended = (lr & 0x10) == 0;
-                        let sp = if use_psp { psp } else { msp };
+                    let exc_ret = (lr & 0xF000_0000) == 0xF000_0000;
+                    let use_psp = exc_ret && (lr & 0x4) != 0;
+                    fpu_extended = exc_ret && (lr & 0x10) == 0;
+                    let sp = if use_psp { psp } else { msp };
+                    if sp != 0 {
                         stack_source = if use_psp { "PSP".into() } else { "MSP".into() };
                         stack_addr = Some(sp);
                         if let Ok(frame) = stream.read_mem(sp, 32) {

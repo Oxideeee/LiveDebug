@@ -80,7 +80,7 @@ Popup {
         mockChk.checked = (pid === "mock")
         syncingProbe = false
         serialEdit.text = probeSerial
-        devEdit.text = deviceName || "STM32F407IG"
+        devBox.editText = deviceName || "STM32F407IG"
         speedSpin.value = Math.max(100, Math.min(50000, speedKhz || 4000))
         const ms = Math.max(0.1, Math.min(5000, pollMs || 0.5))
         syncingRate = true
@@ -139,7 +139,7 @@ Popup {
             const presets = Object.assign({}, (Theme.config && Theme.config.workspace_presets) || ({}))
             presets[name] = {
                 elf: elfEdit.text.trim(),
-                device: devEdit.text.trim() || "STM32F407IG",
+                device: devBox.editText.trim() || "STM32F407IG",
                 probe: mockChk.checked ? "mock" : (dlg.probeIds[probeBox.currentIndex] || "jlink"),
                 probe_serial: serialEdit.text.trim(),
                 speed: Math.round(speedSpin.value),
@@ -261,7 +261,7 @@ Popup {
                             const p = map[key]
                             if (!p) return
                             elfEdit.text = p.elf || ""
-                            devEdit.text = p.device || "STM32F407IG"
+                            devBox.editText = p.device || "STM32F407IG"
                             serialEdit.text = p.probe_serial || ""
                             speedSpin.value = p.speed || 4000
                             pollMsSpin.value = p.poll_ms || 0.5
@@ -368,21 +368,14 @@ Popup {
                     }
                 }
 
-                // 目标芯片
+                // 目标芯片 (single full-width editable dropdown matching Screenshot 1)
                 Label { text: "目标芯片"; color: Theme.muted; font.pixelSize: 12 }
-                RowLayout {
+                ThemedComboBox {
+                    id: devBox
                     Layout.fillWidth: true
-                    spacing: 6
-                    ThemedTextField {
-                        id: devEdit
-                        Layout.fillWidth: true
-                        placeholderText: "STM32F407IG"
-                    }
-                    ThemedComboBox {
-                        Layout.preferredWidth: 136
-                        model: ["常用芯片…"].concat(dlg.devicePresets)
-                        onActivated: i => { if (i > 0) devEdit.text = dlg.devicePresets[i - 1] }
-                    }
+                    editable: true
+                    model: dlg.devicePresets
+                    onActivated: i => { if (i >= 0) editText = dlg.devicePresets[i] }
                 }
 
                 // SWD 时钟
@@ -458,7 +451,7 @@ Popup {
                         const pid = mockChk.checked ? "mock" : (dlg.probeIds[probeBox.currentIndex] || "jlink")
                         dlg.targetApplied({
                             elf: elfEdit.text.trim(),
-                            device: devEdit.text.trim() || "STM32F407IG",
+                            device: devBox.editText.trim() || "STM32F407IG",
                             probe: pid,
                             probe_serial: serialEdit.text.trim(),
                             speed: Math.round(speedSpin.value),

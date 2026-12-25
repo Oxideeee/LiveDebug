@@ -477,6 +477,162 @@ ApplicationWindow {
         onSourceRequested: row => root.showSource(row)
         onManualWatchRequested: manualWatchDialog.open()
     }
+    property bool auditHoverForced: false
+    function prepareAuditView(name) {
+        targetPopover.close()
+        symbolPalette.close()
+        settingsDialog.close()
+        aiBridgeDialog.close()
+        faultDialog.close()
+        saveDialog.close()
+        root.auditHoverForced = false
+        tabs.currentIndex = 2
+        if (name === "00_empty") {
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = true
+            hudCapsule.collapsed = true
+            hudCapsule.savedX = 16; hudCapsule.savedY = 14
+            return
+        }
+        if (name === "01_target") {
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = true
+            hudCapsule.collapsed = false
+            hudCapsule.savedX = 16; hudCapsule.savedY = 140
+            targetPopover.open()
+            return
+        }
+        if (name === "02_filedlg") {
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = true
+            hudCapsule.collapsed = false
+            saveDialog.saveMode = false
+            saveDialog.title = "打开 LiveDebug 工程"
+            saveDialog.initialDir = "/home/oxide/live_debug_app"
+            saveDialog.open()
+            return
+        }
+        if (name === "04_wave_drawer") {
+            const wi = root.allWindows.findIndex(w => w.kind === "wave")
+            if (wi >= 0) {
+                for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== wi)
+                const p = panels.itemAt(wi)
+                p.zone = ""
+                p.saved = [350, 90, 1040, 700]
+                stage.activate(wi)
+                p.setDrawerOpen(true)
+            }
+            hudCapsule.collapsed = false
+            hudCapsule.savedX = 18; hudCapsule.savedY = 120
+            root.auditHoverForced = true
+            root.fraction = 0.55
+            ++root.tick
+            return
+        }
+        if (name === "05_symbol_palette") {
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = true
+            hudCapsule.collapsed = false
+            hudCapsule.savedX = 18; hudCapsule.savedY = 120
+            symbolPalette.open()
+            return
+        }
+        if (name === "06_pose3d_drawer") {
+            let pi = root.allWindows.findIndex(w => w.kind === "pose")
+            if (pi < 0) {
+                stage.addPose([{mode: "四元数 (wxyz)", q: "VQF_INS.q", model: "正方体", fill: "实心", size: "0.5", trail: "1.0"}])
+                pi = panels.count - 1
+            }
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== pi)
+            const p = panels.itemAt(pi)
+            p.zone = "full"
+            stage.activate(pi)
+            p.setDrawerOpen(true)
+            hudCapsule.collapsed = false
+            hudCapsule.savedX = 18; hudCapsule.savedY = 110
+            hudCapsule.expandedMap = ({ "VQF_INS": true })
+            ++root.tick
+            return
+        }
+        if (name === "07_xy_drawer") {
+            let xi = root.allWindows.findIndex(w => w.kind === "xy")
+            if (xi < 0) { stage.addXY(); xi = panels.count - 1 }
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== xi)
+            const p = panels.itemAt(xi)
+            p.zone = "full"
+            p.xyEdits = {x_var: "VQF_INS.Pitch", y_var: "VQF_INS.Yaw", win_secs: 18}
+            stage.activate(xi)
+            p.setDrawerOpen(true)
+            hudCapsule.collapsed = true
+            hudCapsule.savedX = 18; hudCapsule.savedY = 86
+            ++root.tick
+            return
+        }
+        if (name === "08_fft_drawer") {
+            let fi = root.allWindows.findIndex(w => w.kind === "fft")
+            if (fi < 0) { stage.addSpectrum(); fi = panels.count - 1 }
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== fi)
+            const p = panels.itemAt(fi)
+            p.zone = "full"
+            p.fftEdits = {vars: ["VQF_INS.Yaw"], win_secs: 2, freq_mode: "全频段", show_peaks: true, remove_dc: true}
+            stage.activate(fi)
+            p.setDrawerOpen(true)
+            root.auditHoverForced = true
+            p.showSpectrum()
+            hudCapsule.collapsed = true
+            hudCapsule.savedX = 18; hudCapsule.savedY = 86
+            return
+        }
+        if (name === "09_svd") {
+            let si = root.allWindows.findIndex(w => w.kind === "svd")
+            if (si < 0) { stage.addSvd(); si = panels.count - 1 }
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== si)
+            const p = panels.itemAt(si)
+            p.zone = "full"
+            stage.activate(si)
+            if (p.svdViewItem) {
+                p.svdViewItem.selectedPeriph = "GPIOA"
+                p.svdViewItem.requestLoad("/opt/SEGGER/Ozone_V326/Config/Peripherals/STM32F407IG.svd", false)
+            }
+            hudCapsule.collapsed = true
+            hudCapsule.savedX = 154; hudCapsule.savedY = 4
+            return
+        }
+        if (name === "10_mem") {
+            let mi = root.allWindows.findIndex(w => w.kind === "mem")
+            if (mi < 0) { stage.addMem(0x20007588); mi = panels.count - 1 }
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== mi)
+            const p = panels.itemAt(mi)
+            p.zone = "full"
+            stage.activate(mi)
+            if (p.memViewItem) {
+                p.memViewItem.jumpTo(0x20007588, "VQF_INS")
+                p.memViewItem.selRow = 1; p.memViewItem.selCol = 4
+                Qt.callLater(() => { if (p.memViewItem) p.memViewItem.refreshMemory() })
+            }
+            hudCapsule.collapsed = true
+            hudCapsule.savedX = 154; hudCapsule.savedY = 4
+            return
+        }
+        if (name === "11_aibridge") {
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = true
+            hudCapsule.collapsed = true
+            hudCapsule.savedX = 154; hudCapsule.savedY = 14
+            aiBridgeDialog.open()
+            return
+        }
+        if (name.startsWith("12_settings") || name.startsWith("13_settings") || name.startsWith("14_settings")) {
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = true
+            hudCapsule.collapsed = true
+            hudCapsule.savedX = 154; hudCapsule.savedY = 14
+            settingsDialog.open()
+            settingsDialog.currentTabIndex = name.startsWith("12_") ? 0 : name.startsWith("13_") ? 1 : 2
+            return
+        }
+        if (name === "15_fault") {
+            for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = true
+            hudCapsule.collapsed = true
+            hudCapsule.savedX = 154; hudCapsule.savedY = 14
+            faultDialog.open()
+            return
+        }
+    }
     function exerciseTheme() {
         const before = Theme.themeId
         settingsDialog.open()
@@ -1218,6 +1374,28 @@ ApplicationWindow {
         asynchronous: true
         cache: false
     }
+    function fmtAxisTick(v, span) {
+        if (!isFinite(v)) return "0"
+        if (Math.abs(v) < 1e-12) return "0"
+        const s = Math.max(Math.abs(span || 0), 1e-12)
+        if (Math.abs(v) >= 1e5 || (Math.abs(v) < 1e-3 && s < 1e-3)) return v.toExponential(2)
+        const dec = Math.max(0, Math.min(5, Math.ceil(-Math.log10(s / 4.0)) + 1))
+        return Number(v.toFixed(dec)).toString()
+    }
+    function drawRoundRect(c, x, y, w, h, r) {
+        const rr = Math.min(r, w / 2, h / 2)
+        c.beginPath()
+        c.moveTo(x + rr, y)
+        c.lineTo(x + w - rr, y)
+        c.quadraticCurveTo(x + w, y, x + w, y + rr)
+        c.lineTo(x + w, y + h - rr)
+        c.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+        c.lineTo(x + rr, y + h)
+        c.quadraticCurveTo(x, y + h, x, y + h - rr)
+        c.lineTo(x, y + rr)
+        c.quadraticCurveTo(x, y, x + rr, y)
+        c.closePath()
+    }
     readonly property var lineColors: ["#FFB787","#81C995","#A8C7FA","#D0BCFF","#F48FB1"]
     component SpectrumPlot: Canvas {
         id: specCanvas
@@ -1227,6 +1405,8 @@ ApplicationWindow {
         required property real maximum
         required property bool decibels
         required property bool labelPeaks
+        property real rightInset: 0
+        property bool forceHover: false
         property string hint: "需要至少 8 个有效采样点"
         property real hoverX: -1
         property bool hovering: false
@@ -1236,6 +1416,8 @@ ApplicationWindow {
         onMaximumChanged: requestPaint()
         onLabelPeaksChanged: requestPaint()
         onDecibelsChanged: requestPaint()
+        onRightInsetChanged: requestPaint()
+        onForceHoverChanged: requestPaint()
         onVisibleChanged: if (visible) requestPaint()
         onHoverXChanged: requestPaint()
         onHoveringChanged: requestPaint()
@@ -1275,8 +1457,8 @@ ApplicationWindow {
             for (const s of traces) bins(s,(f,v)=>{low=Math.min(low,v); high=Math.max(high,v)})
             if (!isFinite(high)) {c.fillText("范围内无频点",20,30); return}
             high=Math.max(high,low+1e-9)
-            const padL=56, padR=18, padT=20, padB=28
-            const pw=Math.max(10,width-padL-padR), ph=Math.max(10,height-padT-padB)
+            const padL=56, padR=Math.max(36, rightInset + 36), padT=20, padB=26
+            const pw=Math.max(40,width-padL-padR), ph=Math.max(40,height-padT-padB)
             const x=f=>padL+pw*(f-l)/(h-l)
             const y=v=>padT+ph*(high-v)/(high-low)
             c.strokeStyle=Theme.grid; c.lineWidth=1
@@ -1297,25 +1479,33 @@ ApplicationWindow {
                 let first=true
                 bins(s,(f,v)=>{if(first)c.moveTo(x(f),y(v));else c.lineTo(x(f),y(v));first=false})
                 c.stroke()
-                if (labelPeaks) for (const p of s.peaks) if (p[0]>=l && p[0]<=h) {
-                    const px=x(p[0]), py=y(p[1])
-                    c.beginPath(); c.arc(px,py,3,0,Math.PI*2); c.fill()
-                    const fStr = p[0] < 10 ? p[0].toFixed(1) : Number(p[0].toPrecision(4)).toString()
-                    const aStr = Math.abs(p[1]) < 0.001 ? p[1].toExponential(1) : Number(p[1].toPrecision(3)).toString()
-                    c.fillText(fStr+"Hz ("+aStr+(decibels?" dB":"")+")",px+6,py+4)
+                if (labelPeaks) {
+                    const usedYs = []
+                    for (const p of s.peaks) {
+                        if (p[0] < l || p[0] > h) continue
+                        const px = x(p[0]), py = y(p[1])
+                        if (usedYs.some(uy => Math.abs(uy - py) < 18)) continue
+                        usedYs.push(py)
+                        c.beginPath(); c.arc(px, py, 3, 0, Math.PI * 2); c.fill()
+                        const fStr = p[0] < 10 ? p[0].toFixed(1) : Number(p[0].toPrecision(4)).toString()
+                        const aStr = Math.abs(p[1]) < 0.001 ? p[1].toExponential(1) : Number(p[1].toPrecision(3)).toString()
+                        c.fillText(fStr+"Hz ("+aStr+(decibels?" dB":"")+")", px + 6, py + 4)
+                        if (usedYs.length >= 4) break
+                    }
                 }
             })
-            if (hovering && hoverX >= padL && hoverX <= width-padR) {
-                const hf = l + (h - l) * (hoverX - padL) / pw
+            const hx = hovering ? hoverX : (forceHover ? (padL + pw * 0.58) : -1)
+            if ((hovering || forceHover) && hx >= padL && hx <= width - padR) {
+                const hf = l + (h - l) * (hx - padL) / pw
                 c.save()
                 c.setLineDash([4, 4])
                 c.strokeStyle = Theme.withAlpha(Theme.fg, 0.55)
                 c.lineWidth = 1
-                c.beginPath(); c.moveTo(hoverX, padT); c.lineTo(hoverX, height-padB); c.stroke()
+                c.beginPath(); c.moveTo(hx, padT); c.lineTo(hx, height - padB); c.stroke()
                 c.setLineDash([])
                 const lbl = "f = " + hf.toFixed(2) + " Hz"
                 c.fillStyle = Theme.fg
-                c.fillText(lbl, Math.min(width - padR - 95, hoverX + 6), padT + 14)
+                c.fillText(lbl, Math.min(width - padR - 95, hx + 6), padT + 14)
                 c.restore()
             }
             root.spectrumDrawn=true
@@ -1547,7 +1737,7 @@ ApplicationWindow {
                     id: segWrap
                     visible: panels.count > stage.closed.length
                     implicitHeight: 34
-                    implicitWidth: Math.min(Math.max(54, chipRow.implicitWidth + 8), Math.max(120, root.width * 0.25))
+                    implicitWidth: Math.min(Math.max(54, chipRow.implicitWidth + 8), Math.max(120, root.width * 0.36))
                     radius: 17
                     color: Theme.withAlpha(Theme.entryBg, 0.85)
                     border.color: Theme.glassBorder
@@ -1616,10 +1806,11 @@ ApplicationWindow {
                     }
                 }
 
-                // Circular "+" FAB button (new component window & layout arrange)
+                // Circular "+" FAB button (soft blue tonal pill matching all 17 Python screenshots)
                 PillButton {
                     id: arrangeButton
                     compact: true
+                    highlighted: true
                     implicitWidth: 30
                     implicitHeight: 30
                     leftPadding: 0; rightPadding: 0
@@ -2038,7 +2229,7 @@ ApplicationWindow {
                     let n=1
                     while (root.allWindows.some(w=>w.win_id==="fft-"+n)) ++n
                     const first=root.profile.watch.find(w=>!w.is_struct && w.visible!==false)
-                    root.extraWindows=root.extraWindows.concat([{kind:"fft",win_id:"fft-"+n,short_tag:"频"+n,
+                    root.extraWindows=root.extraWindows.concat([{kind:"fft",win_id:"fft-"+n,short_tag:"FFT"+n,
                         title:"FFT 频谱 "+n,state:{vars:first?[first.name]:[]},float_rect:[34,24,660,410]}])
                     panelRows.append({slot:i})
                     activate(i)
@@ -2122,6 +2313,12 @@ ApplicationWindow {
                         readonly property var memViewItem: memLoader.item
                         property var rttEdits: null
                         readonly property var rttViewItem: rttLoader.item
+                        function setDrawerOpen(open) {
+                            body.waveDrawerOpen = open && body.wave
+                            body.poseDrawerOpen = open && body.pose
+                            body.xyDrawerOpen = open && body.xy
+                            body.fftDrawerOpen = open && body.spectrum
+                        }
                         function showXY() {
                             if (!body.xy) return false
                             stage.activate(index)
@@ -2224,8 +2421,8 @@ ApplicationWindow {
                             camera = null
                             scene.follow = body.stateData.follow_idx ?? -1
                             scene.rotateWith = !!body.stateData.follow_rot
-                            scene.az = body.stateData.az ?? 0
-                            scene.el = body.stateData.el ?? 0
+                            scene.az = body.stateData.az ?? -60
+                            scene.el = body.stateData.el ?? 25
                             scene.zoom = 1
                             scene.panX=0
                             scene.panY=0
@@ -2565,7 +2762,7 @@ ApplicationWindow {
                                     c.reset()
                                     c.fillStyle=Theme.plotBg; c.fillRect(0,0,width,height)
                                     const cfg=body.xyConfig, x=body.xyIndex(cfg.x_var), y=body.xyIndex(cfg.y_var)
-                                    const padL=54, padR=18, padT=24, padB=26
+                                    const padL=56, padR=xyDrawer.visible ? (xyDrawer.width + 44) : 28, padT=24, padB=26
                                     const w=width-padL-padR, h=height-padT-padB
                                     if (w<=0 || h<=0) return
                                     const end=root.recording.start()+root.recording.duration()*(root.browsing?root.fraction:1)
@@ -2589,8 +2786,8 @@ ApplicationWindow {
                                         c.beginPath(); c.moveTo(gx,0); c.lineTo(gx,h)
                                         c.moveTo(0,gy); c.lineTo(w,gy); c.stroke()
                                         c.fillStyle=Theme.muted
-                                        c.fillText(Number((t-a*(t-b)).toPrecision(3)).toString(),-48,gy+4)
-                                        c.fillText(Number((l+a*(r-l)).toPrecision(3)).toString(),gx-14,h+16)
+                                        c.fillText(root.fmtAxisTick(t-a*(t-b), t-b),-52,gy+4)
+                                        c.fillText(root.fmtAxisTick(l+a*(r-l), r-l),gx-16,h+16)
                                     }
                                     c.beginPath(); c.rect(0,0,w,h); c.clip()
                                     c.strokeStyle=Theme.withAlpha(Theme.axis, 0.45)
@@ -2781,34 +2978,12 @@ ApplicationWindow {
                                     series: spectrumPane.results
                                     decibels: body.fftConfig.db_scale
                                     labelPeaks: body.fftConfig.show_peaks
+                                    rightInset: fftDrawer.visible ? fftDrawer.width : 0
+                                    forceHover: root.auditHoverForced
                                     mode: ["自动居中","全频段","手动范围"].indexOf(body.fftConfig.freq_mode)
                                     minimum: body.fftConfig.fmin
                                     maximum: body.fftConfig.fmax
                                     hint: body.selected.length ? "需要至少 16 个有效采样点" : "点击频谱配置添加变量"
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    color: "#acbdd5"
-                                    elide: Text.ElideRight
-                                    text: body.fftConfig.win_secs+" s · "+body.fftConfig.window_fn+
-                                          (body.fftConfig.db_scale?" · dB":"")+(spectrumPane.results.some(s=>s.archived)?" · 归档估算":"")
-                                }
-                                ListView {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: Math.min(54,spectrumPane.results.length*22)
-                                    model: spectrumPane.results
-                                    clip: true
-                                    ScrollBar.vertical: ScrollBar {}
-                                    delegate: Label {
-                                        required property var modelData
-                                        required property int index
-                                        height:22
-                                        textFormat: Text.PlainText
-                                        color: root.lineColors[index%5]
-                                        text: root.waveNames[modelData.id]+"    "+modelData.dominant[0].toPrecision(5)+" Hz    "+
-                                            modelData.dominant[1].toPrecision(5)+(body.fftConfig.db_scale?" dB":"")
-                                    }
                                 }
                             }
                             property bool fftDrawerOpen: false
@@ -3014,7 +3189,7 @@ ApplicationWindow {
                                     if (!isFinite(a.lo) || !isFinite(a.hi)) { a.lo=-1; a.hi=1 }
                                     if (a.hi-a.lo<1e-9) { a.lo-=0.5; a.hi+=0.5 }
                                     if (yMode!=="锁定Y") {
-                                        const pad=(a.hi-a.lo)*(a.all?0.05:0.08)
+                                        const pad=(a.hi-a.lo)*(a.all?0.05:0.15)
                                         a.lo-=pad
                                         a.hi+=pad
                                     }
@@ -3181,28 +3356,28 @@ ApplicationWindow {
                                         c.strokeStyle = Theme.withAlpha(Theme.border, 0.55)
                                         c.lineWidth = 1
                                         c.beginPath(); c.moveTo(0, botY - 0.5); c.lineTo(width, botY - 0.5); c.stroke()
-                                        // 5 Left Y-axis numeric ticks
+                                        // 5 Left Y-axis numeric ticks (spaced cleanly away from subplot divider)
                                         const ax = body.scales.axes[p]
                                         if (ax) {
                                             c.fillStyle = Theme.muted
+                                            const spanY = ax.hi - ax.lo
                                             for (let k = 0; k <= 4; ++k) {
-                                                const v = ax.hi - (ax.hi - ax.lo) * k / 4
-                                                const ty = topY + (ph - 12) * k / 4 + 10
-                                                const lbl = Math.abs(v) < 1e-12 ? "0"
-                                                    : (Math.abs(v) < 0.001 || Math.abs(v) >= 1e5 ? v.toExponential(2) : Number(v.toPrecision(4)).toString())
-                                                c.fillText(lbl, 4, ty)
+                                                const v = ax.hi - spanY * k / 4
+                                                const ty = topY + 14 + (ph - 26) * k / 4
+                                                c.fillText(root.fmtAxisTick(v, spanY), 4, ty)
                                             }
                                         }
                                         // Subplot header ("图 1", "图 2 · 无通道 (右键变量可分配)")
                                         const hasCh = body.bound.some(i => body.paneFor(body.owners[i].name) === p)
                                         c.fillStyle = Theme.withAlpha(Theme.muted, 0.9)
                                         c.font = "11px sans-serif"
-                                        c.fillText(hasCh ? ("图 " + (p + 1)) : ("图 " + (p + 1) + " · 无通道 (右键变量可分配)"), 60, topY + 15)
+                                        c.fillText(hasCh ? ("图 " + (p + 1)) : ("图 " + (p + 1) + " · 无通道 (右键变量可分配)"), 60, topY + 18)
                                         c.font = "10px monospace"
                                     }
                                     // Interactive vertical dashed crosshair + top time pill + on-curve value callout pills (Screenshot 4)
-                                    const showCross = timeline.pointer >= 0 && timeline.pointer <= 1 && (waveMouse.containsMouse || root.browsing)
+                                    const showCross = timeline.pointer >= 0 && timeline.pointer <= 1 && (waveMouse.containsMouse || root.browsing || root.auditHoverForced)
                                     if (showCross) {
+                                        const visW = waveDrawer.visible ? Math.max(120, width - waveDrawer.width - 12) : width
                                         const cx = Math.floor(width * timeline.pointer) + 0.5
                                         const curT = timeline.start + timeline.duration * root.fraction
                                         c.save()
@@ -3211,16 +3386,18 @@ ApplicationWindow {
                                         c.lineWidth = 1
                                         c.beginPath(); c.moveTo(cx, 0); c.lineTo(cx, body.panes * ph); c.stroke()
                                         c.setLineDash([])
-                                        // Top time pill ("t = 15.2062s")
+                                        // Top time pill ("t = 15.2062s") using true Canvas roundRect
                                         const tText = "t = " + curT.toFixed(4) + "s"
-                                        const tw = Math.max(82, tText.length * 6.5 + 14)
-                                        const tx = Math.max(6, Math.min(width - tw - 6, cx - tw / 2))
+                                        const tw = Math.max(84, tText.length * 6.4 + 14)
+                                        const tx = Math.max(6, Math.min(visW - tw - 6, cx - tw / 2))
                                         c.fillStyle = Theme.glassPopup
                                         c.strokeStyle = Theme.glassBorder
-                                        c.beginPath(); c.roundedRect(tx, 6, tw, 20, 6); c.fill(); c.stroke()
+                                        root.drawRoundRect(c, tx, 8, tw, 20, 6)
+                                        c.fill(); c.stroke()
                                         c.fillStyle = Theme.fg
-                                        c.fillText(tText, tx + 7, 20)
-                                        // Per-curve intersection dot & value callout pill
+                                        c.fillText(tText, tx + 7, 22)
+                                        // Per-curve intersection dot & value callout pill with vertical collision avoidance
+                                        const usedPills = [{x: tx, y: 8, w: tw, h: 20}]
                                         for (let ci = 0; ci < body.bound.length; ++ci) {
                                             const chIdx = body.bound[ci]
                                             const p = body.paneFor(body.owners[chIdx].name)
@@ -3246,15 +3423,22 @@ ApplicationWindow {
                                             c.beginPath(); c.arc(cx, py, 3.8, 0, Math.PI * 2); c.fill(); c.stroke()
                                             // Value pill next to dot
                                             const vText = root.numberText(val)
-                                            const vw = Math.max(60, vText.length * 6.5 + 12)
-                                            const vx = cx + 10 + vw < width - 6 ? (cx + 10) : (cx - 10 - vw)
-                                            const vy = Math.max(p * ph + 4, Math.min((p + 1) * ph - 22, py - 9))
+                                            const vw = Math.max(66, vText.length * 6.4 + 14)
+                                            const vx = cx + 10 + vw < visW - 6 ? (cx + 10) : Math.max(6, cx - 10 - vw)
+                                            let vy = Math.max(p * ph + 6, Math.min((p + 1) * ph - 24, py - 9))
+                                            for (const u of usedPills) {
+                                                if (Math.abs(vy - u.y) < 22 && vx < u.x + u.w + 4 && vx + vw + 4 > u.x) {
+                                                    vy = u.y + 23
+                                                }
+                                            }
+                                            usedPills.push({x: vx, y: vy, w: vw, h: 19})
                                             c.fillStyle = Theme.glassPopup
-                                            c.strokeStyle = Theme.withAlpha(col, 0.75)
+                                            c.strokeStyle = Theme.withAlpha(col, 0.78)
                                             c.lineWidth = 1
-                                            c.beginPath(); c.roundedRect(vx, vy, vw, 18, 5); c.fill(); c.stroke()
+                                            root.drawRoundRect(c, vx, vy, vw, 19, 6)
+                                            c.fill(); c.stroke()
                                             c.fillStyle = Theme.fg
-                                            c.fillText(vText, vx + 6, vy + 12)
+                                            c.fillText(vText, vx + 7, vy + 13)
                                         }
                                         c.restore()
                                     }
@@ -3459,12 +3643,13 @@ ApplicationWindow {
                                     model: 4
                                     Label {
                                         required property int index
+                                        readonly property real visW: waveDrawer.visible ? Math.max(180, parent.width - waveDrawer.width - 14) : parent.width
                                         anchors.bottom: parent.bottom
-                                        x: Math.max(4, Math.min(parent.width - width - 4, parent.width * (index / 3.0) - (index === 0 ? 0 : index === 3 ? width : width / 2)))
+                                        x: Math.max(4, Math.min(visW - width - 4, visW * (index / 3.0) - (index === 0 ? 0 : index === 3 ? width : width / 2)))
                                         font.family: "monospace"
                                         font.pixelSize: 10
                                         color: Theme.muted
-                                        text: timeline.timeAt(index / 3.0).toFixed(2)
+                                        text: timeline.timeAt(Math.min(1, (visW / Math.max(1, parent.width)) * (index / 3.0))).toFixed(2)
                                     }
                                 }
                                 Repeater {
@@ -3663,8 +3848,8 @@ ApplicationWindow {
                                 onMeshesChanged: requestPaint()
                                 readonly property string meshError: bindings.map((_,i) =>
                                     meshes[panel.index+"/"+i]?.error || "").filter(Boolean).join("\n")
-                                property real az: body.stateData.az ?? 0
-                                property real el: body.stateData.el ?? 0
+                                property real az: body.stateData.az ?? -60
+                                property real el: body.stateData.el ?? 25
                                 property real zoom: 1
                                 readonly property var modes: ({
                                     "四元数 (wxyz)":"q1", "四元数 (单变量 wxyz)":"q1",
@@ -3788,52 +3973,87 @@ ApplicationWindow {
                                 onPaint: {
                                     const ctx=getContext("2d")
                                     ctx.clearRect(0,0,width,height)
-                                    const faces=[[0,2,6,4],[1,3,7,5],[0,1,5,4],[2,3,7,6],[0,1,3,2],[4,5,7,6]]
-                                    const palette=["#265776","#61dcca","#a54f48","#ff9961","#524881","#a39df7"]
+                                    // 1:1 replica of Python live_debug/qt_pose.py::PoseCanvasWidget::paintEvent (Screenshot 6)
+                                    const xLo = Number(body.stateData.xmin ?? -1.4), xHi = Number(body.stateData.xmax ?? 1.4)
+                                    const yLo = Number(body.stateData.ymin ?? -0.7), yHi = Number(body.stateData.ymax ?? 0.7)
+                                    const zLo = Number(body.stateData.zmin ?? -0.7), zHi = Number(body.stateData.zmax ?? 0.7)
+                                    const axMid = [(xLo + xHi) / 2, (yLo + yHi) / 2, (zLo + zHi) / 2]
+                                    const span = Math.max(xHi - xLo, yHi - yLo, zHi - zLo) || 2.8
+                                    const visW = poseDrawer.visible ? Math.max(240, width - poseDrawer.width) : width
+                                    const scale = 0.36 * Math.min(visW, height) * zoom / span
+                                    const cx = visW / 2 + panX
+                                    const cy = height / 2 + panY
+                                    const palette = ["#8AB4F8", "#FFB787", "#81C995", "#D0BCFF", "#7BDFF2", "#F48FB1"]
                                     const ca=Math.cos(az*Math.PI/180), sa=Math.sin(az*Math.PI/180)
                                     const ce=Math.cos(el*Math.PI/180), se=Math.sin(el*Math.PI/180)
-                                    const scale=Math.min(width,height)*zoom
                                     const matrices=bindings.map(b=>solve(b))
                                     const camera=matrices[follow]
+                                    const camCenter = camera ? [camera[9], camera[10], camera[11]] : axMid
                                     const projectWorld=(x,y,z)=>{
-                                        if (camera) {
-                                            x-=camera[9]; y-=camera[10]; z-=camera[11]
-                                            if (rotateWith) {
-                                                const axis=k=>camera[k]*x+camera[k+3]*y+camera[k+6]*z
-                                                const a=axis(0), b=axis(1), c=axis(2)
-                                                x=a; y=b; z=c
+                                        let rx = x - camCenter[0], ry = y - camCenter[1], rz = z - camCenter[2]
+                                        if (camera && rotateWith) {
+                                            const a = camera[0]*rx + camera[3]*ry + camera[6]*rz
+                                            const b = camera[1]*rx + camera[4]*ry + camera[7]*rz
+                                            const c = camera[2]*rx + camera[5]*ry + camera[8]*rz
+                                            rx = a; ry = b; rz = c
+                                        }
+                                        const x1 = rx * ca - ry * sa
+                                        const y1 = rx * sa + ry * ca
+                                        const z1 = rz
+                                        const y2 = y1 * ce - z1 * se
+                                        const z2 = y1 * se + z1 * ce
+                                        return [cx + x1 * scale, cy - z2 * scale, y2]
+                                    }
+                                    const shadeHex = (hexStr, factor) => {
+                                        const col = Qt.color(hexStr || "#8AB4F8")
+                                        return Qt.rgba(
+                                            Math.max(0, Math.min(1, col.r * factor)),
+                                            Math.max(0, Math.min(1, col.g * factor)),
+                                            Math.max(0, Math.min(1, col.b * factor)),
+                                            1.0
+                                        )
+                                    }
+                                    // Fixed world XYZ axes + perpendicular tick marks & labels (exact Python Screenshot 6)
+                                    const axExt = span * 1.2
+                                    const tickStep = span / 5.0
+                                    const axColors = ["#ef4444", "#22c55e", "#38bdf8"]
+                                    const axNames = ["X", "Y", "Z"]
+                                    const eAxes = [[1,0,0],[0,1,0],[0,0,1]]
+                                    const p0Scr = projectWorld(axMid[0], axMid[1], axMid[2])
+                                    for (let i = 0; i < 3; ++i) {
+                                        const lo = axMid.slice(), hi = axMid.slice(), lab = axMid.slice()
+                                        lo[i] -= axExt; hi[i] += axExt; lab[i] += axExt + span * 0.03
+                                        const pLo = projectWorld(lo[0], lo[1], lo[2])
+                                        const pHi = projectWorld(hi[0], hi[1], hi[2])
+                                        const pLab = projectWorld(lab[0], lab[1], lab[2])
+                                        ctx.strokeStyle = Theme.grid; ctx.lineWidth = 1
+                                        ctx.beginPath(); ctx.moveTo(pLo[0], pLo[1]); ctx.lineTo(pHi[0], pHi[1]); ctx.stroke()
+                                        ctx.fillStyle = axColors[i]; ctx.font = "bold 11px monospace"
+                                        ctx.fillText(axNames[i], pLab[0] - 4, pLab[1] + 4)
+                                        // Perpendicular ticks at k = -2, -1, 1, 2
+                                        const p1Scr = projectWorld(axMid[0] + eAxes[i][0], axMid[1] + eAxes[i][1], axMid[2] + eAxes[i][2])
+                                        const vx = p1Scr[0] - p0Scr[0], vy = p1Scr[1] - p0Scr[1]
+                                        const vlen = Math.hypot(vx, vy)
+                                        if (vlen > 1e-4) {
+                                            const px = -vy / vlen, py = vx / vlen
+                                            ctx.font = "9px monospace"
+                                            for (let k = -2; k <= 2; ++k) {
+                                                if (k === 0) continue
+                                                const tv = axMid[i] + tickStep * k
+                                                const pt = axMid.slice(); pt[i] = tv
+                                                const spt = projectWorld(pt[0], pt[1], pt[2])
+                                                ctx.strokeStyle = Theme.grid; ctx.lineWidth = 1
+                                                ctx.beginPath()
+                                                ctx.moveTo(spt[0] - px * 3, spt[1] - py * 3)
+                                                ctx.lineTo(spt[0] + px * 3, spt[1] + py * 3)
+                                                ctx.stroke()
+                                                ctx.fillStyle = Theme.muted
+                                                ctx.fillText(root.fmtAxisTick(tv, span), spt[0] + px * 7, spt[1] + py * 7 + 3)
                                             }
                                         }
-                                        const d=sa*x+ca*y
-                                        return [width/2+panX+scale*(ca*x-sa*y),height/2+panY-scale*(se*d+ce*z),ce*d-se*z]
                                     }
-                                    // Clean 3D XYZ world axes with numeric scale ticks (NO XY floor grid — Screenshots 6 & 16)
-                                    const xLim = Math.max(0.2, Math.max(Math.abs(Number(body.stateData.xmin ?? -1.4)), Math.abs(Number(body.stateData.xmax ?? 1.4))) * 0.8)
-                                    const yLim = Math.max(0.2, Math.max(Math.abs(Number(body.stateData.ymin ?? -0.7)), Math.abs(Number(body.stateData.ymax ?? 0.7))) * 1.6)
-                                    const zLim = Math.max(0.2, Math.max(Math.abs(Number(body.stateData.zmin ?? -0.7)), Math.abs(Number(body.stateData.zmax ?? 0.7))) * 1.6)
-                                    const lim = Math.min(xLim, yLim, zLim)
-                                    const worldSpecs = [
-                                        {neg: projectWorld(-lim, 0, 0), pos: projectWorld(lim, 0, 0), c: "#F28B82", t: "X", dir: [1,0,0]},
-                                        {neg: projectWorld(0, -lim, 0), pos: projectWorld(0, lim, 0), c: "#81C995", t: "Y", dir: [0,1,0]},
-                                        {neg: projectWorld(0, 0, -lim), pos: projectWorld(0, 0, lim), c: "#8AB4F8", t: "Z", dir: [0,0,1]}
-                                    ]
-                                    ctx.font = "10px monospace"
-                                    for (const ax of worldSpecs) {
-                                        ctx.strokeStyle = Theme.withAlpha(Theme.axis, 0.45)
-                                        ctx.lineWidth = 1
-                                        ctx.beginPath(); ctx.moveTo(ax.neg[0], ax.neg[1]); ctx.lineTo(ax.pos[0], ax.pos[1]); ctx.stroke()
-                                        ctx.fillStyle = Theme.withAlpha(Theme.muted, 0.75)
-                                        for (const frac of [-1, -0.5, 0.5, 1]) {
-                                            const v = lim * frac
-                                            const tp = projectWorld(ax.dir[0] * v, ax.dir[1] * v, ax.dir[2] * v)
-                                            ctx.fillText(v.toFixed(2), tp[0] + 4, tp[1] + 3)
-                                        }
-                                        ctx.fillStyle = ax.c
-                                        ctx.font = "bold 11px sans-serif"
-                                        ctx.fillText(ax.t, ax.pos[0] + 6, ax.pos[1] + 4)
-                                        ctx.font = "10px monospace"
-                                    }
-                                    ctx.lineWidth = 1
+                                    const lightLen = Math.hypot(0.35, -0.55, 0.75)
+                                    const light = [0.35 / lightLen, -0.55 / lightLen, 0.75 / lightLen]
                                     const pathPoints=[]
                                     const polygons=[]
                                     let count=0
@@ -3842,56 +4062,62 @@ ApplicationWindow {
                                         const m=matrices[j]
                                         if (!m) continue
                                         const obj=binding.obj
+                                        const baseCol = obj.color || palette[j % palette.length]
                                         const axes=binding.pos.map((id,k)=>id>=0 ? id :
                                             binding.mode==="m4" ? binding.indices[3+4*k] : -1)
                                         if (axes.some(id=>id>=0)) {
                                             const seconds=Math.max(0.1,Math.min(60,Number(obj.trail || 1)))
-                                            const span=Math.max(1e-12,root.recording.duration())
-                                            const start=Math.max(-root.recording.start()/span,root.fraction-seconds/span)
+                                            const tSpan=Math.max(1e-12,root.recording.duration())
+                                            const start=Math.max(-root.recording.start()/tSpan,root.fraction-seconds/tSpan)
                                             const samples=new Set()
                                             for (const id of axes) if (id>=0)
                                                 for (const f of root.recording.trailSamples(id,start,root.fraction)) samples.add(f)
                                             const times=Array.from(samples).sort((a,b)=>a-b)
                                             let started=false
                                             ctx.beginPath()
-                                            ctx.strokeStyle=obj.trail_color || palette[j%palette.length]
+                                            ctx.strokeStyle=obj.trail_color || baseCol
                                             ctx.lineWidth=1.5
                                             for (const f of times) {
                                                 const v=axes.map(id=>id>=0 ? root.recording.at(id,f) : 0)
                                                 if (!v.every(isFinite)) continue
                                                 const pt=projectWorld(v[0],v[1],v[2])
-                                                if (f>=0) pathPoints.push({x:pt[0],y:pt[1],f,t:root.recording.start()+span*f,v,index:j})
+                                                if (f>=0) pathPoints.push({x:pt[0],y:pt[1],f,t:root.recording.start()+tSpan*f,v,index:j})
                                                 if (!started) { ctx.moveTo(pt[0],pt[1]); started=true }
                                                 else ctx.lineTo(pt[0],pt[1])
                                             }
                                             ctx.stroke()
                                             ctx.lineWidth=1
                                         }
-                                        const size=Number(obj.size)||0.5
-                                        const project=(a,b,c)=>{
-                                            const x=m[0]*a+m[1]*b+m[2]*c+m[9]
-                                            const y=m[3]*a+m[4]*b+m[5]*c+m[10]
-                                            const z=m[6]*a+m[7]*b+m[8]*c+m[11]
-                                            return projectWorld(x,y,z)
+                                        const size = Math.max(0.02, Math.min(Number(obj.size) || 0.5, span * 4))
+                                        const worldPt = (a, b, c) => [
+                                            m[0]*a + m[1]*b + m[2]*c + m[9],
+                                            m[3]*a + m[4]*b + m[5]*c + m[10],
+                                            m[6]*a + m[7]*b + m[8]*c + m[11]
+                                        ]
+                                        const project = (a, b, c) => {
+                                            const w = worldPt(a, b, c)
+                                            return projectWorld(w[0], w[1], w[2])
                                         }
-                                        const emitFace=(points,color)=>{
-                                            polygons.push({points,depth:points.reduce((sum,p)=>sum+p[2],0)/points.length,
-                                                           color,solid:obj.fill!=="边框"})
+                                        const emitFace = (points, color, edgeColor) => {
+                                            polygons.push({
+                                                points,
+                                                depth: points.reduce((sum, p) => sum + p[2], 0) / points.length,
+                                                color,
+                                                edgeColor: edgeColor || shadeHex(baseCol, 0.45),
+                                                solid: obj.fill !== "边框"
+                                            })
                                         }
                                         if (obj.model==="文件") {
                                             const mesh=meshes[panel.index+"/"+j]
                                             if (!mesh?.faces) continue
                                             for (const face of mesh.faces) {
-                                                const pts=face.map(p=>project(size*p[0],size*p[1],size*p[2]))
-                                                const u=pts[1].map((v,i)=>v-pts[0][i])
-                                                const v=pts[2].map((v,i)=>v-pts[0][i])
-                                                const nx=(u[1]*v[2]-u[2]*v[1])*scale
-                                                const ny=(u[2]*v[0]-u[0]*v[2])*scale
-                                                const nz=u[0]*v[1]-u[1]*v[0]
-                                                const norm=Math.sqrt(nx*nx+ny*ny+nz*nz)
-                                                if (!norm) continue
-                                                const light=0.42+0.58*Math.abs(nz)/norm
-                                                emitFace(pts,Qt.darker(obj.color||"#81c6f5",1/light))
+                                                const wpts = face.map(p => worldPt(size*p[0], size*p[1], size*p[2]))
+                                                const u = [wpts[1][0]-wpts[0][0], wpts[1][1]-wpts[0][1], wpts[1][2]-wpts[0][2]]
+                                                const v = [wpts[2][0]-wpts[0][0], wpts[2][1]-wpts[0][1], wpts[2][2]-wpts[0][2]]
+                                                const nx = u[1]*v[2] - u[2]*v[1], ny = u[2]*v[0] - u[0]*v[2], nz = u[0]*v[1] - u[1]*v[0]
+                                                const nn = Math.hypot(nx, ny, nz) || 1
+                                                const lf = 0.55 + 0.45 * Math.abs((nx*light[0] + ny*light[1] + nz*light[2]) / nn)
+                                                emitFace(wpts.map(w => projectWorld(w[0], w[1], w[2])), shadeHex(baseCol, lf), shadeHex(baseCol, lf))
                                             }
                                         } else if (obj.model==="球") {
                                             const point=(a,b)=>project(size*0.5*Math.cos(a)*Math.cos(b),
@@ -3902,22 +4128,36 @@ ApplicationWindow {
                                                 for (let col=0;col<20;col++) {
                                                     const b=col*step
                                                     const pts=[point(a,b),point(a,b+step),point(a+step,b+step),point(a+step,b)]
-                                                    const shade=0.65+0.35*Math.sin(a+step/2)
-                                                    emitFace(pts,Qt.darker(obj.color||"#81c6f5",1/shade))
+                                                    const shade=0.60+0.40*Math.abs(Math.sin(a+step/2))
+                                                    emitFace(pts, shadeHex(baseCol, shade), shadeHex(baseCol, 0.45))
                                                 }
                                             }
                                         } else if (obj.model!=="无") {
-                                            const vertices=[]
-                                            const h=size/2
-                                            for (let i=0;i<8;i++)
-                                                vertices.push(project(i&1?h:-h,i&2?h:-h,i&4?h:-h))
-                                            faces.forEach((face,k)=>emitFace(face.map(i=>vertices[i]),obj.color||palette[k]))
+                                            const h = size / 2
+                                            const cubeFaces = [
+                                                [[-h,-h,-h],[-h,h,-h],[-h,h,h],[-h,-h,h]],
+                                                [[h,-h,-h],[h,-h,h],[h,h,h],[h,h,-h]],
+                                                [[-h,-h,-h],[-h,-h,h],[h,-h,h],[h,-h,-h]],
+                                                [[-h,h,-h],[h,h,-h],[h,h,h],[-h,h,h]],
+                                                [[-h,-h,-h],[h,-h,-h],[h,h,-h],[-h,h,-h]],
+                                                [[-h,-h,h],[-h,h,h],[h,h,h],[h,-h,h]]
+                                            ]
+                                            for (const f of cubeFaces) {
+                                                const wpts = f.map(p => worldPt(p[0], p[1], p[2]))
+                                                const u = [wpts[1][0]-wpts[0][0], wpts[1][1]-wpts[0][1], wpts[1][2]-wpts[0][2]]
+                                                const v = [wpts[2][0]-wpts[0][0], wpts[2][1]-wpts[0][1], wpts[2][2]-wpts[0][2]]
+                                                const nx = u[1]*v[2] - u[2]*v[1], ny = u[2]*v[0] - u[0]*v[2], nz = u[0]*v[1] - u[1]*v[0]
+                                                const nn = Math.hypot(nx, ny, nz) || 1
+                                                const lf = 0.55 + 0.45 * Math.abs((nx*light[0] + ny*light[1] + nz*light[2]) / nn)
+                                                emitFace(wpts.map(w => projectWorld(w[0], w[1], w[2])), shadeHex(baseCol, lf), shadeHex(baseCol, 0.45))
+                                            }
                                         }
                                         ++count
                                     }
                                     points=pathPoints
                                     drawn=count
-                                    polygons.sort((a,b)=>a.depth-b.depth)
+                                    // Painter's algorithm: largest depth (furthest back) first, closest last!
+                                    polygons.sort((a,b)=>b.depth-a.depth)
                                     for (const poly of polygons) {
                                         ctx.beginPath()
                                         poly.points.forEach((p,j)=>{
@@ -3925,21 +4165,23 @@ ApplicationWindow {
                                             else ctx.moveTo(p[0],p[1])
                                         })
                                         ctx.closePath()
-                                        ctx.strokeStyle=poly.solid?"#102232":poly.color
-                                        if (poly.solid) {ctx.fillStyle=poly.color;ctx.fill()}
+                                        ctx.lineWidth = 1
+                                        ctx.strokeStyle = poly.solid ? poly.edgeColor : poly.color
+                                        if (poly.solid) { ctx.fillStyle = poly.color; ctx.fill() }
                                         ctx.stroke()
                                     }
-                                    // Local body-frame RGB triad on each rendered 3D object (Screenshot 6)
+                                    // Local body-frame RGB triad on each rendered 3D object (1:1 Python Screenshot 6)
                                     for (let j = 0; j < bindings.length; ++j) {
                                         const m = matrices[j]
                                         if (!m) continue
-                                        const sz = (Number(bindings[j].obj.size) || 0.5) * 0.72
+                                        const half = Math.max(0.02, Math.min(Number(bindings[j].obj.size) || 0.5, span * 4)) / 2
+                                        const alen = Math.max(half * 1.7, span * 0.06)
                                         const o = projectWorld(m[9], m[10], m[11])
-                                        const bx = projectWorld(m[9] + m[0]*sz, m[10] + m[3]*sz, m[11] + m[6]*sz)
-                                        const by = projectWorld(m[9] + m[1]*sz, m[10] + m[4]*sz, m[11] + m[7]*sz)
-                                        const bz = projectWorld(m[9] + m[2]*sz, m[10] + m[5]*sz, m[11] + m[8]*sz)
-                                        ctx.lineWidth = 2
-                                        for (const seg of [{p:bx,c:"#F28B82"},{p:by,c:"#81C995"},{p:bz,c:"#8AB4F8"}]) {
+                                        const bx = projectWorld(m[9] + m[0]*alen, m[10] + m[3]*alen, m[11] + m[6]*alen)
+                                        const by = projectWorld(m[9] + m[1]*alen, m[10] + m[4]*alen, m[11] + m[7]*alen)
+                                        const bz = projectWorld(m[9] + m[2]*alen, m[10] + m[5]*alen, m[11] + m[8]*alen)
+                                        ctx.lineWidth = 2.2
+                                        for (const seg of [{p:bx,c:"#ef4444"},{p:by,c:"#22c55e"},{p:bz,c:"#38bdf8"}]) {
                                             ctx.strokeStyle = seg.c
                                             ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(seg.p[0], seg.p[1]); ctx.stroke()
                                         }

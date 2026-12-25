@@ -279,9 +279,10 @@ ColumnLayout {
         ThemedComboBox {
             Layout.fillWidth: true
             model: {
-                const list = view.discoveredSvds.map(x => "最近 · " + x.label)
+                const cleanName = p => String(p || "").split(/[\\/]/).pop()
+                const list = view.discoveredSvds.map(x => "最近 · " + cleanName(x.path || x.label))
                 if (view.svdPath && !view.discoveredSvds.some(x => x.path === view.svdPath)) {
-                    list.unshift("当前 · " + view.svdPath.split(/[\\/]/).pop())
+                    list.unshift("最近 · " + cleanName(view.svdPath))
                 }
                 list.push("内置示例 SVD (STM32F4)")
                 return list
@@ -454,16 +455,30 @@ ColumnLayout {
                             anchors { fill: parent; leftMargin: isReg ? 8 : 24; rightMargin: 8 }
                             spacing: 6
 
-                            Label {
+                            Item {
                                 Layout.preferredWidth: isReg ? 132 : 116
-                                elide: Text.ElideRight
-                                textFormat: Text.PlainText
-                                font.family: "monospace"
-                                font.pixelSize: 12
-                                color: isReg ? Theme.fg : Theme.muted
-                                text: isReg
-                                    ? ((modelData.hasFields ? (modelData.expanded ? "▾ " : "▸ ") : "  ") + reg.name)
-                                    : field.name
+                                Layout.fillHeight: true
+                                Row {
+                                    anchors.fill: parent
+                                    spacing: 4
+                                    Label {
+                                        visible: isReg
+                                        text: modelData.hasFields ? (modelData.expanded ? "▾" : "▸") : " "
+                                        color: Theme.muted
+                                        font.pixelSize: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    Label {
+                                        width: Math.max(40, parent.width - (isReg ? 14 : 0))
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        font.family: "monospace"
+                                        font.pixelSize: 12
+                                        color: isReg ? Theme.fg : Theme.muted
+                                        text: isReg ? reg.name : field.name
+                                    }
+                                }
                                 MouseArea {
                                     anchors.fill: parent
                                     enabled: isReg && modelData.hasFields

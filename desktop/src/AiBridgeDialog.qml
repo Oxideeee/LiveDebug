@@ -12,7 +12,7 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape
     width: Math.min(820, (parent?.width || 900) - 32)
-    height: Math.min(620, (parent?.height || 680) - 32)
+    height: Math.min(672, (parent?.height || 720) - 24)
     padding: 0
 
     required property QtObject backend
@@ -283,7 +283,7 @@ Popup {
         // Bottom Card: 外部 AI / HTTP 脚本调用 (Screenshot 11)
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 162
+            Layout.preferredHeight: 212
             radius: Theme.radiusMd
             color: Theme.withAlpha(Theme.headBg, 0.78)
             border.color: Theme.glassBorder

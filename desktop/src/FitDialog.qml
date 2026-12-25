@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import LiveDebug 1.0
 
 Dialog {
     id: dlg
@@ -8,6 +9,12 @@ Dialog {
     modal: false
     width: Math.min(620, (parent?.width || 660) - 24)
     height: Math.min(540, (parent?.height || 580) - 24)
+    background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+    header: Rectangle {
+        implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
+        Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+        Label { anchors.centerIn: parent; text: "A/B 区间函数拟合 — Live Debug"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+    }
 
     required property QtObject backend
     required property var channelList

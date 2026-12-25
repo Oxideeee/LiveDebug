@@ -12,9 +12,12 @@ Dialog {
     width: Math.min(620, (parent?.width || 720) - 32)
     height: Math.min(548, (parent?.height || 620) - 32)
     padding: 0
+    header: Item { visible: false; height: 0 }
+    footer: Item { visible: false; height: 0 }
 
     required property QtObject backend
     signal configApplied(var config)
+    property alias currentTabIndex: tabStack.currentIndex
 
     // Draft state — NOT applied live until user clicks 应用 (HANDOVER §2.2 & exerciseTheme)
     property string draftThemeId: Theme.themeId
@@ -380,25 +383,25 @@ Dialog {
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
                     Label { Layout.preferredWidth: 68; text: "背景模糊"; color: Theme.muted; font.pixelSize: 12 }
-                    Slider { Layout.fillWidth: true; from: 0; to: 40; stepSize: 1; value: dlg.draftBgBlur; onMoved: dlg.draftBgBlur = Math.round(value) }
+                    ThemedSlider { Layout.fillWidth: true; from: 0; to: 40; stepSize: 1; value: dlg.draftBgBlur; onMoved: dlg.draftBgBlur = Math.round(value) }
                     ThemedSpinBox { Layout.preferredWidth: 82; from: 0; to: 40; stepSize: 1; decimals: 0; suffix: " px"; value: dlg.draftBgBlur; onValueEdited: v => dlg.draftBgBlur = Math.round(v) }
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
                     Label { Layout.preferredWidth: 68; text: "图片透明度"; color: Theme.muted; font.pixelSize: 12 }
-                    Slider { Layout.fillWidth: true; from: 0; to: 100; stepSize: 1; value: Math.round(dlg.draftBgOpacity * 100); onMoved: dlg.draftBgOpacity = value / 100.0 }
+                    ThemedSlider { Layout.fillWidth: true; from: 0; to: 100; stepSize: 1; value: Math.round(dlg.draftBgOpacity * 100); onMoved: dlg.draftBgOpacity = value / 100.0 }
                     ThemedSpinBox { Layout.preferredWidth: 82; from: 0; to: 100; stepSize: 5; decimals: 0; suffix: "%"; value: Math.round(dlg.draftBgOpacity * 100); onValueEdited: v => dlg.draftBgOpacity = v / 100.0 }
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
                     Label { Layout.preferredWidth: 68; text: "遮罩浓度"; color: Theme.muted; font.pixelSize: 12 }
-                    Slider { Layout.fillWidth: true; from: 0; to: 85; stepSize: 1; value: Math.round(dlg.draftBgDim * 100); onMoved: dlg.draftBgDim = value / 100.0 }
+                    ThemedSlider { Layout.fillWidth: true; from: 0; to: 85; stepSize: 1; value: Math.round(dlg.draftBgDim * 100); onMoved: dlg.draftBgDim = value / 100.0 }
                     ThemedSpinBox { Layout.preferredWidth: 82; from: 0; to: 85; stepSize: 5; decimals: 0; suffix: "%"; value: Math.round(dlg.draftBgDim * 100); onValueEdited: v => dlg.draftBgDim = v / 100.0 }
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
                     Label { Layout.preferredWidth: 68; text: "窗口不透明度"; color: Theme.muted; font.pixelSize: 12 }
-                    Slider { Layout.fillWidth: true; from: 60; to: 100; stepSize: 1; value: Math.round(dlg.draftWinOpacity * 100); onMoved: dlg.draftWinOpacity = value / 100.0 }
+                    ThemedSlider { Layout.fillWidth: true; from: 60; to: 100; stepSize: 1; value: Math.round(dlg.draftWinOpacity * 100); onMoved: dlg.draftWinOpacity = value / 100.0 }
                     ThemedSpinBox { Layout.preferredWidth: 82; from: 60; to: 100; stepSize: 2; decimals: 0; suffix: "%"; value: Math.round(dlg.draftWinOpacity * 100); onValueEdited: v => dlg.draftWinOpacity = v / 100.0 }
                 }
                 Item { Layout.fillHeight: true }

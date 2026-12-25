@@ -32,14 +32,19 @@ ComboBox {
         color: control.enabled ? Theme.muted : Theme.border
     }
 
-    contentItem: Text {
+    contentItem: TextInput {
         leftPadding: 10
         rightPadding: 22
-        text: control.displayText
+        text: control.editable ? control.editText : control.displayText
+        readOnly: !control.editable
         font.pixelSize: 12
         color: control.enabled ? Theme.fg : Theme.muted
+        selectionColor: Theme.selBg
+        selectedTextColor: Theme.containerText
         verticalAlignment: Text.AlignVCenter
-        elide: Text.ElideRight
+        selectByMouse: control.editable
+        clip: true
+        onTextEdited: if (control.editable) control.editText = text
     }
 
     background: Rectangle {

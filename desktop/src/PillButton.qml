@@ -56,7 +56,7 @@ Button {
         border.color: control.variant === "primary" ? "transparent"
                     : control.variant === "danger" ? Theme.withAlpha(Theme.danger, 0.55)
                     : control.variant === "ok" ? Theme.withAlpha(Theme.ok, 0.55)
-                    : control.highlighted ? Theme.primary
+                    : control.highlighted ? Theme.withAlpha(Theme.primary, 0.48)
                     : Theme.glassBorder
         Behavior on color { ColorAnimation { duration: Theme.animMs } }
         Behavior on border.color { ColorAnimation { duration: Theme.animMs } }

@@ -11,6 +11,13 @@ Dialog {
     anchors.centerIn: parent
     width: Math.min(820, (parent?.width || 860) - 32)
     height: Math.min(580, (parent?.height || 620) - 32)
+    header: Rectangle {
+        implicitHeight: 38
+        radius: Theme.radiusLg
+        color: Theme.headBg
+        Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
+        Label { anchors.centerIn: parent; text: "实时采样历史 — Live Debug"; color: Theme.fg; font.pixelSize: 13; font.bold: true }
+    }
 
     required property QtObject backend
 

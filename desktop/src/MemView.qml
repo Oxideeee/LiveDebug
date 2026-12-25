@@ -54,6 +54,9 @@ ColumnLayout {
         lastRawHex = ""
         selRow = -1; selCol = -1; editingCell = false
         emitEdit()
+        const roots = (symbols || []).filter(s => !s.member).slice(0, 200)
+        const hitIdx = roots.findIndex(s => (label && s.name === label) || parseAddr(s.addr) === baseAddr)
+        if (hitIdx >= 0) symCombo.currentIndex = hitIdx + 1
         if (label) statusText = "定位到 " + label + " (" + formatAddr(baseAddr) + ")"
         refreshMemory()
     }
@@ -153,6 +156,7 @@ ColumnLayout {
             }
         }
         ThemedComboBox {
+            id: symCombo
             Layout.fillWidth: true
             model: ["选择符号…"].concat((view.symbols || []).filter(s => !s.member).slice(0, 200).map(s => s.name + " (" + s.addr + ")"))
             onActivated: i => {

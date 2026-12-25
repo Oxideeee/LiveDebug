@@ -22,6 +22,7 @@ fn main() {
         "src/ThemedComboBox.qml",
         "src/ThemedTextField.qml",
         "src/ThemedSpinBox.qml",
+        "src/ThemedSlider.qml",
         "src/ThemedFileDialog.qml",
         "src/TargetPopover.qml",
         "src/HistoryDialog.qml",
