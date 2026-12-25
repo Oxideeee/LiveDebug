@@ -21,6 +21,8 @@ fn main() {
         "src/ThemedCheckBox.qml",
         "src/ThemedComboBox.qml",
         "src/ThemedTextField.qml",
+        "src/ThemedSpinBox.qml",
+        "src/ThemedFileDialog.qml",
         "src/TargetPopover.qml",
         "src/HistoryDialog.qml",
         "src/TopSnapBar.qml",
@@ -34,6 +36,7 @@ fn main() {
         "src/RttView.qml",
         "src/FitDialog.qml",
         "src/FaultDialog.qml",
+        "src/AiBridgeDialog.qml",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }

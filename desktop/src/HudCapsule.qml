@@ -4,9 +4,10 @@ import QtQuick.Layouts
 import QtQuick.Dialogs as Dialogs
 import LiveDebug 1.0
 
-// 1:1 replica of live_debug/qt_hud.py::HudWatchOverlay
+// 1:1 replica of live_debug/qt_hud.py::HudWatchOverlay (Screenshots 0, 4, 5, 6, 7)
 Rectangle {
     id: hud
+    required property QtObject backend
     required property var watches
     required property var symbols
     required property bool live
@@ -15,6 +16,7 @@ Rectangle {
     required property var valueFormatter
     required property var typeFormatter
     required property var formats
+    property var windowBadgesFor: null // function(name) -> ["波1", "3D1", ...]
 
     signal openSymbolPalette()
     signal openManualWatch()
@@ -27,6 +29,8 @@ Rectangle {
     signal normalizeToggled(var watch)
     signal bindPoseRequested(string slot, var watch)
     signal childWatchAdded(var symRow)
+    signal childWatchRemoved(string fullName)
+    signal watchReordered(int fromIndex, int toIndex)
     signal jumpMemoryRequested(var watch)
     signal sourceRequested(var watch)
     signal removeRequested(var watch)
@@ -35,7 +39,7 @@ Rectangle {
     signal exportCsvRequested()
     signal positionCommitted(int hx, int hy, bool collapsed)
 
-    property bool collapsed: false
+    property bool collapsed: true
     property real savedX: 16
     property real savedY: 44
     property var expandedMap: ({})
@@ -73,6 +77,76 @@ Rectangle {
         return fullName.slice(m)
     }
 
+    function parseAddr(w) {
+        if (typeof w.addr === "number") return w.addr >>> 0
+        const v = parseInt(String(w.addr || "0"), 16)
+        return isFinite(v) ? (v >>> 0) : 0
+    }
+
+    function hexToBytes(hexStr) {
+        const out = []
+        for (let i = 0; i + 1 < hexStr.length; i += 2) {
+            out.push(parseInt(hexStr.slice(i, i + 2), 16) & 0xFF)
+        }
+        return out
+    }
+
+    function formatLiveScalar(w, bytes) {
+        if (!bytes || bytes.length === 0) return "—"
+        const dtype = String(w.dtype || "u8")
+        const elemSize = Math.max(1, Number(dtype.slice(1)) / 8 || 1)
+        const count = Math.max(1, Math.min(Math.floor(bytes.length / elemSize), Number(w.count || Math.floor((w.size || elemSize) / elemSize) || 1)))
+        const dv = new DataView(new ArrayBuffer(bytes.length))
+        for (let i = 0; i < bytes.length; ++i) dv.setUint8(i, bytes[i])
+        const vals = []
+        const lim = Math.min(count, 2)
+        for (let i = 0; i < lim; ++i) {
+            const off = i * elemSize
+            if (off + elemSize > bytes.length) break
+            let v = 0
+            if (dtype === "f32") v = dv.getFloat32(off, true)
+            else if (dtype === "f64") v = dv.getFloat64(off, true)
+            else if (dtype === "i8") v = dv.getInt8(off)
+            else if (dtype === "u8") v = dv.getUint8(off)
+            else if (dtype === "i16") v = dv.getInt16(off, true)
+            else if (dtype === "u16") v = dv.getUint16(off, true)
+            else if (dtype === "i32") v = dv.getInt32(off, true)
+            else if (dtype === "u32") v = dv.getUint32(off, true)
+            else v = dv.getUint8(off)
+            if (dtype === "f32" || dtype === "f64") {
+                if (!isFinite(v)) vals.push("NaN")
+                else {
+                    const av = Math.abs(v)
+                    vals.push((av > 0 && (av < 1e-4 || av >= 1e7)) ? v.toExponential(4) : String(Number(v.toPrecision(7))))
+                }
+            } else {
+                vals.push(String(v))
+            }
+        }
+        if (count > 1) return "[" + vals.join(", ") + (count > lim ? ", .." : "]")
+        return vals[0] || "—"
+    }
+
+    function readStructHexPreview(w) {
+        const addr = parseAddr(w)
+        if (!addr) return "—"
+        const hex = backend.readRawHex(addr, Math.min(8, Math.max(4, Number(w.size || 8))))
+        if (!hex) return "—"
+        const pairs = []
+        for (let i = 0; i + 1 < Math.min(hex.length, 8); i += 2) pairs.push(hex.slice(i, i + 2))
+        return pairs.join(" ") + (Number(w.size || 0) > 4 ? " …" : "")
+    }
+
+    function readChildLiveValue(w) {
+        const addr = parseAddr(w)
+        if (!addr) return hud.typeFormatter(w)
+        const sz = Math.max(1, Math.min(32, Number(w.size || 4)))
+        if (w.is_struct) return readStructHexPreview(w)
+        const hex = backend.readRawHex(addr, sz)
+        if (!hex) return "—"
+        return formatLiveScalar(w, hexToBytes(hex))
+    }
+
     readonly property var flatRows: {
         const rows = []
         const exp = expandedMap
@@ -106,19 +180,19 @@ Rectangle {
         expandedMap = copy
     }
 
-    readonly property int expandedWidth: 304
+    readonly property int expandedWidth: 316
     readonly property int expandedHeight: {
         const n = flatRows.length
-        const listH = n === 0 ? 48 : Math.min(n, 10) * 32 + 8
-        return Math.min(430, 38 + listH + 34)
+        const listH = n === 0 ? 52 : Math.min(n, 14) * 30 + 8
+        return Math.min(540, 38 + listH + 34)
     }
 
     x: Math.max(8, Math.min(savedX, Math.max(8, (parent?.width || 900) - width - 8)))
     y: Math.max(8, Math.min(savedY, Math.max(8, (parent?.height || 600) - height - 8)))
-    width: collapsed ? 138 : expandedWidth
+    width: collapsed ? 150 : expandedWidth
     height: collapsed ? 36 : expandedHeight
     radius: 16
-    color: Theme.withAlpha(Theme.headBg, Theme.isDark ? 0.95 : 0.97)
+    color: Theme.withAlpha(Theme.headBg, Theme.isDark ? 0.94 : 0.97)
     border.width: 1
     border.color: Theme.glassBorder
     clip: true
@@ -139,7 +213,7 @@ Rectangle {
         anchors.fill: parent
         radius: parent.radius
         gradient: Gradient {
-            GradientStop { position: 0.0; color: Theme.withAlpha(Theme.primary, Theme.isDark ? 0.09 : 0.07) }
+            GradientStop { position: 0.0; color: Theme.withAlpha(Theme.primary, Theme.isDark ? 0.08 : 0.06) }
             GradientStop { position: 0.45; color: "transparent" }
         }
     }
@@ -148,7 +222,7 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // Draggable header ("⋮⋮ 变量   +  ▾", double-click resets position)
+        // Draggable header ("⋮ 变量  +  ▸/▾") — "+" stays visible even when collapsed! (Screenshots 0, 7)
         Item {
             Layout.fillWidth: true
             height: 36
@@ -157,13 +231,12 @@ Rectangle {
                 anchors.fill: parent
                 anchors.leftMargin: 10
                 anchors.rightMargin: 8
-                spacing: 5
+                spacing: 6
 
                 Label {
-                    text: "⋮⋮"
+                    text: "⋮"
                     color: Theme.muted
-                    font.pixelSize: 11
-                    font.letterSpacing: -1
+                    font.pixelSize: 13
                 }
                 Label {
                     text: "变量"
@@ -188,14 +261,14 @@ Rectangle {
                         }
                         onDoubleClicked: {
                             hud.savedX = 16
-                            hud.savedY = 44
-                            hud.positionCommitted(16, 44, hud.collapsed)
+                            hud.savedY = 16
+                            hud.positionCommitted(16, 16, hud.collapsed)
                         }
                     }
                 }
                 PillButton {
-                    visible: !hud.collapsed
                     compact: true
+                    variant: "ghost"
                     implicitHeight: 24
                     implicitWidth: 24
                     leftPadding: 0; rightPadding: 0
@@ -242,6 +315,7 @@ Rectangle {
             }
 
             ListView {
+                id: treeList
                 anchors.fill: parent
                 anchors.leftMargin: 6
                 anchors.rightMargin: 6
@@ -258,31 +332,49 @@ Rectangle {
                     readonly property var w: modelData.item
                     readonly property bool isRoot: modelData.isRoot
                     readonly property bool watchedSub: !isRoot && (hud.watches || []).some(x => (x.watch_name || x.name) === modelData.key)
+                    readonly property var badges: hud.windowBadgesFor ? (hud.windowBadgesFor(modelData.key) || []) : []
                     property bool editingInline: false
 
-                    width: ListView.view.width
-                    height: 30
+                    width: treeList.width
+                    height: 28
                     radius: 8
                     color: rowHover.hovered ? Theme.withAlpha(Theme.hover, 0.72) : "transparent"
                     HoverHandler { id: rowHover }
 
+                    // Poll struct raw hex and expanded child values every 3rd tick (~10Hz) for 1:1 Python live preview
+                    readonly property int liveBucket: Math.floor(hud.tick / 3)
                     readonly property string valText: {
-                        const _t = hud.tick
-                        if (!isRoot && !watchedSub) return hud.typeFormatter(w)
-                        return hud.live ? hud.valueFormatter(w) : hud.typeFormatter(w)
+                        if (!hud.live) return hud.typeFormatter(w)
+                        if (isRoot) {
+                            const _t = hud.tick
+                            if (w.is_struct || modelData.expandable) {
+                                const _b = liveBucket
+                                return hud.readStructHexPreview(w)
+                            }
+                            return hud.valueFormatter(w)
+                        }
+                        if (watchedSub) {
+                            const _t = hud.tick
+                            return hud.valueFormatter(w)
+                        }
+                        const _b = liveBucket
+                        return hud.readChildLiveValue(w)
                     }
                     readonly property color barColor: w.color || hud.fallbackColors[modelData.rootIdx % hud.fallbackColors.length]
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 6 + Math.min(modelData.depth, 4) * 11
+                        anchors.leftMargin: 6 + Math.min(modelData.depth, 4) * 10
                         anchors.rightMargin: 6
                         spacing: 5
 
-                        // Clickable 5x16 vertical color pill bar (toggle visibility)
+                        // Left vertical color pill bar (bright on root, subtle guide on child)
                         Rectangle {
-                            width: 5; height: 16; radius: 2.5
-                            color: w.visible === false ? Theme.muted : rowItem.barColor
+                            width: isRoot ? 4 : 2
+                            height: isRoot ? 16 : 14
+                            radius: 2
+                            color: !isRoot ? Theme.withAlpha(Theme.border, 0.7)
+                                 : (w.visible === false ? Theme.muted : rowItem.barColor)
                             opacity: w.visible === false ? 0.35 : 1.0
                             MouseArea {
                                 anchors.fill: parent
@@ -290,19 +382,22 @@ Rectangle {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     if (rowItem.isRoot) hud.visibilityToggled(rowItem.w)
-                                    else if (!rowItem.watchedSub) hud.childWatchAdded(rowItem.w)
                                 }
                             }
                         }
 
-                        // Expand/collapse button for structs/pointers
-                        PillButton {
+                        // Expand/collapse caret for structs/arrays
+                        Label {
                             visible: modelData.expandable
-                            compact: true; variant: "ghost"
-                            implicitWidth: 18; implicitHeight: 18
-                            leftPadding: 0; rightPadding: 0
                             text: modelData.expanded ? "▾" : "▸"
-                            onClicked: hud.toggleExpand(modelData.key)
+                            color: Theme.muted
+                            font.pixelSize: 11
+                            MouseArea {
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: hud.toggleExpand(modelData.key)
+                            }
                         }
 
                         Label {
@@ -313,31 +408,50 @@ Rectangle {
                             Layout.fillWidth: true
                             elide: Text.ElideMiddle
                             textFormat: Text.PlainText
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: if (modelData.expandable) hud.toggleExpand(modelData.key)
+                            }
                         }
 
-                        // Sub-member quick observe pill
-                        PillButton {
-                            visible: !rowItem.isRoot && !rowItem.watchedSub && !w.is_struct
-                            compact: true; variant: "ghost"; implicitHeight: 20
-                            text: "+观测"
-                            onClicked: hud.childWatchAdded(rowItem.w)
+                        // Window assignment badges ([波1], [3D1], etc. — Screenshots 4, 6)
+                        Repeater {
+                            model: rowItem.badges
+                            delegate: Rectangle {
+                                required property string modelData
+                                implicitWidth: bText.implicitWidth + 8
+                                implicitHeight: 17
+                                radius: 5
+                                color: Theme.withAlpha(Theme.primaryContainer, 0.72)
+                                border.width: 1
+                                border.color: Theme.withAlpha(Theme.primary, 0.35)
+                                Label {
+                                    id: bText
+                                    anchors.centerIn: parent
+                                    text: modelData
+                                    color: Theme.containerText
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                }
+                            }
                         }
 
                         // Live value OR inline editor on double-click
                         Label {
-                            visible: !rowItem.editingInline && (rowItem.isRoot || rowItem.watchedSub || w.is_struct)
+                            visible: !rowItem.editingInline
                             text: rowItem.valText
-                            color: hud.live ? Theme.fg : Theme.muted
+                            color: hud.live ? (w.is_struct ? Theme.muted : Theme.fg) : Theme.muted
                             font.family: "monospace"
-                            font.pixelSize: 12
-                            Layout.maximumWidth: 122
+                            font.pixelSize: w.is_struct ? 10 : 11
+                            Layout.maximumWidth: 112
+                            horizontalAlignment: Text.AlignRight
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
                             MouseArea {
                                 anchors.fill: parent
-                                cursorShape: hud.hardwareConnected && rowItem.isRoot && !w.is_struct ? Qt.IBeamCursor : Qt.ArrowCursor
+                                cursorShape: hud.hardwareConnected && !w.is_struct ? Qt.IBeamCursor : Qt.ArrowCursor
                                 onDoubleClicked: {
-                                    if (hud.hardwareConnected && rowItem.isRoot && !w.is_struct && Number(w.count || 1) === 1) {
+                                    if (hud.hardwareConnected && !w.is_struct && Number(w.count || 1) <= 1) {
                                         inlineEdit.text = rowItem.valText
                                         rowItem.editingInline = true
                                         inlineEdit.forceActiveFocus()
@@ -350,8 +464,8 @@ Rectangle {
                         ThemedTextField {
                             id: inlineEdit
                             visible: rowItem.editingInline
-                            Layout.preferredWidth: 100
-                            implicitHeight: 24
+                            Layout.preferredWidth: 96
+                            implicitHeight: 23
                             font.family: "monospace"
                             font.pixelSize: 11
                             onAccepted: {
@@ -360,6 +474,28 @@ Rectangle {
                             }
                             Keys.onEscapePressed: rowItem.editingInline = false
                             onActiveFocusChanged: if (!activeFocus) rowItem.editingInline = false
+                        }
+
+                        // Right-side circular watch toggle "○" on expanded struct children (Screenshot 6)
+                        Rectangle {
+                            visible: !rowItem.isRoot && !w.is_struct
+                            width: 13; height: 13; radius: 7
+                            color: rowItem.watchedSub ? Theme.primary : "transparent"
+                            border.width: 1.5
+                            border.color: rowItem.watchedSub ? Theme.primary : Theme.muted
+                            ToolTip.visible: subToggleMa.containsMouse
+                            ToolTip.text: rowItem.watchedSub ? "取消独立观测" : "加入独立观测"
+                            MouseArea {
+                                id: subToggleMa
+                                anchors.fill: parent
+                                anchors.margins: -3
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (rowItem.watchedSub) hud.childWatchRemoved(modelData.key)
+                                    else hud.childWatchAdded(rowItem.w)
+                                }
+                            }
                         }
                     }
 
@@ -370,7 +506,7 @@ Rectangle {
                     Menu {
                         id: rowMenu
                         MenuItem {
-                            visible: rowItem.isRoot && hud.hardwareConnected && !rowItem.w.is_struct && Number(rowItem.w.count || 1) === 1
+                            visible: hud.hardwareConnected && !rowItem.w.is_struct && Number(rowItem.w.count || 1) <= 1
                             text: "在线修改变量值…"
                             onTriggered: {
                                 inlineEdit.text = rowItem.valText
@@ -397,7 +533,7 @@ Rectangle {
                             }
                         }
                         Menu {
-                            enabled: rowItem.isRoot && !rowItem.w.is_struct
+                            enabled: !rowItem.w.is_struct
                             title: "分配到波形子图"
                             MenuItem { text: "图 1"; onTriggered: hud.subplotAssigned(rowItem.w, 0) }
                             MenuItem { text: "图 2"; onTriggered: hud.subplotAssigned(rowItem.w, 1) }
@@ -434,6 +570,16 @@ Rectangle {
                             }
                         }
                         MenuSeparator {}
+                        MenuItem {
+                            visible: rowItem.isRoot && modelData.rootIdx > 0
+                            text: "上移一项"
+                            onTriggered: hud.watchReordered(modelData.rootIdx, modelData.rootIdx - 1)
+                        }
+                        MenuItem {
+                            visible: rowItem.isRoot && modelData.rootIdx + 1 < (hud.watches || []).length
+                            text: "下移一项"
+                            onTriggered: hud.watchReordered(modelData.rootIdx, modelData.rootIdx + 1)
+                        }
                         MenuItem {
                             text: "在内存视图中查看地址"
                             onTriggered: hud.jumpMemoryRequested(rowItem.w)

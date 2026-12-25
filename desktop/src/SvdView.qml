@@ -1,9 +1,9 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs as Dialogs
 import LiveDebug 1.0
 
+// 1:1 replica of Python live_debug/qt_mem_svd.py::SvdPanel (Screenshot 9)
 ColumnLayout {
     id: view
     required property QtObject backend
@@ -31,6 +31,8 @@ ColumnLayout {
     property var prevValues: ({})
     property var expandedRegs: ({})
     property int refreshCount: 0
+    property int lastReadCount: 0
+    property string statusMsg: ""
 
     spacing: 6
 
@@ -39,6 +41,15 @@ ColumnLayout {
         const width = Math.max(2, Math.ceil((bits || 32) / 4))
         const unsigned = bits <= 32 ? ((val >>> 0).toString(16)) : Math.floor(val).toString(16)
         return "0x" + unsigned.toUpperCase().padStart(width, "0")
+    }
+    function formatOffset(reg, periph) {
+        const base = Number(periph?.base_address || 0)
+        const off = Math.max(0, Number(reg.addr || 0) - base)
+        return " (+0x" + off.toString(16).toUpperCase().padStart(2, "0") + ")"
+    }
+    function formatRegValBoth(val, bits) {
+        const u = bits <= 32 ? (val >>> 0) : Math.floor(val)
+        return formatHex(val, bits) + " (" + u + ")"
     }
     function extractField(regVal, field) {
         if (field.bit_offset < 32 && field.bit_offset + field.bit_width <= 32) {
@@ -65,6 +76,42 @@ ColumnLayout {
     function isWriteOnly(reg) {
         return reg.access === "WO" || reg.access === "WO1"
     }
+    function totalRegCount() {
+        if (!device || !device.peripherals) return 0
+        let total = 0
+        for (const p of device.peripherals) total += (p.registers ? p.registers.length : 0)
+        return total
+    }
+    function parseWriteVal(txt) {
+        const s = String(txt || "").trim().replace(/_/g, "")
+        if (!s) return NaN
+        if (/^0x/i.test(s)) return parseInt(s, 16)
+        if (/^0b/i.test(s)) return parseInt(s.slice(2), 2)
+        return parseInt(s, 10)
+    }
+    function commitRegisterWrite(reg, text) {
+        const v = parseWriteVal(text)
+        if (!isFinite(v) || v < 0 || v > 0xFFFFFFFF) {
+            statusMsg = "无效写入值: " + text
+            return
+        }
+        const err = backend.writeSvdRegister(reg.addr, v >>> 0)
+        statusMsg = err ? ("写入失败 · " + err) : ("已写入 " + reg.name + " = " + formatHex(v >>> 0, reg.size_bits))
+        if (!err) refreshRegisters()
+    }
+    function commitFieldWrite(reg, field, text) {
+        const v = parseWriteVal(text)
+        if (!isFinite(v) || v < 0) {
+            statusMsg = "无效位域值: " + text
+            return
+        }
+        const cur = Number(regValues[String(reg.addr)] || 0) >>> 0
+        const mask = field.bit_width >= 32 ? 0xFFFFFFFF : (((1 << field.bit_width) - 1) >>> 0)
+        const nextVal = ((cur & (~((mask << field.bit_offset) >>> 0))) | (((v & mask) << field.bit_offset) >>> 0)) >>> 0
+        const err = backend.writeSvdRegister(reg.addr, nextVal)
+        statusMsg = err ? ("写入位域失败 · " + err) : ("已写入 " + reg.name + "." + field.name + " = " + v)
+        if (!err) refreshRegisters()
+    }
     function emitEdit() {
         edited({
             svd_path: svdPath,
@@ -83,6 +130,7 @@ ColumnLayout {
         regValues = ({})
         prevValues = ({})
         expandedRegs = ({})
+        lastReadCount = 0
         activeRequest = (panelIndex + 1) * 100000 + (++localSeq)
         backend.loadSvd(activeRequest, projectSource, useMock ? "" : svdPath)
     }
@@ -109,6 +157,7 @@ ColumnLayout {
         const raw = JSON.parse(backend.readSvdRegisters(JSON.stringify(addrs)))
         const next = Object.assign({}, regValues)
         const prev = Object.assign({}, regValues)
+        let readOk = 0
         for (const reg of cur.registers) {
             if (isWriteOnly(reg)) continue
             if (reg.read_action && !includeSideEffects) {
@@ -116,10 +165,15 @@ ColumnLayout {
                 continue
             }
             const k = String(reg.addr)
-            if (raw[k] !== undefined) next[k] = raw[k]
+            if (raw[k] !== undefined) {
+                next[k] = raw[k]
+                ++readOk
+            }
         }
         prevValues = prev
         regValues = next
+        lastReadCount = readOk
+        statusMsg = cur.name + ": 已读取 " + readOk + " 个寄存器"
         ++refreshCount
     }
     function toggleExpand(name) {
@@ -157,7 +211,11 @@ ColumnLayout {
 
     Component.onCompleted: {
         discoveredSvds = JSON.parse(backend.discoverSvds(projectSource, deviceHint))
-        requestLoad(svdPath, useMock)
+        if (!svdPath && discoveredSvds.length > 0 && !initialState.use_mock_svd) {
+            requestLoad(discoveredSvds[0].path, false)
+        } else {
+            requestLoad(svdPath, useMock)
+        }
     }
 
     readonly property var filteredPeripherals: {
@@ -202,62 +260,63 @@ ColumnLayout {
         return rows
     }
 
-    Dialogs.FileDialog {
+    ThemedFileDialog {
         id: svdPicker
-        title: "选择 CMSIS-SVD 描述文件"
-        nameFilters: ["CMSIS-SVD (*.svd *.SVD *.xml *.XML)"]
-        onAccepted: {
-            view.requestLoad(view.backend.localPath(selectedFile), false)
+        backend: view.backend
+        title: "选择 CMSIS-SVD 文件"
+        filterItems: [{label: "CMSIS-SVD (*.svd *.xml)", exts: "svd,xml"}, {label: "所有文件 (*)", exts: ""}]
+        onFileAccepted: p => {
+            view.requestLoad(p, false)
             view.emitEdit()
         }
     }
 
+    // Row 1: SVD + full-width SVD picker combo + 导入… + "STM32F401x · 46 外设 / 673 寄存器" (Screenshot 9)
     RowLayout {
         Layout.fillWidth: true
-        spacing: 6
-        PillButton {
-            compact: true
-            text: "内置示例"
-            highlighted: view.useMock
-            onClicked: { view.requestLoad("", true); view.emitEdit() }
-        }
+        spacing: 8
+        Label { text: "SVD"; color: Theme.muted; font.pixelSize: 12 }
         ThemedComboBox {
-            visible: view.discoveredSvds.length > 0
-            Layout.preferredWidth: 185
-            model: ["本机 SVD (" + view.discoveredSvds.length + ")…"].concat(view.discoveredSvds.map(x => x.label))
+            Layout.fillWidth: true
+            model: {
+                const list = view.discoveredSvds.map(x => "最近 · " + x.label)
+                if (view.svdPath && !view.discoveredSvds.some(x => x.path === view.svdPath)) {
+                    list.unshift("当前 · " + view.svdPath.split(/[\\/]/).pop())
+                }
+                list.push("内置示例 SVD (STM32F4)")
+                return list
+            }
             onActivated: i => {
-                if (i <= 0) return
-                const item = view.discoveredSvds[i - 1]
-                if (item?.path) {
-                    view.requestLoad(item.path, false)
+                const offset = (view.svdPath && !view.discoveredSvds.some(x => x.path === view.svdPath)) ? 1 : 0
+                if (i >= offset && i - offset < view.discoveredSvds.length) {
+                    view.requestLoad(view.discoveredSvds[i - offset].path, false)
+                    view.emitEdit()
+                } else if (i === count - 1) {
+                    view.requestLoad("", true)
                     view.emitEdit()
                 }
             }
         }
         PillButton {
             compact: true
-            text: "导入 .svd…"
+            text: "导入…"
             onClicked: svdPicker.open()
         }
         Label {
-            Layout.fillWidth: true
-            elide: Text.ElideMiddle
             textFormat: Text.PlainText
-            color: view.loadError ? Theme.warn : Theme.accent
+            font.pixelSize: 12
+            color: view.loadError ? Theme.warn : Theme.muted
             text: view.loading ? "正在解析 SVD…"
                 : view.loadError ? view.loadError
-                : view.device ? (view.device.name + (view.device.cpu_name ? " · " + view.device.cpu_name : "") +
-                    " · " + (view.device.peripherals?.length || 0) + " 外设" + (view.useMock ? "（内置示例）" : ""))
+                : view.device ? (view.device.name + " · " + (view.device.peripherals?.length || 0) + " 外设 / " + view.totalRegCount() + " 寄存器")
                 : "未加载 SVD"
-            HoverHandler { id: devHover }
-            ToolTip.visible: devHover.hovered && !!view.svdPath
-            ToolTip.text: view.svdPath
         }
     }
 
+    // Row 2: search + 含读副作用 + 自动刷新 + 刷新 (Screenshot 9)
     RowLayout {
         Layout.fillWidth: true
-        spacing: 6
+        spacing: 8
         ThemedTextField {
             id: searchBox
             Layout.fillWidth: true
@@ -269,8 +328,6 @@ ColumnLayout {
         ThemedCheckBox {
             text: "含读副作用"
             checked: view.includeSideEffects
-            ToolTip.visible: hovered
-            ToolTip.text: "包含带有 SVD readAction（如清标志/FIFO 出队）的寄存器"
             onToggled: {
                 view.includeSideEffects = checked
                 view.emitEdit()
@@ -278,98 +335,94 @@ ColumnLayout {
             }
         }
         ThemedCheckBox {
-            visible: view.liveReadable
-            text: "自动"
+            text: "自动刷新"
             checked: view.autoRefresh
             onToggled: { view.autoRefresh = checked; view.emitEdit() }
         }
         PillButton {
             compact: true
-            variant: "primary"
             text: "刷新"
             enabled: view.liveReadable && !!view.device
-            ToolTip.visible: hovered
-            ToolTip.text: view.liveReadable ? (view.backend.isHardware() ? "通过 SWD 只读刷新外设寄存器" : "只读刷新模拟外设寄存器") : "当前为离线浏览模式"
             onClicked: view.refreshRegisters()
         }
     }
 
+    // Split view: compact single-line peripheral list + 6-column register/bitfield tree table
     RowLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         spacing: 8
+
         Rectangle {
-            Layout.preferredWidth: 158
+            Layout.preferredWidth: 196
             Layout.fillHeight: true
-            color: "#101620"
-            radius: 6
-            border.color: "#2b3b4e"
+            color: Theme.plotBg
+            radius: Theme.radiusSm
+            border.color: Theme.withAlpha(Theme.border, 0.5)
             clip: true
             ListView {
                 id: periphList
                 anchors.fill: parent
                 anchors.margins: 4
                 model: view.filteredPeripherals
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 delegate: Rectangle {
                     required property var modelData
                     required property int index
                     readonly property bool selected: view.currentPeripheral?.name === modelData.name
                     width: periphList.width
-                    height: 36
-                    radius: 4
-                    color: selected ? "#264170" : index % 2 ? "#141d2b" : "transparent"
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 6
-                        spacing: 0
-                        Label {
-                            text: modelData.name
-                            textFormat: Text.PlainText
-                            color: selected ? "#ffffff" : "#e6edf6"
-                            font.bold: selected
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                        Label {
-                            text: view.formatHex(modelData.base_address, 32)
-                            textFormat: Text.PlainText
-                            color: "#8ea3be"
-                            font.pixelSize: 11
-                        }
+                    height: 24
+                    radius: 5
+                    color: selected ? Theme.selBg : pMa.containsMouse ? Theme.withAlpha(Theme.hover, 0.5) : "transparent"
+                    Label {
+                        anchors { fill: parent; leftMargin: 8; rightMargin: 6 }
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        font.pixelSize: 12
+                        font.bold: selected
+                        color: selected ? Theme.containerText : Theme.fg
+                        text: modelData.name + " " + view.formatHex(modelData.base_address, 32)
                     }
                     MouseArea {
+                        id: pMa
                         anchors.fill: parent
+                        hoverEnabled: true
                         onClicked: {
                             view.selectedPeriph = modelData.name
                             view.emitEdit()
-                            if (view.demoMode) view.refreshRegisters()
+                            if (view.liveReadable) view.refreshRegisters()
                         }
                     }
                 }
             }
         }
+
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            color: "#101620"
-            radius: 6
-            border.color: "#2b3b4e"
+            color: Theme.plotBg
+            radius: Theme.radiusSm
+            border.color: Theme.withAlpha(Theme.border, 0.5)
             clip: true
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 4
-                spacing: 2
-                RowLayout {
+                spacing: 0
+                Rectangle {
                     Layout.fillWidth: true
-                    spacing: 6
-                    Label { Layout.preferredWidth: 130; text: "寄存器 / 位域"; color: "#8ea3be"; font.bold: true; leftPadding: 6 }
-                    Label { Layout.preferredWidth: 94; text: "地址 / 位段"; color: "#8ea3be"; font.bold: true }
-                    Label { Layout.preferredWidth: 118; text: "数值"; color: "#8ea3be"; font.bold: true }
-                    Label { Layout.fillWidth: true; text: "说明"; color: "#8ea3be"; font.bold: true }
-                    Label { Layout.preferredWidth: 40; text: "权限"; color: "#8ea3be"; font.bold: true }
-                    Label { Layout.preferredWidth: 86; text: "复位值"; color: "#8ea3be"; font.bold: true }
+                    implicitHeight: 28
+                    color: Theme.headBg
+                    Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Theme.withAlpha(Theme.border, 0.45) }
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
+                        spacing: 6
+                        Label { Layout.preferredWidth: 132; text: "寄存器 / 位域"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                        Label { Layout.preferredWidth: 132; text: "地址 / 位段"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                        Label { Layout.preferredWidth: 168; text: "数值"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                        Label { Layout.fillWidth: true; text: "枚举 / 含义"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                        Label { Layout.preferredWidth: 38; text: "权限"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                        Label { Layout.preferredWidth: 86; text: "复位值"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                    }
                 }
                 ListView {
                     id: regList
@@ -377,8 +430,9 @@ ColumnLayout {
                     Layout.fillHeight: true
                     clip: true
                     model: view.registerRows
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                     delegate: Rectangle {
+                        id: regRow
                         required property var modelData
                         required property int index
                         readonly property bool isReg: modelData.kind === "reg"
@@ -389,77 +443,131 @@ ColumnLayout {
                         readonly property var regVal: view.regValues[addrKey]
                         readonly property bool changed: isReg && hasVal && view.prevValues[addrKey] !== undefined && view.prevValues[addrKey] !== regVal
                         readonly property bool skippedSide: isReg && !!reg.read_action && !view.includeSideEffects
+                        readonly property bool writable: !!view.backend && view.backend.isHardware() && (isReg ? reg.access !== "RO" : field.access !== "RO")
+                        property bool editing: false
+
                         width: regList.width
-                        height: 28
-                        color: isReg ? (index % 2 ? "#162030" : "#1a2638") : "#121a26"
+                        height: 26
+                        color: isReg ? (index % 2 ? Theme.withAlpha(Theme.headBg, 0.45) : "transparent") : Theme.withAlpha(Theme.winBg, 0.4)
+
                         RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: isReg ? 6 : 22
-                            anchors.rightMargin: 6
+                            anchors { fill: parent; leftMargin: isReg ? 8 : 24; rightMargin: 8 }
                             spacing: 6
+
                             Label {
-                                Layout.preferredWidth: isReg ? 124 : 108
+                                Layout.preferredWidth: isReg ? 132 : 116
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                color: isReg ? "#e6edf6" : "#b9cbe0"
-                                font.bold: isReg
+                                font.family: "monospace"
+                                font.pixelSize: 12
+                                color: isReg ? Theme.fg : Theme.muted
                                 text: isReg
                                     ? ((modelData.hasFields ? (modelData.expanded ? "▾ " : "▸ ") : "  ") + reg.name)
                                     : field.name
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: isReg && modelData.hasFields
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: view.toggleExpand(reg.name)
+                                }
                             }
                             Label {
-                                Layout.preferredWidth: 94
+                                Layout.preferredWidth: 132
                                 textFormat: Text.PlainText
-                                color: "#8ea3be"
-                                text: isReg ? view.formatHex(reg.addr, 32) : view.bitRangeLabel(field)
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                color: Theme.muted
+                                text: isReg ? (view.formatHex(reg.addr, 32) + view.formatOffset(reg, view.currentPeripheral)) : view.bitRangeLabel(field)
                             }
-                            Label {
-                                Layout.preferredWidth: 118
-                                elide: Text.ElideRight
-                                textFormat: Text.PlainText
-                                color: changed ? "#ffb46a" : skippedSide ? "#ffb46a" : hasVal ? "#62dfce" : "#7b8fa8"
-                                text: {
-                                    if (isReg) {
-                                        if (view.isWriteOnly(reg)) return "只写 (WO)"
-                                        if (skippedSide) return "跳过(" + reg.read_action + ")"
-                                        return hasVal ? view.formatHex(regVal, reg.size_bits) : "—"
+                            Item {
+                                Layout.preferredWidth: 168
+                                Layout.fillHeight: true
+                                Label {
+                                    visible: !regRow.editing
+                                    anchors.fill: parent
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    font.family: "monospace"
+                                    font.pixelSize: 11
+                                    color: changed ? Theme.warn : skippedSide ? Theme.warn : hasVal ? Theme.accent : Theme.muted
+                                    text: {
+                                        if (isReg) {
+                                            if (view.isWriteOnly(reg)) return "仅写 (WO)"
+                                            if (skippedSide) return "跳过(" + reg.read_action + ")"
+                                            return hasVal ? view.formatRegValBoth(regVal, reg.size_bits) : "—"
+                                        }
+                                        if (!hasVal || skippedSide || view.isWriteOnly(reg)) return "—"
+                                        return view.formatFieldValue(view.extractField(regVal, field), field)
                                     }
-                                    if (!hasVal || skippedSide || view.isWriteOnly(reg)) return "—"
-                                    return view.formatFieldValue(view.extractField(regVal, field), field)
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: regRow.writable ? Qt.IBeamCursor : Qt.ArrowCursor
+                                        onDoubleClicked: {
+                                            if (!regRow.writable) return
+                                            valEdit.text = isReg
+                                                ? (hasVal ? view.formatHex(regVal, reg.size_bits) : "0x0")
+                                                : (hasVal ? String(view.extractField(regVal, field)) : "0")
+                                            regRow.editing = true
+                                            valEdit.forceActiveFocus()
+                                            valEdit.selectAll()
+                                        }
+                                    }
+                                }
+                                ThemedTextField {
+                                    id: valEdit
+                                    visible: regRow.editing
+                                    anchors { fill: parent; topMargin: 2; bottomMargin: 2 }
+                                    font.family: "monospace"
+                                    font.pixelSize: 11
+                                    onAccepted: {
+                                        regRow.editing = false
+                                        if (isReg) view.commitRegisterWrite(reg, text)
+                                        else view.commitFieldWrite(reg, field, text)
+                                    }
+                                    Keys.onEscapePressed: regRow.editing = false
+                                    onActiveFocusChanged: if (!activeFocus) regRow.editing = false
                                 }
                             }
                             Label {
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                color: "#acbdd5"
+                                font.pixelSize: 12
+                                color: Theme.fg
                                 text: isReg ? (reg.description || "") : (field.description || "")
                                 HoverHandler { id: descHover }
                                 ToolTip.visible: descHover.hovered && text.length > 0
                                 ToolTip.text: text
                             }
                             Label {
-                                Layout.preferredWidth: 40
+                                Layout.preferredWidth: 38
                                 textFormat: Text.PlainText
-                                color: "#8ea3be"
+                                font.pixelSize: 11
+                                color: Theme.muted
                                 text: isReg ? reg.access : field.access
                             }
                             Label {
                                 Layout.preferredWidth: 86
                                 textFormat: Text.PlainText
-                                color: "#8ea3be"
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                color: Theme.muted
                                 text: isReg ? view.formatHex(reg.reset_value, reg.size_bits) : ""
                             }
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: isReg && modelData.hasFields
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: view.toggleExpand(reg.name)
                         }
                     }
                 }
             }
         }
+    }
+
+    // Bottom status bar ("GPIOA: 已读取 9 个寄存器", Screenshot 9)
+    Label {
+        Layout.fillWidth: true
+        font.pixelSize: 11
+        color: Theme.muted
+        elide: Text.ElideRight
+        text: view.statusMsg || (view.currentPeripheral ? (view.currentPeripheral.name + " · 离线预览") : "")
     }
 }

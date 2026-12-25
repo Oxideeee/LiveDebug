@@ -1,43 +1,64 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs as Dialogs
 import LiveDebug 1.0
 
-// 1:1 replica of live_debug/qt_dialogs.py::TargetPopover
-Dialog {
+// 1:1 replica of live_debug/qt_dialogs.py::TargetPopover (Screenshot 1)
+Popup {
     id: dlg
-    title: "目标与工程配置"
+    parent: Overlay.overlay
+    anchors.centerIn: parent
     modal: true
-    width: Math.min(580, (parent?.width || 640) - 24)
+    focus: true
+    closePolicy: Popup.CloseOnEscape
+    width: Math.min(584, (parent?.width || 640) - 24)
+    padding: 0
 
     required property QtObject backend
     required property string projectPath
     required property string elfPath
     required property string deviceName
-    required property string probeType // "jlink" | "mock"
+    required property string probeType // "jlink" | "stlink" | "cmsis-dap" | "openocd" | "pyocd" | "gdb" | "mock"
     required property string probeSerial
     required property int speedKhz
     required property real pollMs
     required property bool autoReloadElf
+    property bool adaptivePollPace: true
 
     signal targetApplied(var state)
     signal openProjectRequested(string path)
     signal saveProjectRequested()
     signal reloadElfRequested(string path)
+    signal presetApplied(var presetData)
 
     property var detectedProbes: []
     property var recentList: []
+    property var presetNames: []
+    property string lastHwProbe: "jlink"
     property bool syncingRate: false
+    property bool syncingProbe: false
 
-    readonly property var probeIds: ["jlink", "mock"]
-    readonly property var probeLabels: ["SEGGER J-Link (SWD)", "模拟模式 (Mock / Demo)"]
+    readonly property var probeIds: ["jlink", "stlink", "cmsis-dap", "openocd", "pyocd", "gdb", "mock"]
+    readonly property var probeLabels: [
+        "SEGGER J-Link",
+        "ST-Link (probe-rs / OpenOCD)",
+        "CMSIS-DAP / DAPLink",
+        "OpenOCD (SWD / GDB)",
+        "PyOCD",
+        "GDB Server (TCP)",
+        "离线模拟 (Mock)"
+    ]
     readonly property var devicePresets: [
         "STM32F407IG", "STM32F407VG", "STM32F427IG",
         "STM32F103C8", "STM32F103ZE", "STM32G474RE",
         "STM32H723VG", "STM32H743VI", "nRF52840_xxAA",
         "RP2040", "Cortex-M4", "Cortex-M7"
     ]
+
+    function reloadPresetList() {
+        const map = (Theme.config && Theme.config.workspace_presets) ? Theme.config.workspace_presets : ({})
+        presetNames = Object.keys(map).sort()
+    }
 
     function scanProbes() {
         try {
@@ -51,255 +72,402 @@ Dialog {
     onOpened: {
         elfEdit.text = elfPath
         autoReloadChk.checked = autoReloadElf
-        probeBox.currentIndex = Math.max(0, probeIds.indexOf(probeType))
+        adaptiveChk.checked = adaptivePollPace
+        syncingProbe = true
+        const pid = probeIds.includes(probeType) ? probeType : "jlink"
+        if (pid !== "mock") lastHwProbe = pid
+        probeBox.currentIndex = Math.max(0, probeIds.indexOf(pid))
+        mockChk.checked = (pid === "mock")
+        syncingProbe = false
         serialEdit.text = probeSerial
         devEdit.text = deviceName || "STM32F407IG"
         speedSpin.value = Math.max(100, Math.min(50000, speedKhz || 4000))
-        const ms = Math.max(0.1, Math.min(5000, pollMs || 4.0))
-        pollMsEdit.text = ms.toFixed(2)
-        pollHzEdit.text = (1000.0 / ms).toFixed(1)
+        const ms = Math.max(0.1, Math.min(5000, pollMs || 0.5))
+        syncingRate = true
+        pollMsSpin.value = ms
+        pollHzSpin.value = 1000.0 / ms
+        syncingRate = false
+        reloadPresetList()
+        presetBox.currentIndex = 0
         try { recentList = backend.recent("list", "") } catch (e) { recentList = [] }
         scanProbes()
     }
 
     background: Rectangle {
         radius: Theme.radiusLg
-        color: Theme.glassPopup
+        color: Theme.winBg
         border.width: 1
         border.color: Theme.glassBorder
     }
 
-    Dialogs.FileDialog {
+    ThemedFileDialog {
         id: elfPicker
-        title: "选择固件 ELF / AXF"
-        nameFilters: ["固件 ELF (*.elf *.axf *.ELF *.AXF)", "所有文件 (*)"]
-        onAccepted: elfEdit.text = dlg.backend.localPath(selectedFile)
+        backend: dlg.backend
+        title: "选择固件 ELF"
+        filterItems: [
+            {label: "ELF/AXF (*.elf *.axf *.out)", exts: "elf,axf,out"},
+            {label: "所有文件 (*)", exts: ""}
+        ]
+        onFileAccepted: p => elfEdit.text = p
     }
 
-    Dialogs.FileDialog {
+    ThemedFileDialog {
         id: projectPicker
-        title: "打开工程或 ELF"
-        nameFilters: ["LiveDebug 工程 / ELF (*.livedebug *.elf *.axf)", "所有文件 (*)"]
-        onAccepted: {
+        backend: dlg.backend
+        title: "打开 LiveDebug 工程"
+        filterItems: [
+            {label: "LiveDebug 工程 (*.livedebug)", exts: "livedebug"},
+            {label: "ELF/AXF (*.elf *.axf *.out)", exts: "elf,axf,out"},
+            {label: "所有文件 (*)", exts: ""}
+        ]
+        onFileAccepted: p => {
             dlg.close()
-            dlg.openProjectRequested(dlg.backend.localPath(selectedFile))
+            dlg.openProjectRequested(p)
         }
     }
 
-    contentItem: ColumnLayout {
-        spacing: 12
+    Dialog {
+        id: savePresetDlg
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        title: "保存工作区预设"
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            const name = presetNameField.text.trim()
+            if (!name) return
+            const presets = Object.assign({}, (Theme.config && Theme.config.workspace_presets) || ({}))
+            presets[name] = {
+                elf: elfEdit.text.trim(),
+                device: devEdit.text.trim() || "STM32F407IG",
+                probe: mockChk.checked ? "mock" : (dlg.probeIds[probeBox.currentIndex] || "jlink"),
+                probe_serial: serialEdit.text.trim(),
+                speed: Math.round(speedSpin.value),
+                poll_ms: pollMsSpin.value,
+                auto_reload_elf: autoReloadChk.checked,
+                adaptive_poll_pace: adaptiveChk.checked
+            }
+            const res = JSON.parse(dlg.backend.saveUiConfig(JSON.stringify({workspace_presets: presets})))
+            if (res.ok && res.config) Theme.applyConfig(res.config)
+            dlg.reloadPresetList()
+            const idx = dlg.presetNames.indexOf(name)
+            if (idx >= 0) presetBox.currentIndex = idx + 1
+            presetNameField.text = ""
+        }
+        ThemedTextField {
+            id: presetNameField
+            implicitWidth: 260
+            placeholderText: "输入预设名称（如 HeavyEngineer_Gimbal）"
+        }
+    }
 
-        Label {
-            text: "目标与工程配置"
-            color: Theme.fg
-            font.pixelSize: 15
-            font.bold: true
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Title bar matching Python "目标与工程配置 — Live Debug"
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 38
+            radius: Theme.radiusLg
+            color: Theme.headBg
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 12; color: Theme.headBg }
+            Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Theme.withAlpha(Theme.border, 0.5) }
+            Label {
+                anchors.centerIn: parent
+                text: "目标与工程配置 — Live Debug"
+                color: Theme.fg
+                font.pixelSize: 13
+                font.bold: true
+            }
+            PillButton {
+                anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                compact: true; variant: "ghost"
+                implicitWidth: 24; implicitHeight: 24; leftPadding: 0; rightPadding: 0
+                text: "×"
+                onClicked: dlg.close()
+            }
         }
 
-        GridLayout {
+        ColumnLayout {
             Layout.fillWidth: true
-            columns: 2
-            columnSpacing: 12
-            rowSpacing: 10
+            Layout.margins: 18
+            spacing: 12
 
-            // 工程档案
-            Label { text: "工程档案"; color: Theme.muted; font.pixelSize: 12 }
-            RowLayout {
+            Label {
+                text: "目标与工程配置"
+                color: Theme.fg
+                font.pixelSize: 15
+                font.bold: true
+            }
+
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 6
-                Label {
+                columns: 2
+                columnSpacing: 12
+                rowSpacing: 10
+
+                // 工程档案
+                Label { text: "工程档案"; color: Theme.muted; font.pixelSize: 12 }
+                RowLayout {
                     Layout.fillWidth: true
-                    elide: Text.ElideMiddle
-                    textFormat: Text.PlainText
-                    color: dlg.projectPath ? Theme.fg : Theme.muted
-                    text: dlg.projectPath ? dlg.projectPath.split(/[\\/]/).pop() : "未打开独立工程"
-                }
-                PillButton { compact: true; text: "打开…"; onClicked: projectPicker.open() }
-                PillButton {
-                    compact: true; variant: "ghost"; text: "最近 ▾"
-                    enabled: dlg.recentList.length > 0
-                    onClicked: recentMenu.popup()
-                    Menu {
-                        id: recentMenu
-                        Instantiator {
-                            model: dlg.recentList
-                            delegate: MenuItem {
-                                required property string modelData
-                                text: modelData
-                                onTriggered: { dlg.close(); dlg.openProjectRequested(modelData) }
+                    spacing: 6
+                    Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                        font.pixelSize: 12
+                        color: dlg.projectPath ? Theme.fg : Theme.muted
+                        text: dlg.projectPath ? dlg.projectPath.split(/[\\/]/).pop() : "未打开独立工程"
+                    }
+                    PillButton { compact: true; text: "打开…"; onClicked: projectPicker.open() }
+                    PillButton {
+                        compact: true; variant: "ghost"; text: "最近 ▾"
+                        enabled: dlg.recentList.length > 0
+                        onClicked: recentMenu.popup()
+                        Menu {
+                            id: recentMenu
+                            Instantiator {
+                                model: dlg.recentList
+                                delegate: MenuItem {
+                                    required property string modelData
+                                    text: modelData
+                                    onTriggered: { dlg.close(); dlg.openProjectRequested(modelData) }
+                                }
+                                onObjectAdded: (i, item) => recentMenu.insertItem(i, item)
+                                onObjectRemoved: (i, item) => recentMenu.removeItem(item)
                             }
-                            onObjectAdded: (i, item) => recentMenu.insertItem(i, item)
-                            onObjectRemoved: (i, item) => recentMenu.removeItem(item)
+                        }
+                    }
+                    PillButton { compact: true; text: "另存为…"; onClicked: { dlg.close(); dlg.saveProjectRequested() } }
+                }
+
+                // 工作区预设
+                Label { text: "工作区预设"; color: Theme.muted; font.pixelSize: 12 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    ThemedComboBox {
+                        id: presetBox
+                        Layout.fillWidth: true
+                        model: ["(当前 / 自定义)"].concat(dlg.presetNames)
+                    }
+                    PillButton {
+                        compact: true; text: "应用"
+                        enabled: presetBox.currentIndex > 0
+                        onClicked: {
+                            const key = dlg.presetNames[presetBox.currentIndex - 1]
+                            const map = (Theme.config && Theme.config.workspace_presets) || ({})
+                            const p = map[key]
+                            if (!p) return
+                            elfEdit.text = p.elf || ""
+                            devEdit.text = p.device || "STM32F407IG"
+                            serialEdit.text = p.probe_serial || ""
+                            speedSpin.value = p.speed || 4000
+                            pollMsSpin.value = p.poll_ms || 0.5
+                            pollHzSpin.value = 1000.0 / Math.max(0.1, pollMsSpin.value)
+                            autoReloadChk.checked = p.auto_reload_elf !== false
+                            adaptiveChk.checked = p.adaptive_poll_pace !== false
+                            const pid = p.probe || "jlink"
+                            probeBox.currentIndex = Math.max(0, dlg.probeIds.indexOf(pid))
+                            mockChk.checked = (pid === "mock")
+                            dlg.presetApplied(p)
+                        }
+                    }
+                    PillButton {
+                        compact: true; variant: "primary"; text: "保存预设"
+                        onClicked: savePresetDlg.open()
+                    }
+                    PillButton {
+                        compact: true; variant: "ghost"; text: "删除"
+                        enabled: presetBox.currentIndex > 0
+                        onClicked: {
+                            const key = dlg.presetNames[presetBox.currentIndex - 1]
+                            const presets = Object.assign({}, (Theme.config && Theme.config.workspace_presets) || ({}))
+                            delete presets[key]
+                            const res = JSON.parse(dlg.backend.saveUiConfig(JSON.stringify({workspace_presets: presets})))
+                            if (res.ok && res.config) Theme.applyConfig(res.config)
+                            dlg.reloadPresetList()
+                            presetBox.currentIndex = 0
                         }
                     }
                 }
-                PillButton { compact: true; text: "另存为…"; onClicked: { dlg.close(); dlg.saveProjectRequested() } }
-            }
 
-            // 固件 ELF
-            Label { text: "固件 ELF"; color: Theme.muted; font.pixelSize: 12 }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                ThemedTextField {
-                    id: elfEdit
+                // 固件 ELF
+                Label { text: "固件 ELF"; color: Theme.muted; font.pixelSize: 12 }
+                RowLayout {
                     Layout.fillWidth: true
-                    placeholderText: "固件 .elf / .axf"
+                    spacing: 6
+                    ThemedTextField {
+                        id: elfEdit
+                        Layout.fillWidth: true
+                        placeholderText: "固件 .elf / .axf"
+                    }
+                    PillButton { compact: true; text: "浏览…"; onClicked: elfPicker.open() }
+                    PillButton {
+                        compact: true; variant: "ghost"; text: "重载"
+                        enabled: elfEdit.text.trim().length > 0 && !mockChk.checked
+                        onClicked: dlg.reloadElfRequested(elfEdit.text.trim())
+                    }
                 }
-                PillButton { compact: true; text: "浏览…"; onClicked: elfPicker.open() }
-                PillButton {
-                    compact: true; variant: "ghost"; text: "重载"
-                    enabled: elfEdit.text.trim().length > 0
-                    onClicked: dlg.reloadElfRequested(elfEdit.text.trim())
+
+                Item { width: 1; height: 1 }
+                ThemedCheckBox {
+                    id: autoReloadChk
+                    text: "监听 ELF 变更并自动热重载符号与地址"
                 }
-            }
 
-            Item { width: 1; height: 1 }
-            ThemedCheckBox {
-                id: autoReloadChk
-                text: "监听 ELF 变更并自动热重载符号与地址"
-            }
-
-            // 调试探针
-            Label { text: "调试探针"; color: Theme.muted; font.pixelSize: 12 }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                ThemedComboBox {
-                    id: probeBox
+                // 调试探针
+                Label { text: "调试探针"; color: Theme.muted; font.pixelSize: 12 }
+                RowLayout {
                     Layout.fillWidth: true
-                    model: dlg.probeLabels
-                }
-                PillButton {
-                    compact: true; variant: "ghost"; text: "扫描"
-                    ToolTip.visible: hovered; ToolTip.text: "扫描本机已连接的 USB J-Link 探针"
-                    onClicked: {
-                        dlg.scanProbes()
-                        if (dlg.detectedProbes.length > 0) {
-                            probeBox.currentIndex = 0
-                            serialEdit.text = dlg.detectedProbes[0].serial || ""
+                    spacing: 6
+                    ThemedComboBox {
+                        id: probeBox
+                        Layout.fillWidth: true
+                        model: dlg.probeLabels
+                        onActivated: i => {
+                            if (dlg.syncingProbe) return
+                            dlg.syncingProbe = true
+                            const pid = dlg.probeIds[i] || "jlink"
+                            if (pid !== "mock") dlg.lastHwProbe = pid
+                            mockChk.checked = (pid === "mock")
+                            dlg.syncingProbe = false
                         }
+                    }
+                    PillButton {
+                        compact: true; variant: "ghost"; text: "扫描"
+                        ToolTip.visible: hovered; ToolTip.text: "扫描本机已连接的 USB 调试探针"
+                        onClicked: {
+                            dlg.scanProbes()
+                            if (dlg.detectedProbes.length > 0) {
+                                probeBox.currentIndex = 0
+                                mockChk.checked = false
+                                serialEdit.text = dlg.detectedProbes[0].serial || ""
+                            }
+                        }
+                    }
+                }
+
+                // 探针地址 / SN
+                Label { text: "探针地址 / SN"; color: Theme.muted; font.pixelSize: 12 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    ThemedTextField {
+                        id: serialEdit
+                        Layout.fillWidth: true
+                        enabled: !mockChk.checked
+                        placeholderText: "可选: 探针序列号 (留空自动)"
+                    }
+                    ThemedComboBox {
+                        visible: dlg.detectedProbes.length > 1 && !mockChk.checked
+                        Layout.preferredWidth: 160
+                        model: dlg.detectedProbes.map(p => p.label)
+                        onActivated: i => { if (dlg.detectedProbes[i]) serialEdit.text = dlg.detectedProbes[i].serial || "" }
+                    }
+                }
+
+                // 目标芯片
+                Label { text: "目标芯片"; color: Theme.muted; font.pixelSize: 12 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    ThemedTextField {
+                        id: devEdit
+                        Layout.fillWidth: true
+                        placeholderText: "STM32F407IG"
+                    }
+                    ThemedComboBox {
+                        Layout.preferredWidth: 136
+                        model: ["常用芯片…"].concat(dlg.devicePresets)
+                        onActivated: i => { if (i > 0) devEdit.text = dlg.devicePresets[i - 1] }
+                    }
+                }
+
+                // SWD 时钟
+                Label { text: "SWD 时钟"; color: Theme.muted; font.pixelSize: 12 }
+                ThemedSpinBox {
+                    id: speedSpin
+                    Layout.fillWidth: true
+                    from: 100; to: 50000; stepSize: 500; decimals: 0; value: 4000
+                    suffix: " kHz"
+                }
+
+                // 采样周期 / 频率
+                Label { text: "采样周期 / 频率"; color: Theme.muted; font.pixelSize: 12 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    ThemedSpinBox {
+                        id: pollMsSpin
+                        Layout.fillWidth: true
+                        from: 0.10; to: 5000.0; stepSize: 0.5; decimals: 2; value: 0.50
+                        suffix: " ms"
+                        onValueEdited: v => {
+                            if (dlg.syncingRate) return
+                            dlg.syncingRate = true
+                            pollHzSpin.value = 1000.0 / Math.max(0.10, v)
+                            dlg.syncingRate = false
+                        }
+                    }
+                    Label { text: "≈"; color: Theme.muted; font.pixelSize: 12 }
+                    ThemedSpinBox {
+                        id: pollHzSpin
+                        Layout.fillWidth: true
+                        from: 0.2; to: 10000.0; stepSize: 50.0; decimals: 1; value: 2000.0
+                        suffix: " Hz"
+                        onValueEdited: v => {
+                            if (dlg.syncingRate) return
+                            dlg.syncingRate = true
+                            pollMsSpin.value = Math.max(0.10, Math.min(5000.0, 1000.0 / Math.max(0.2, v)))
+                            dlg.syncingRate = false
+                        }
+                    }
+                }
+
+                Item { width: 1; height: 1 }
+                ThemedCheckBox {
+                    id: adaptiveChk
+                    checked: true
+                    text: "超限自动按探针极速采样 (关闭硬件上限跳拍告警)"
+                }
+
+                Item { width: 1; height: 1 }
+                ThemedCheckBox {
+                    id: mockChk
+                    text: "离线模拟 (Mock)"
+                    onToggled: {
+                        if (dlg.syncingProbe) return
+                        dlg.syncingProbe = true
+                        const targetId = checked ? "mock" : dlg.lastHwProbe
+                        probeBox.currentIndex = Math.max(0, dlg.probeIds.indexOf(targetId))
+                        dlg.syncingProbe = false
                     }
                 }
             }
 
-            // 探针地址 / SN
-            Label { text: "探针地址 / SN"; color: Theme.muted; font.pixelSize: 12 }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                ThemedTextField {
-                    id: serialEdit
-                    Layout.fillWidth: true
-                    enabled: probeBox.currentIndex === 0
-                    placeholderText: dlg.detectedProbes.length > 0
-                        ? ("已检测到: " + dlg.detectedProbes[0].label)
-                        : "J-Link USB 序列号（如 29734569）"
-                }
-                ThemedComboBox {
-                    visible: dlg.detectedProbes.length > 1 && probeBox.currentIndex === 0
-                    Layout.preferredWidth: 160
-                    model: dlg.detectedProbes.map(p => p.label)
-                    onActivated: i => { if (dlg.detectedProbes[i]) serialEdit.text = dlg.detectedProbes[i].serial || "" }
-                }
-            }
-
-            // 目标芯片
-            Label { text: "目标芯片"; color: Theme.muted; font.pixelSize: 12 }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                ThemedTextField {
-                    id: devEdit
-                    Layout.fillWidth: true
-                    placeholderText: "STM32F407IG"
-                }
-                ThemedComboBox {
-                    Layout.preferredWidth: 148
-                    model: ["常用芯片…"].concat(dlg.devicePresets)
-                    onActivated: i => { if (i > 0) devEdit.text = dlg.devicePresets[i - 1] }
-                }
-            }
-
-            // SWD 时钟
-            Label { text: "SWD 时钟"; color: Theme.muted; font.pixelSize: 12 }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                SpinBox {
-                    id: speedSpin
-                    from: 100; to: 50000; stepSize: 500; value: 4000
-                    editable: true
-                    Layout.preferredWidth: 150
-                }
-                Label { text: "kHz"; color: Theme.muted; font.pixelSize: 12 }
                 Item { Layout.fillWidth: true }
-            }
-
-            // 采样周期 ms ↔ Hz
-            Label { text: "采样周期"; color: Theme.muted; font.pixelSize: 12 }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                ThemedTextField {
-                    id: pollMsEdit
-                    Layout.preferredWidth: 96
-                    onTextEdited: {
-                        if (dlg.syncingRate) return
-                        const ms = parseFloat(text)
-                        if (isFinite(ms) && ms >= 0.1) {
-                            dlg.syncingRate = true
-                            pollHzEdit.text = (1000.0 / ms).toFixed(1)
-                            dlg.syncingRate = false
-                        }
+                PillButton { compact: true; variant: "ghost"; text: "取消"; onClicked: dlg.close() }
+                PillButton {
+                    compact: true; variant: "primary"; text: "确定"
+                    onClicked: {
+                        const pid = mockChk.checked ? "mock" : (dlg.probeIds[probeBox.currentIndex] || "jlink")
+                        dlg.targetApplied({
+                            elf: elfEdit.text.trim(),
+                            device: devEdit.text.trim() || "STM32F407IG",
+                            probe: pid,
+                            probe_serial: serialEdit.text.trim(),
+                            speed: Math.round(speedSpin.value),
+                            poll_ms: pollMsSpin.value,
+                            auto_reload_elf: autoReloadChk.checked,
+                            adaptive_poll_pace: adaptiveChk.checked
+                        })
+                        dlg.close()
                     }
-                }
-                Label { text: "ms  ≈"; color: Theme.muted; font.pixelSize: 12 }
-                ThemedTextField {
-                    id: pollHzEdit
-                    Layout.preferredWidth: 96
-                    onTextEdited: {
-                        if (dlg.syncingRate) return
-                        const hz = parseFloat(text)
-                        if (isFinite(hz) && hz >= 0.2) {
-                            dlg.syncingRate = true
-                            pollMsEdit.text = (1000.0 / hz).toFixed(2)
-                            dlg.syncingRate = false
-                        }
-                    }
-                }
-                Label { text: "Hz"; color: Theme.muted; font.pixelSize: 12 }
-                Item { Layout.fillWidth: true }
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            Label {
-                Layout.fillWidth: true
-                color: Theme.accent
-                font.pixelSize: 11
-                elide: Text.ElideRight
-                text: dlg.detectedProbes.length > 0
-                    ? ("已发现探针: " + dlg.detectedProbes.map(p => p.label).join(", "))
-                    : "未检测到 USB J-Link，可切换至模拟模式"
-            }
-            PillButton { compact: true; variant: "ghost"; text: "取消"; onClicked: dlg.reject() }
-            PillButton {
-                compact: true; variant: "primary"; text: "确定"
-                onClicked: {
-                    const ms = Math.max(0.1, Math.min(5000, parseFloat(pollMsEdit.text) || 4.0))
-                    dlg.targetApplied({
-                        elf: elfEdit.text.trim(),
-                        device: devEdit.text.trim() || "STM32F407IG",
-                        probe: dlg.probeIds[probeBox.currentIndex] || "jlink",
-                        probe_serial: serialEdit.text.trim(),
-                        speed: speedSpin.value,
-                        poll_ms: ms,
-                        auto_reload_elf: autoReloadChk.checked
-                    })
-                    dlg.accept()
                 }
             }
         }

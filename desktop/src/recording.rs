@@ -325,6 +325,40 @@ impl Recording {
         self.start = 0.;
         self.end = 0.001;
     }
+    pub fn swd_blocks(&self) -> u32 {
+        if let Some(plan) = &self.live_plan {
+            if let Ok(p) = plan.lock() {
+                if p.regions.is_empty() {
+                    return 0;
+                }
+                return crate::watch::coalesce_read_blocks(&p.regions, 64, 256).len() as u32;
+            }
+        }
+        if self.channels.is_empty() {
+            0
+        } else {
+            1
+        }
+    }
+    pub fn read_raw_hex(&self, addr: u32, len: u32) -> String {
+        let clamped = len.clamp(1, 256) as usize;
+        if let Some(stream) = self.stream.as_ref() {
+            if stream.hardware {
+                if let Ok(bytes) = stream.read_mem(addr, clamped) {
+                    return bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+                }
+                return String::new();
+            }
+        }
+        // Deterministic demo bytes when connected to mock backend
+        let mut out = String::with_capacity(clamped * 2);
+        let t_bits = (self.end * 10.0) as u32;
+        for i in 0..clamped {
+            let b = ((addr.wrapping_add(i as u32).wrapping_mul(31)) ^ t_bits.wrapping_add(i as u32)) as u8;
+            out.push_str(&format!("{b:02X}"));
+        }
+        out
+    }
     pub fn write_svd_register(&self, addr: u32, value: u32) -> Result<(), String> {
         let Some(stream) = self.stream.as_ref() else {
             return Err("未连接探针".into());

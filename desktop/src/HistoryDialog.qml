@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs as Dialogs
 import LiveDebug 1.0
 
 // 1:1 replica of live_debug/qt_dialogs.py::HistoryDialog (virtual paginated viewer + CSV export)
@@ -43,14 +42,14 @@ Dialog {
         border.color: Theme.glassBorder
     }
 
-    Dialogs.FileDialog {
+    ThemedFileDialog {
         id: exportDialog
+        backend: dlg.backend
         title: "导出历史采样到 CSV"
-        fileMode: Dialogs.FileDialog.SaveFile
-        options: Dialogs.FileDialog.DontConfirmOverwrite
+        saveMode: true
         defaultSuffix: "csv"
-        nameFilters: ["CSV (*.csv)"]
-        onAccepted: dlg.statusMsg = dlg.backend.exportHistoryCsv(selectedFile)
+        filterItems: [{label: "CSV (*.csv)", exts: "csv"}, {label: "所有文件 (*)", exts: ""}]
+        onFileAccepted: p => dlg.statusMsg = dlg.backend.exportHistoryCsv(dlg.backend.localFile(p))
     }
 
     contentItem: ColumnLayout {

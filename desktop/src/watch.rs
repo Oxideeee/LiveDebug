@@ -127,8 +127,11 @@ impl Plan {
                     format!("{name}: missing from current ELF")
                 }
             })?;
-            if matches.next().is_some() || w["is_struct"] == true {
+            if matches.next().is_some() {
                 return Err(format!("{name}: ambiguous or unsupported watch"));
+            }
+            if w["is_struct"] == true || matches!(s["dtype"].as_str(), Some("struct" | "union")) {
+                continue;
             }
             let is_dyn = s["is_dynamic_ptr"] == true || w["is_dynamic_ptr"] == true;
             let (addr, ptr_root, deref_offsets) = if is_dyn {

@@ -107,6 +107,22 @@ public:
     Q_INVOKABLE QString loadUiConfig() const {
         return text(load_ui_config());
     }
+    Q_INVOKABLE QString homeDir() const { return text(home_dir()); }
+    Q_INVOKABLE QString cwdDir() const { return text(cwd_dir()); }
+    Q_INVOKABLE QString listDirectory(const QString &dirPath, const QString &extsCsv) const {
+        return text(list_directory_json(dirPath.toStdString(), extsCsv.toStdString()));
+    }
+    Q_INVOKABLE QString createDir(const QString &path) const {
+        try {
+            return text(create_directory(path.toStdString()));
+        } catch (const std::exception &e) {
+            return QStringLiteral("ERROR:") + QString::fromUtf8(e.what());
+        }
+    }
+    Q_INVOKABLE int swdBlocks() const { return int(data.swd_blocks()); }
+    Q_INVOKABLE QString readRawHex(double addr, int len) const {
+        return text(data.read_raw_hex(quint32(addr), quint32(qMax(1, len))));
+    }
     Q_INVOKABLE QString saveUiConfig(const QString &patchJson) const {
         try {
             return text(save_ui_config(patchJson.toStdString()));
@@ -114,6 +130,28 @@ public:
             return QStringLiteral("{\"ok\":false,\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
         }
     }
+    Q_INVOKABLE QString resetUiConfig() const {
+        try {
+            return text(reset_ui_config());
+        } catch (const std::exception &e) {
+            return QStringLiteral("{\"ok\":false,\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
+        }
+    }
+    Q_INVOKABLE QString saveTextFile(const QString &path, const QString &content) const {
+        try {
+            return text(save_text_file(path.toStdString(), content.toStdString()));
+        } catch (const std::exception &e) {
+            return QStringLiteral("ERROR:") + QString::fromUtf8(e.what());
+        }
+    }
+    Q_INVOKABLE QString guiBridgeStart(int port, const QString &projectJson, bool allowWrite) const {
+        return text(gui_bridge_start(quint16(qBound(1024, port, 65535)), projectJson.toStdString(), allowWrite));
+    }
+    Q_INVOKABLE QString guiBridgeStop() const { return text(gui_bridge_stop()); }
+    Q_INVOKABLE QString guiBridgeStatus() const { return text(gui_bridge_status()); }
+    Q_INVOKABLE QString guiBridgeSetWrite(bool allowWrite) const { return text(gui_bridge_set_write(allowWrite)); }
+    Q_INVOKABLE QString guiBridgeInjectShadow() const { return text(gui_bridge_inject_shadow()); }
+    Q_INVOKABLE QString guiBridgeEmergencyStop() const { return text(gui_bridge_emergency_stop()); }
     Q_INVOKABLE QString loadProjectInPlace(const QString &path) const {
         try {
             return text(load_project_json(path.toStdString()));
@@ -458,6 +496,8 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedCheckBox.qml")), "LiveDebug", 1, 0, "ThemedCheckBox");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedComboBox.qml")), "LiveDebug", 1, 0, "ThemedComboBox");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedTextField.qml")), "LiveDebug", 1, 0, "ThemedTextField");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedSpinBox.qml")), "LiveDebug", 1, 0, "ThemedSpinBox");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedFileDialog.qml")), "LiveDebug", 1, 0, "ThemedFileDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TargetPopover.qml")), "LiveDebug", 1, 0, "TargetPopover");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TopSnapBar.qml")), "LiveDebug", 1, 0, "TopSnapBar");
@@ -471,6 +511,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RttView.qml")), "LiveDebug", 1, 0, "RttView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FitDialog.qml")), "LiveDebug", 1, 0, "FitDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FaultDialog.qml")), "LiveDebug", 1, 0, "FaultDialog");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AiBridgeDialog.qml")), "LiveDebug", 1, 0, "AiBridgeDialog");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
 

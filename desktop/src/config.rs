@@ -157,15 +157,179 @@ pub fn default_config() -> Map<String, Value> {
     m.insert("theme_id".into(), json!("dark"));
     m.insert("bg_image".into(), json!(""));
     m.insert("bg_fit".into(), json!("cover"));
-    m.insert("bg_opacity".into(), json!(0.32));
-    m.insert("bg_win_opacity".into(), json!(0.92));
+    m.insert("bg_blur".into(), json!(0));
+    m.insert("bg_opacity".into(), json!(0.85));
+    m.insert("bg_dim".into(), json!(0.25));
+    m.insert("bg_win_opacity".into(), json!(1.0));
     m.insert("animations".into(), json!(true));
+    m.insert("ui_font".into(), json!("Noto Sans CJK SC"));
+    m.insert("ui_font_size".into(), json!(10));
+    m.insert("log_font_size".into(), json!(8));
+    m.insert("wave_style".into(), json!("散点"));
+    m.insert("wave_line_width".into(), json!(1.0));
     m.insert("default_speed_khz".into(), json!(4000));
-    m.insert("auto_reload_elf".into(), json!(false));
+    m.insert("default_poll_ms".into(), json!(0.5));
+    m.insert("prefer_hss".into(), json!(true));
+    m.insert("adaptive_poll_pace".into(), json!(true));
+    m.insert("auto_reload_elf".into(), json!(true));
+    m.insert("wave_max_hz".into(), json!(1000));
+    m.insert("exact_cache_s".into(), json!(300));
+    m.insert("archive_compress".into(), json!(false));
+    m.insert("csv_mode".into(), json!("等间隔重采样 (Ozone)"));
+    m.insert("csv_decimals".into(), json!(9));
+    m.insert("auto_check_update".into(), json!(true));
+    m.insert("workspace_presets".into(), json!({}));
     m.insert("hud_x".into(), json!(16));
     m.insert("hud_y".into(), json!(44));
-    m.insert("hud_collapsed".into(), json!(false));
+    m.insert("hud_collapsed".into(), json!(true));
     m
+}
+
+pub fn home_dir() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+}
+
+pub fn cwd_dir() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_else(home_dir)
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.2} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn file_type_label(path: &Path, is_dir: bool) -> &'static str {
+    if is_dir {
+        return "Folder";
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "elf" | "axf" | "out" => "可执行文件",
+        "3mf" | "zip" => "Zip 归档文件",
+        "stl" => "3D 模型文件",
+        "svd" | "xml" => "XML 文档",
+        "livedebug" | "json" | "csv" | "txt" | "md" | "c" | "h" | "cpp" => "纯文本文档",
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" => "图像文件",
+        _ => "文件",
+    }
+}
+
+pub fn list_directory_json(dir_path: &str, exts_csv: &str) -> String {
+    let requested = if dir_path.trim().is_empty() {
+        PathBuf::from(cwd_dir())
+    } else {
+        PathBuf::from(dir_path.trim())
+    };
+    let dir = if requested.is_dir() {
+        requested
+    } else {
+        requested
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(home_dir()))
+    };
+    let exts: Vec<String> = exts_csv
+        .split([',', ';', ' '])
+        .map(|s| s.trim().trim_start_matches('*').trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut entries: Vec<(bool, String, Value)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            if !is_dir && !exts.is_empty() {
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !exts.iter().any(|e| e == &ext) {
+                    continue;
+                }
+            }
+            let size_bytes = if is_dir { 0 } else { meta.as_ref().map_or(0, |m| m.len()) };
+            let mtime_secs = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            entries.push((
+                !is_dir,
+                name.to_ascii_lowercase(),
+                json!({
+                    "name": name,
+                    "path": path.to_string_lossy(),
+                    "is_dir": is_dir,
+                    "size_bytes": size_bytes,
+                    "size_text": if is_dir { String::new() } else { format_size(size_bytes) },
+                    "type_label": file_type_label(&path, is_dir),
+                    "mtime": mtime_secs,
+                }),
+            ));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let parent = dir
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let user = std::env::var("USER").unwrap_or_else(|_| "home".into());
+    json!({
+        "dir": dir.to_string_lossy(),
+        "parent": parent,
+        "home": home_dir(),
+        "user": user,
+        "entries": entries.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+pub fn create_directory(path: &str) -> Result<String, String> {
+    let p = Path::new(path.trim());
+    if path.trim().is_empty() {
+        return Err("目录名不能为空".into());
+    }
+    std::fs::create_dir_all(p).map_err(|e| format!("创建文件夹失败: {e}"))?;
+    Ok(p.to_string_lossy().to_string())
+}
+
+pub fn save_text_file(path: &str, content: &str) -> Result<String, String> {
+    let p = Path::new(path.trim());
+    if path.trim().is_empty() {
+        return Err("文件路径不能为空".into());
+    }
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    std::fs::write(p, content).map_err(|e| format!("写入文件失败: {e}"))?;
+    Ok(p.to_string_lossy().to_string())
+}
+
+pub fn reset_ui_config() -> Result<String, String> {
+    let defaults = Value::Object(default_config()).to_string();
+    save_ui_config(&defaults)
 }
 
 fn config_path() -> PathBuf {
@@ -267,6 +431,18 @@ mod tests {
         let reloaded = load_from(&path);
         assert_eq!(reloaded["config"]["theme_id"], "cyber");
         assert_eq!(reloaded["config"]["default_speed_khz"], 4000);
+
+        // Verify directory listing and text export helper used by ThemedFileDialog / FaultDialog
+        let txt_path = dir.join("report.txt");
+        let elf_path = dir.join("fw.elf");
+        save_text_file(txt_path.to_str().unwrap(), "hello fault").unwrap();
+        save_text_file(elf_path.to_str().unwrap(), "ELF").unwrap();
+        let listed: Value =
+            serde_json::from_str(&list_directory_json(dir.to_str().unwrap(), "elf")).unwrap();
+        let entries = listed["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["name"], "fw.elf");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

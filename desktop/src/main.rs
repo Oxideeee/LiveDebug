@@ -1,6 +1,9 @@
 mod ai_engine;
 mod config;
-use config::{load_ui_config, save_ui_config};
+use config::{
+    create_directory, cwd_dir, home_dir, list_directory_json, load_ui_config, reset_ui_config,
+    save_text_file, save_ui_config,
+};
 #[path = "../../native/src/code.rs"]
 mod code;
 #[path = "../../native/src/dwarf.rs"]
@@ -10,6 +13,10 @@ mod envelope;
 mod fault;
 use fault::diagnose_demo;
 mod http_bridge;
+use http_bridge::{
+    gui_bridge_emergency_stop, gui_bridge_inject_shadow, gui_bridge_set_write, gui_bridge_start,
+    gui_bridge_status, gui_bridge_stop,
+};
 mod jlink;
 use jlink::discover_probes;
 mod layout;
@@ -72,6 +79,18 @@ mod ffi {
         fn version_summary_json() -> String;
         fn load_ui_config() -> String;
         fn save_ui_config(patch_json: &str) -> Result<String>;
+        fn reset_ui_config() -> Result<String>;
+        fn save_text_file(path: &str, content: &str) -> Result<String>;
+        fn gui_bridge_start(port: u16, project_json: &str, allow_write: bool) -> String;
+        fn gui_bridge_stop() -> String;
+        fn gui_bridge_status() -> String;
+        fn gui_bridge_set_write(allow_write: bool) -> String;
+        fn gui_bridge_inject_shadow() -> String;
+        fn gui_bridge_emergency_stop() -> String;
+        fn home_dir() -> String;
+        fn cwd_dir() -> String;
+        fn list_directory_json(dir_path: &str, exts_csv: &str) -> String;
+        fn create_directory(path: &str) -> Result<String>;
         fn load_project_json(path: &str) -> Result<String>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
@@ -100,6 +119,8 @@ mod ffi {
         fn disconnect_in_place(&mut self);
         fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>>;
         fn clear_samples(&mut self);
+        fn swd_blocks(&self) -> u32;
+        fn read_raw_hex(&self, addr: u32, len: u32) -> String;
         fn write_svd_register(&self, addr: u32, value: u32) -> Result<()>;
         fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<()>;
         fn poll_hardware_rtt(&self, cb_addr: u32, up_idx: usize) -> String;
@@ -437,15 +458,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "name": "LiveDebug",
                 "target": {"device": "STM32F407IG", "elf": ""},
                 "watch": [],
-                "windows": [{
-                    "kind": "wave",
-                    "win_id": "wave-1",
-                    "short_tag": "波1",
-                    "title": "波形 1",
-                    "snap_zone": "full",
-                    "active": true,
-                    "state": {}
-                }]
+                "windows": []
             },
             "symbols": []
         })
