@@ -39,6 +39,10 @@ mod watch;
 use project::{elf_signature, launch_session, reload_symbols, save_as, save_copy, validate_project};
 use recording::Recording;
 
+fn load_project_json(path: &str) -> Result<String, String> {
+    project::load(std::path::Path::new(path)).map_err(|e| e.to_string())
+}
+
 #[cxx::bridge]
 mod ffi {
     struct Point {
@@ -68,6 +72,7 @@ mod ffi {
         fn version_summary_json() -> String;
         fn load_ui_config() -> String;
         fn save_ui_config(patch_json: &str) -> Result<String>;
+        fn load_project_json(path: &str) -> Result<String>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;
@@ -85,6 +90,29 @@ mod ffi {
         fn at(&self, index: usize, fraction: f64) -> f64;
         fn rate(&self) -> f64;
         fn live(&self) -> bool;
+        fn connect_in_place(
+            &mut self,
+            mode: &str,
+            project_json: &str,
+            speed_khz: u32,
+            auto_run: bool,
+        ) -> Result<Vec<String>>;
+        fn disconnect_in_place(&mut self);
+        fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>>;
+        fn clear_samples(&mut self);
+        fn write_svd_register(&self, addr: u32, value: u32) -> Result<()>;
+        fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<()>;
+        fn poll_hardware_rtt(&self, cb_addr: u32, up_idx: usize) -> String;
+        fn send_hardware_rtt(
+            &self,
+            cb_addr: u32,
+            down_idx: usize,
+            text: &str,
+            hex_mode: bool,
+        ) -> Result<String>;
+        fn history_summary(&self) -> String;
+        fn history_slice(&self, offset: usize, limit: usize) -> String;
+        fn export_history_csv(&self, path: &str) -> Result<u64>;
         fn is_hardware(&self) -> bool;
         fn paused(&self) -> bool;
         fn set_paused(&mut self, paused: bool) -> Result<()>;
@@ -363,7 +391,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
-            if ffi::run_project(Box::default(), &data, include_str!("Project.qml"), smoke) != 0 {
+            let launch_data = if !smoke {
+                if let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&data) {
+                    if doc["profile"]["windows"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                    {
+                        doc["profile"]["windows"] = serde_json::json!([{
+                            "kind": "wave",
+                            "win_id": "wave-1",
+                            "short_tag": "波1",
+                            "title": "波形 1",
+                            "snap_zone": "full",
+                            "active": true,
+                            "state": {}
+                        }]);
+                    }
+                    doc.to_string()
+                } else {
+                    data
+                }
+            } else {
+                data
+            };
+            if ffi::run_project(
+                Box::default(),
+                &launch_data,
+                include_str!("Project.qml"),
+                smoke,
+            ) != 0
+            {
                 return Err("project viewer failed".into());
             }
             return Ok(());

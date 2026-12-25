@@ -114,6 +114,79 @@ public:
             return QStringLiteral("{\"ok\":false,\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
         }
     }
+    Q_INVOKABLE QString loadProjectInPlace(const QString &path) const {
+        try {
+            return text(load_project_json(path.toStdString()));
+        } catch (const std::exception &e) {
+            return QStringLiteral("{\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
+        }
+    }
+    Q_INVOKABLE QVariantMap connectInPlace(const QString &mode, const QString &projectJson, int speedKhz, bool autoRun) {
+        QVariantMap res;
+        try {
+            QStringList ch;
+            for (const auto &s : data.connect_in_place(mode.toStdString(), projectJson.toStdString(), quint32(speedKhz), autoRun))
+                ch << text(s);
+            res["ok"] = true;
+            res["channels"] = ch;
+        } catch (const std::exception &e) {
+            res["ok"] = false;
+            res["error"] = QString::fromUtf8(e.what());
+        }
+        return res;
+    }
+    Q_INVOKABLE void disconnectInPlace() { data.disconnect_in_place(); }
+    Q_INVOKABLE QVariantMap updateLiveWatches(const QString &projectJson) {
+        QVariantMap res;
+        try {
+            QStringList ch;
+            for (const auto &s : data.update_live_watches(projectJson.toStdString()))
+                ch << text(s);
+            res["ok"] = true;
+            res["channels"] = ch;
+        } catch (const std::exception &e) {
+            res["ok"] = false;
+            res["error"] = QString::fromUtf8(e.what());
+        }
+        return res;
+    }
+    Q_INVOKABLE void clearSamples() { data.clear_samples(); }
+    Q_INVOKABLE QString writeSvdRegister(double addr, double value) const {
+        try {
+            data.write_svd_register(quint32(addr), quint32(value));
+            return {};
+        } catch (const std::exception &e) {
+            return QString::fromUtf8(e.what());
+        }
+    }
+    Q_INVOKABLE QString writeMemoryBytes(double addr, const QString &hexBytes) const {
+        try {
+            data.write_memory_bytes(quint32(addr), hexBytes.toStdString());
+            return {};
+        } catch (const std::exception &e) {
+            return QString::fromUtf8(e.what());
+        }
+    }
+    Q_INVOKABLE QString pollHardwareRtt(double cbAddr, int upIdx) const {
+        return text(data.poll_hardware_rtt(quint32(cbAddr), size_t(qMax(0, upIdx))));
+    }
+    Q_INVOKABLE QString sendHardwareRtt(double cbAddr, int downIdx, const QString &payload, bool hexMode) const {
+        try {
+            return text(data.send_hardware_rtt(quint32(cbAddr), size_t(qMax(0, downIdx)), payload.toStdString(), hexMode));
+        } catch (const std::exception &e) {
+            return QStringLiteral("{\"ok\":false,\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
+        }
+    }
+    Q_INVOKABLE QString historySummary() const { return text(data.history_summary()); }
+    Q_INVOKABLE QString historySlice(int offset, int limit) const { return text(data.history_slice(size_t(qMax(0, offset)), size_t(qMax(1, limit)))); }
+    Q_INVOKABLE QString exportHistoryCsv(const QUrl &url) const {
+        try {
+            const auto rows = data.export_history_csv(url.toLocalFile().toStdString());
+            return QStringLiteral("已导出 %1 行 -> %2").arg(qulonglong(rows)).arg(url.toLocalFile());
+        } catch (const std::exception &e) {
+            return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
+        }
+    }
     Q_INVOKABLE bool isHardware() const { return data.is_hardware(); }
     Q_INVOKABLE bool isPaused() const { return data.paused(); }
     Q_INVOKABLE QString setPaused(bool paused) {
@@ -385,6 +458,9 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedCheckBox.qml")), "LiveDebug", 1, 0, "ThemedCheckBox");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedComboBox.qml")), "LiveDebug", 1, 0, "ThemedComboBox");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedTextField.qml")), "LiveDebug", 1, 0, "ThemedTextField");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TargetPopover.qml")), "LiveDebug", 1, 0, "TargetPopover");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TopSnapBar.qml")), "LiveDebug", 1, 0, "TopSnapBar");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SettingsDialog.qml")), "LiveDebug", 1, 0, "SettingsDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HudCapsule.qml")), "LiveDebug", 1, 0, "HudCapsule");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SymbolPaletteDialog.qml")), "LiveDebug", 1, 0, "SymbolPaletteDialog");

@@ -72,7 +72,29 @@ ColumnLayout {
         logLines = next.length > 400 ? next.slice(next.length - 400) : next
         if (autoScroll && logList.count > 0) logList.positionViewAtEnd()
     }
+    readonly property bool liveCapable: demoMode || (!!backend && backend.isHardware())
+    function parsedCbAddr() {
+        const s = cbAddr.trim().replace(/_/g, "")
+        if (!s) return NaN
+        const v = /^0x/i.test(s) ? parseInt(s, 16) : parseInt(s, 16)
+        return isFinite(v) && v >= 0x1000 ? (v >>> 0) : NaN
+    }
     function pollOnce() {
+        if (backend && backend.isHardware()) {
+            const addr = parsedCbAddr()
+            if (!isFinite(addr)) {
+                statusText = "请填写 _SEGGER_RTT 控制块地址 (Hex)"
+                return
+            }
+            const res = JSON.parse(backend.pollHardwareRtt(addr, 0))
+            if (!res.ok) {
+                statusText = res.error || "RTT 读取失败"
+                return
+            }
+            statusText = "SWD RTT · " + (res.channel || "Up#0") + " (" + res.cb_addr + ")"
+            if (res.bytes > 0 && res.html) appendLine(res.html, res.text || "")
+            return
+        }
         if (!demoMode) return
         const res = JSON.parse(backend.demoRttPoll(seq++, backend.start() + backend.duration(), streamProto, streamChannels))
         if (!res.ok) return
@@ -81,7 +103,19 @@ ColumnLayout {
     }
     function sendCommand(raw) {
         const txt = String(raw || "").trim()
-        if (!txt || !demoMode) return false
+        if (!txt || !liveCapable) return false
+        if (backend && backend.isHardware()) {
+            const addr = parsedCbAddr()
+            if (!isFinite(addr)) { statusText = "无效 RTT 控制块地址"; return false }
+            const payload = hexSend ? txt : (txt + eol)
+            const res = JSON.parse(backend.sendHardwareRtt(addr, 0, payload, hexSend))
+            if (!res.ok) { statusText = res.error || "发送失败"; return false }
+            history = history.concat([txt]).slice(-50)
+            historyPos = history.length
+            appendLine("<span style=\"color:#8AB4F8;\">&gt; " + txt + "</span>", "> " + txt)
+            statusText = "已发送 " + res.bytes + " B"
+            return true
+        }
         const res = JSON.parse(backend.demoRttSend(txt, hexSend))
         if (!res.ok) {
             statusText = res.error || "发送失败"
@@ -97,7 +131,7 @@ ColumnLayout {
     Timer {
         interval: 220
         repeat: true
-        running: view.visible && view.active && view.demoMode && view.collecting
+        running: view.visible && view.active && view.liveCapable && view.collecting
         onTriggered: view.pollOnce()
     }
 
@@ -131,7 +165,7 @@ ColumnLayout {
             variant: view.active ? "danger" : "primary"
             text: view.active ? "停止 RTT" : "启动 RTT"
             highlighted: view.active
-            enabled: view.demoMode
+            enabled: view.liveCapable
             onClicked: {
                 view.active = !view.active
                 if (view.active) view.pollOnce()
@@ -221,12 +255,11 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 6
-        TextField {
+        ThemedTextField {
             id: cmdInput
             Layout.fillWidth: true
-            enabled: view.demoMode
+            enabled: view.liveCapable
             placeholderText: view.hexSend ? "输入 HEX 字节，如 AA 55 01…" : "输入 RTT 下行命令（如 help / status）…"
-            selectByMouse: true
             onAccepted: {
                 if (view.sendCommand(text)) clear()
             }
@@ -246,15 +279,16 @@ ColumnLayout {
                 }
             }
         }
-        CheckBox {
+        ThemedCheckBox {
             text: "HEX"
             checked: view.hexSend
-            palette.windowText: "#acbdd5"
             onToggled: { view.hexSend = checked; view.emitEdit() }
         }
-        Button {
+        PillButton {
+            compact: true
+            variant: "primary"
             text: "发送"
-            enabled: view.demoMode && cmdInput.text.trim().length > 0
+            enabled: view.liveCapable && cmdInput.text.trim().length > 0
             onClicked: {
                 if (view.sendCommand(cmdInput.text)) cmdInput.clear()
             }
@@ -262,7 +296,7 @@ ColumnLayout {
         Label {
             visible: view.statusText.length > 0
             text: view.statusText
-            color: "#ffb46a"
+            color: Theme.warn
         }
     }
 }

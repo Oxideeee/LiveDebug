@@ -348,6 +348,45 @@ pub fn validate(plan: &Plan, serial: &str) -> Result<u32, String> {
         .ok_or_else(|| "expected numeric J-Link serial".to_owned())
 }
 
+/// Connect a live single-window J-Link stream whose watch `Plan` can be hot-swapped while connected.
+pub fn connect_dynamic(
+    plan: std::sync::Arc<std::sync::Mutex<Plan>>,
+    serial: &str,
+    device: &str,
+    speed_khz: u32,
+) -> Result<Stream, String> {
+    let sn = serial
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|s| *s > 0)
+        .ok_or_else(|| "需要有效的 J-Link USB 序列号".to_owned())?;
+    ACTIVE_JLINK_SERIAL.store(sn, Ordering::Relaxed);
+    let dev = sanitize_device(device);
+    let khz = speed_khz.clamp(100, 50000);
+    // Open synchronously before returning so connection errors surface immediately in the UI.
+    let link = Link::open(sn, &dev, khz)?;
+    let session = std::sync::Arc::new(std::sync::Mutex::new(link));
+    let sample_sess = session.clone();
+    let op_sess = session;
+    Ok(Stream::hardware_unpaced(
+        move |_| {
+            let mut p = plan.lock().unwrap();
+            if p.regions.is_empty() {
+                drop(p);
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                return Ok(vec![]);
+            }
+            let link = sample_sess.lock().unwrap();
+            p.sample_coalesced(|addr, out| link.read_exact(addr, out))
+        },
+        move |op| {
+            let link = op_sess.lock().unwrap();
+            link.handle_op(op);
+        },
+    ))
+}
+
 pub fn monitor(mut plan: Plan, serial: &str) -> Result<Recording, String> {
     let serial = validate(&plan, serial)?;
     ACTIVE_JLINK_SERIAL.store(serial, Ordering::Relaxed);

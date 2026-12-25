@@ -78,6 +78,13 @@ pub fn coalesce_read_blocks(regions: &[Region], max_gap: u32, max_span: u32) -> 
 
 impl Plan {
     pub fn project(snapshot: &str) -> Result<Self, String> {
+        let plan = Self::project_allow_empty(snapshot)?;
+        if plan.names.is_empty() {
+            return Err("empty watch list".into());
+        }
+        Ok(plan)
+    }
+    pub fn project_allow_empty(snapshot: &str) -> Result<Self, String> {
         let data: Value = serde_json::from_str(snapshot).map_err(|e| e.to_string())?;
         let profile = &data["profile"];
         let device = profile["target"]["device"]
@@ -194,9 +201,6 @@ impl Plan {
                 ptr_root,
                 deref_offsets,
             )?;
-        }
-        if plan.names.is_empty() {
-            return Err("empty watch list".into());
         }
         Ok(plan)
     }
@@ -465,8 +469,10 @@ impl Plan {
         }
         Ok(frame)
     }
-    pub fn demo(mut self) -> crate::recording::Recording {
-        use crate::{recording::Recording, stream::Stream};
+    pub fn sample_demo_frame(&mut self, t: f64) -> Result<Vec<f64>, String> {
+        if self.regions.is_empty() {
+            return Ok(vec![]);
+        }
         let types: Vec<_> = self
             .regions
             .iter()
@@ -480,54 +486,53 @@ impl Plan {
                 )
             })
             .collect();
+        let mut formats = types.iter();
+        let mut index = 0;
+        let mut pending_hops = 0usize;
+        let mut reading_leaf = false;
+        let mut cur_meta: Option<&(usize, String, u8, u8, usize)> = None;
+        self.sample(|_, bytes| {
+            if !reading_leaf && pending_hops == 0 {
+                let meta = formats.next().unwrap();
+                cur_meta = Some(meta);
+                if meta.4 > 0 {
+                    pending_hops = meta.4;
+                    reading_leaf = true;
+                }
+            }
+            if pending_hops > 0 {
+                pending_hops -= 1;
+                bytes.copy_from_slice(&0x2000_1000u32.to_le_bytes());
+                return Ok(());
+            }
+            reading_leaf = false;
+            let (width, dtype, bit_offset, bit_size, _) = cur_meta.unwrap();
+            if *bit_size > 0 {
+                let span = 1u64 << (*bit_size).min(5);
+                let raw = ((t * 2. + index as f64).floor() as u64) % span;
+                index += 1;
+                let packed = (raw << *bit_offset) as u32;
+                bytes.copy_from_slice(&packed.to_le_bytes()[..*width]);
+                return Ok(());
+            }
+            for cell in bytes.chunks_exact_mut(*width) {
+                let value = (t * 6. + index as f64).sin();
+                index += 1;
+                match dtype.as_str() {
+                    "f32" => cell.copy_from_slice(&(value as f32).to_le_bytes()),
+                    "f64" => cell.copy_from_slice(&value.to_le_bytes()),
+                    _ => cell.copy_from_slice(
+                        &(((value + 1.) * 60.) as u32).to_le_bytes()[..*width],
+                    ),
+                }
+            }
+            Ok(())
+        })
+    }
+    pub fn demo(mut self) -> crate::recording::Recording {
+        use crate::{recording::Recording, stream::Stream};
         let names = self.names.iter().map(|n| format!("[模拟] {n}")).collect();
-        Recording::streaming(
-            names,
-            Stream::spawn(move |t| {
-                let mut formats = types.iter();
-                let mut index = 0;
-                let mut pending_hops = 0usize;
-                let mut reading_leaf = false;
-                let mut cur_meta: Option<&(usize, String, u8, u8, usize)> = None;
-                self.sample(|_, bytes| {
-                    if !reading_leaf && pending_hops == 0 {
-                        let meta = formats.next().unwrap();
-                        cur_meta = Some(meta);
-                        if meta.4 > 0 {
-                            pending_hops = meta.4;
-                            reading_leaf = true;
-                        }
-                    }
-                    if pending_hops > 0 {
-                        pending_hops -= 1;
-                        bytes.copy_from_slice(&0x2000_1000u32.to_le_bytes());
-                        return Ok(());
-                    }
-                    reading_leaf = false;
-                    let (width, dtype, bit_offset, bit_size, _) = cur_meta.unwrap();
-                    if *bit_size > 0 {
-                        let span = 1u64 << (*bit_size).min(5);
-                        let raw = ((t * 2. + index as f64).floor() as u64) % span;
-                        index += 1;
-                        let packed = (raw << *bit_offset) as u32;
-                        bytes.copy_from_slice(&packed.to_le_bytes()[..*width]);
-                        return Ok(());
-                    }
-                    for cell in bytes.chunks_exact_mut(*width) {
-                        let value = (t * 6. + index as f64).sin();
-                        index += 1;
-                        match dtype.as_str() {
-                            "f32" => cell.copy_from_slice(&(value as f32).to_le_bytes()),
-                            "f64" => cell.copy_from_slice(&value.to_le_bytes()),
-                            _ => cell.copy_from_slice(
-                                &(((value + 1.) * 60.) as u32).to_le_bytes()[..*width],
-                            ),
-                        }
-                    }
-                    Ok(())
-                })
-            }),
-        )
+        Recording::streaming(names, Stream::spawn(move |t| self.sample_demo_frame(t)))
     }
     #[cfg(feature = "probe-rs")]
     pub fn raw(device: String, addresses: Vec<u32>) -> Result<Self, String> {

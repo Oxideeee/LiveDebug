@@ -259,8 +259,32 @@ ColumnLayout {
         Label {
             anchors.centerIn: parent
             visible: !view.rows.length
-            color: "#8ea3be"
+            color: Theme.muted
             text: view.statusText || "无内存数据"
+        }
+    }
+
+    RowLayout {
+        visible: !!view.backend && view.backend.isHardware()
+        Layout.fillWidth: true
+        spacing: 6
+        Label { text: "写入字节"; color: Theme.muted; font.pixelSize: 12 }
+        ThemedTextField {
+            id: memWriteEdit
+            Layout.fillWidth: true
+            implicitHeight: 28
+            placeholderText: "从当前基址写入 HEX 字节，如 01 02 03 04"
+        }
+        PillButton {
+            compact: true
+            variant: "danger"
+            text: "写入 SWD"
+            enabled: memWriteEdit.text.trim().length > 0
+            onClicked: {
+                const err = view.backend.writeMemoryBytes(view.baseAddr, memWriteEdit.text)
+                view.statusText = err ? ("写入失败 · " + err) : ("已写入 " + view.formatAddr(view.baseAddr))
+                if (!err) view.refreshMemory()
+            }
         }
     }
 }

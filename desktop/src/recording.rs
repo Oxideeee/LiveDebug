@@ -88,6 +88,8 @@ pub struct Recording {
     capture: Option<Capture>,
     trail_history: f64,
     stream: Option<crate::stream::Stream>,
+    live_plan: Option<std::sync::Arc<std::sync::Mutex<crate::watch::Plan>>>,
+    demo_stream: bool,
     channels: Vec<Channel>,
     start: f64,
     end: f64,
@@ -194,9 +196,278 @@ impl Recording {
             capture: None,
             trail_history: 0.,
             stream: Some(stream),
+            live_plan: None,
+            demo_stream: false,
             start: 0.,
             end: 0.001,
         }
+    }
+    /// Connect or reconnect a probe/demo stream directly inside the current window (1:1 Python workflow).
+    pub fn connect_in_place(
+        &mut self,
+        mode: &str,
+        project_json: &str,
+        speed_khz: u32,
+        auto_run: bool,
+    ) -> Result<Vec<String>, String> {
+        self.disconnect_in_place();
+        let plan = crate::watch::Plan::project_allow_empty(project_json)?;
+        let device = if plan.device.is_empty() {
+            "STM32F407IG".to_owned()
+        } else {
+            plan.device.clone()
+        };
+        let is_demo = mode == "demo" || mode == "mock";
+        let raw_names: Vec<String> = if is_demo {
+            plan.names.iter().map(|n| format!("[模拟] {n}")).collect()
+        } else {
+            plan.names.clone()
+        };
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(plan));
+        let mut stream = if is_demo {
+            let p_clone = shared.clone();
+            crate::stream::Stream::spawn(move |t| {
+                let mut p = p_clone.lock().unwrap();
+                p.sample_demo_frame(t)
+            })
+        } else if let Some(serial) = mode.strip_prefix("jlink:") {
+            crate::jlink::connect_dynamic(shared.clone(), serial, &device, speed_khz)?
+        } else {
+            return Err(format!("暂不支持的探针模式: {mode}"));
+        };
+        if !auto_run {
+            stream.set_running(false);
+        }
+        self.channels = raw_names
+            .iter()
+            .map(|name| Channel {
+                name: name.clone(),
+                ..Default::default()
+            })
+            .collect();
+        self.magnitudes.clear();
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(project_json) {
+            if let Some(ws) = doc["profile"]["watch"].as_array() {
+                self.bind_arrays(ws);
+            }
+        }
+        self.keep_history = true;
+        self.start = 0.;
+        self.end = 0.001;
+        self.stream = Some(stream);
+        self.live_plan = Some(shared);
+        self.demo_stream = is_demo;
+        Ok(raw_names)
+    }
+    pub fn disconnect_in_place(&mut self) {
+        let _ = self.end_capture();
+        self.stream = None;
+        self.live_plan = None;
+        self.demo_stream = false;
+    }
+    /// Hot-swap the active watch list on an open live session without disconnecting the probe.
+    pub fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>, String> {
+        let Some(shared) = self.live_plan.as_ref() else {
+            return Ok(vec![]);
+        };
+        let new_plan = crate::watch::Plan::project_allow_empty(project_json)?;
+        let raw_names: Vec<String> = if self.demo_stream {
+            new_plan
+                .names
+                .iter()
+                .map(|n| format!("[模拟] {n}"))
+                .collect()
+        } else {
+            new_plan.names.clone()
+        };
+        let was_running = self.stream.as_ref().is_some_and(|s| s.running);
+        if let Some(s) = self.stream.as_mut() {
+            s.set_running(false);
+        }
+        *shared.lock().unwrap() = new_plan;
+        let mut old_by_name: std::collections::HashMap<String, Channel> = self
+            .channels
+            .drain(..)
+            .map(|c| (c.name.clone(), c))
+            .collect();
+        self.channels = raw_names
+            .iter()
+            .map(|name| {
+                old_by_name.remove(name).unwrap_or_else(|| Channel {
+                    name: name.clone(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(project_json) {
+            if let Some(ws) = doc["profile"]["watch"].as_array() {
+                self.bind_arrays(ws);
+            }
+        }
+        if was_running {
+            if let Some(s) = self.stream.as_mut() {
+                s.set_running(true);
+            }
+        }
+        Ok(raw_names)
+    }
+    pub fn clear_samples(&mut self) {
+        for c in self
+            .channels
+            .iter_mut()
+            .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
+        {
+            c.archive = Default::default();
+            c.extrema = None;
+            c.t.clear();
+            c.y.clear();
+        }
+        self.start = 0.;
+        self.end = 0.001;
+    }
+    pub fn write_svd_register(&self, addr: u32, value: u32) -> Result<(), String> {
+        let Some(stream) = self.stream.as_ref() else {
+            return Err("未连接探针".into());
+        };
+        if !stream.hardware {
+            return Err("模拟模式不支持写入硬件外设寄存器".into());
+        }
+        stream.write_mem(addr, value.to_le_bytes().to_vec())
+    }
+    pub fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<(), String> {
+        let Some(stream) = self.stream.as_ref() else {
+            return Err("未连接探针".into());
+        };
+        if !stream.hardware {
+            return Err("模拟模式不支持写入目标内存".into());
+        }
+        let bytes = crate::memory::parse_hex_bytes(hex_bytes);
+        if bytes.is_empty() {
+            return Err("请输入有效的十六进制字节".into());
+        }
+        stream.write_mem(addr, bytes)
+    }
+    pub fn send_hardware_rtt(
+        &self,
+        cb_addr: u32,
+        down_idx: usize,
+        text: &str,
+        hex_mode: bool,
+    ) -> Result<String, String> {
+        let Some(stream) = self.stream.as_ref() else {
+            return Err("未连接探针".into());
+        };
+        if !stream.hardware {
+            return Ok(crate::rtt::demo_rtt_send(text, hex_mode));
+        }
+        let payload = if hex_mode {
+            let b = crate::memory::parse_hex_bytes(text);
+            if b.is_empty() {
+                return Err("无效 HEX 发送数据".into());
+            }
+            b
+        } else {
+            text.as_bytes().to_vec()
+        };
+        let mut reader = |a: u32, n: usize| stream.read_mem(a, n);
+        let cb = crate::rtt::parse_rtt_cb(cb_addr, &mut reader, true)?;
+        let down = cb
+            .down_buffers
+            .iter()
+            .find(|b| b.index == down_idx)
+            .ok_or_else(|| format!("未找到 RTT Down#{down_idx}"))?;
+        let size = down.size as usize;
+        if payload.len() >= size {
+            return Err("发送内容超出 RTT 下行缓冲区大小".into());
+        }
+        let mut wr = down.wr_off as usize;
+        let first_chunk = (size - wr).min(payload.len());
+        stream.write_mem(
+            down.buf_addr.wrapping_add(wr as u32),
+            payload[..first_chunk].to_vec(),
+        )?;
+        if first_chunk < payload.len() {
+            stream.write_mem(down.buf_addr, payload[first_chunk..].to_vec())?;
+        }
+        wr = (wr + payload.len()) % size;
+        stream.write_mem(
+            down.desc_addr.wrapping_add(12),
+            (wr as u32).to_le_bytes().to_vec(),
+        )?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "bytes": payload.len(),
+            "echo": String::from_utf8_lossy(&payload),
+        })
+        .to_string())
+    }
+    pub fn history_summary(&self) -> String {
+        let rows = self.channels.first().map_or(0, |c| c.t.len());
+        let cols: Vec<&str> = self.channels.iter().map(|c| c.name.as_str()).collect();
+        serde_json::json!({
+            "rows": rows,
+            "columns": cols,
+            "start": self.start,
+            "end": self.end,
+        })
+        .to_string()
+    }
+    pub fn history_slice(&self, offset: usize, limit: usize) -> String {
+        let Some(first) = self.channels.first() else {
+            return "[]".into();
+        };
+        let total = first.t.len();
+        let start = offset.min(total);
+        let end = (start + limit.min(500)).min(total);
+        let mut out = Vec::with_capacity(end.saturating_sub(start));
+        for (i, &t) in first.t.iter().enumerate().take(end).skip(start) {
+            let vals: Vec<serde_json::Value> = self
+                .channels
+                .iter()
+                .map(|c| {
+                    c.y.get(i)
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .map_or(serde_json::Value::Null, |v| serde_json::json!(v))
+                })
+                .collect();
+            out.push(serde_json::json!({"index": i, "t": t, "values": vals}));
+        }
+        serde_json::Value::Array(out).to_string()
+    }
+    pub fn export_history_csv(&self, path: &str) -> Result<u64, String> {
+        let Some(first) = self.channels.first() else {
+            return Err("暂无采样历史可导出".into());
+        };
+        if first.t.is_empty() {
+            return Err("暂无采样历史可导出".into());
+        }
+        let mut writer = csv::Writer::from_writer(
+            std::fs::File::create_new(path).map_err(|e| format!("创建 CSV 失败: {e}"))?,
+        );
+        writer
+            .write_record(
+                ["Index", "Time"]
+                    .into_iter()
+                    .chain(self.channels.iter().map(|c| c.name.as_str())),
+            )
+            .map_err(|e| e.to_string())?;
+        for (i, &t) in first.t.iter().enumerate() {
+            writer
+                .write_record(
+                    [i.to_string(), t.to_string()]
+                        .into_iter()
+                        .chain(self.channels.iter().map(|c| {
+                            c.y.get(i)
+                                .copied()
+                                .filter(|v| v.is_finite())
+                                .map_or_else(String::new, |v| v.to_string())
+                        })),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        writer.flush().map_err(|e| e.to_string())?;
+        Ok(first.t.len() as u64)
     }
     pub fn retain_trail(&mut self, seconds: f64) {
         if seconds.is_finite() {
@@ -649,6 +920,8 @@ impl Recording {
             capture: None,
             trail_history: 0.,
             stream: None,
+            live_plan: None,
+            demo_stream: false,
             channels,
             start: 0.,
             end: 10.,
@@ -715,6 +988,8 @@ impl Recording {
             capture: None,
             trail_history: 0.,
             stream: None,
+            live_plan: None,
+            demo_stream: false,
             channels,
             start,
             end,
@@ -1263,6 +1538,57 @@ pub(crate) fn encode_bitfield_write(
     let shifted = ((val as u64) & mask) << bit_offset;
     let updated = (word & !(mask << bit_offset)) | shifted;
     Ok(updated.to_le_bytes()[..existing.len()].to_vec())
+}
+
+#[test]
+fn in_place_connect_hot_swaps_watches_and_exports_history() {
+    let mut rec = Recording::default();
+    let empty = serde_json::json!({
+        "profile": {"target": {"device": "STM32F407IG"}, "watch": []},
+        "symbols": [
+            {"name": "a", "addr": "0x20000000", "size": 4, "dtype": "u32"},
+            {"name": "b", "addr": "0x20000004", "size": 4, "dtype": "f32"}
+        ]
+    });
+    // Connect with 0 watches first (Python workflow)
+    let ch0 = rec.connect_in_place("demo", &empty.to_string(), 4000, true).unwrap();
+    assert!(ch0.is_empty());
+    assert!(rec.live());
+
+    // Dynamically add 2 watches while connected without reconnecting
+    let two = serde_json::json!({
+        "profile": {
+            "target": {"device": "STM32F407IG"},
+            "watch": [
+                {"name": "a", "addr": "0x20000000", "size": 4, "dtype": "u32", "count": 1},
+                {"name": "b", "addr": "0x20000004", "size": 4, "dtype": "f32", "count": 1}
+            ]
+        },
+        "symbols": [
+            {"name": "a", "addr": "0x20000000", "size": 4, "dtype": "u32"},
+            {"name": "b", "addr": "0x20000004", "size": 4, "dtype": "f32"}
+        ]
+    });
+    let ch2 = rec.update_live_watches(&two.to_string()).unwrap();
+    assert_eq!(ch2, vec!["[模拟] a", "[模拟] b"]);
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert!(rec.pump().is_empty());
+    let summary: serde_json::Value = serde_json::from_str(&rec.history_summary()).unwrap();
+    assert!(summary["rows"].as_u64().unwrap() >= 5, "summary={summary}");
+    let slice: serde_json::Value = serde_json::from_str(&rec.history_slice(0, 3)).unwrap();
+    assert_eq!(slice.as_array().unwrap().len(), 3);
+
+    let out_csv = std::env::temp_dir().join(format!("ld_inplace_{}.csv", std::process::id()));
+    let _ = std::fs::remove_file(&out_csv);
+    let exported = rec.export_history_csv(out_csv.to_str().unwrap()).unwrap();
+    assert!(exported >= 5);
+    let _ = std::fs::remove_file(&out_csv);
+
+    rec.clear_samples();
+    let cleared: serde_json::Value = serde_json::from_str(&rec.history_summary()).unwrap();
+    assert_eq!(cleared["rows"], 0);
+    rec.disconnect_in_place();
+    assert!(!rec.live());
 }
 
 #[test]
