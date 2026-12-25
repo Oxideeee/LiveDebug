@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import LiveDebug 1.0
 
 Dialog {
     id: dlg
@@ -8,6 +9,11 @@ Dialog {
     modal: false
     width: Math.min(680, (parent?.width || 720) - 24)
     height: Math.min(580, (parent?.height || 620) - 24)
+    background: Rectangle {
+        radius: Theme.radiusLg
+        color: Theme.glassPopup
+        border.color: Theme.glassBorder
+    }
 
     required property QtObject backend
     required property string projectSource

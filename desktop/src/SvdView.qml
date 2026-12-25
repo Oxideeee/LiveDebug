@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as Dialogs
+import LiveDebug 1.0
 
 ColumnLayout {
     id: view
@@ -214,7 +215,8 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 6
-        Button {
+        PillButton {
+            compact: true
             text: "内置示例"
             highlighted: view.useMock
             onClicked: { view.requestLoad("", true); view.emitEdit() }
@@ -222,7 +224,10 @@ ColumnLayout {
         ComboBox {
             visible: view.discoveredSvds.length > 0
             Layout.preferredWidth: 185
+            implicitHeight: 28
             model: ["本机 SVD (" + view.discoveredSvds.length + ")…"].concat(view.discoveredSvds.map(x => x.label))
+            contentItem: Text { leftPadding: 10; text: parent.displayText; font.pixelSize: 12; color: Theme.fg; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+            background: Rectangle { radius: Theme.radiusPill; color: Theme.entryBg; border.color: Theme.glassBorder }
             onActivated: i => {
                 if (i <= 0) return
                 const item = view.discoveredSvds[i - 1]
@@ -232,7 +237,8 @@ ColumnLayout {
                 }
             }
         }
-        Button {
+        PillButton {
+            compact: true
             text: "导入 .svd…"
             onClicked: svdPicker.open()
         }
@@ -240,7 +246,7 @@ ColumnLayout {
             Layout.fillWidth: true
             elide: Text.ElideMiddle
             textFormat: Text.PlainText
-            color: view.loadError ? "#ffb46a" : "#62dfce"
+            color: view.loadError ? Theme.warn : Theme.accent
             text: view.loading ? "正在解析 SVD…"
                 : view.loadError ? view.loadError
                 : view.device ? (view.device.name + (view.device.cpu_name ? " · " + view.device.cpu_name : "") +
@@ -258,15 +264,19 @@ ColumnLayout {
         TextField {
             id: searchBox
             Layout.fillWidth: true
+            implicitHeight: 28
             placeholderText: "筛选外设 / 寄存器 / 位域…"
+            color: Theme.fg
+            placeholderTextColor: Theme.muted
             text: view.searchText
             selectByMouse: true
+            background: Rectangle { radius: Theme.radiusPill; color: Theme.entryBg; border.color: searchBox.activeFocus ? Theme.primary : Theme.glassBorder }
             onTextEdited: { view.searchText = text; view.emitEdit() }
         }
         CheckBox {
             text: "含读副作用"
             checked: view.includeSideEffects
-            palette.windowText: "#acbdd5"
+            palette.windowText: Theme.muted
             ToolTip.visible: hovered
             ToolTip.text: "包含带有 SVD readAction（如清标志/FIFO 出队）的寄存器"
             onToggled: {
@@ -279,10 +289,12 @@ ColumnLayout {
             visible: view.liveReadable
             text: "自动"
             checked: view.autoRefresh
-            palette.windowText: "#acbdd5"
+            palette.windowText: Theme.muted
             onToggled: { view.autoRefresh = checked; view.emitEdit() }
         }
-        Button {
+        PillButton {
+            compact: true
+            variant: "primary"
             text: "刷新"
             enabled: view.liveReadable && !!view.device
             ToolTip.visible: hovered

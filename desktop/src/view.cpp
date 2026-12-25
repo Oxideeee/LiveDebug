@@ -104,6 +104,16 @@ public:
     Q_INVOKABLE QString appVersionInfo() const {
         return text(version_summary_json());
     }
+    Q_INVOKABLE QString loadUiConfig() const {
+        return text(load_ui_config());
+    }
+    Q_INVOKABLE QString saveUiConfig(const QString &patchJson) const {
+        try {
+            return text(save_ui_config(patchJson.toStdString()));
+        } catch (const std::exception &e) {
+            return QStringLiteral("{\"ok\":false,\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
+        }
+    }
     Q_INVOKABLE bool isHardware() const { return data.is_hardware(); }
     Q_INVOKABLE bool isPaused() const { return data.paused(); }
     Q_INVOKABLE QString setPaused(bool paused) {
@@ -370,6 +380,11 @@ static bool smokeRecord(QQuickWindow *window, Source &source) {
 
 static void registerComponents() {
     Q_INIT_RESOURCE(desktop);
+    qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/desktop/Theme.qml")), "LiveDebug", 1, 0, "Theme");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/PillButton.qml")), "LiveDebug", 1, 0, "PillButton");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SettingsDialog.qml")), "LiveDebug", 1, 0, "SettingsDialog");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HudCapsule.qml")), "LiveDebug", 1, 0, "HudCapsule");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SymbolPaletteDialog.qml")), "LiveDebug", 1, 0, "SymbolPaletteDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RecordButton.qml")), "LiveDebug", 1, 0, "RecordButton");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/OpenProject.qml")), "LiveDebug", 1, 0, "OpenProject");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SvdView.qml")), "LiveDebug", 1, 0, "SvdView");
@@ -563,6 +578,18 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     QCoreApplication::exit(!window->grabWindow().isNull() ? 0 : 1);
                 });
                 return;
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_THEME")) {
+                QVariant ok;
+                QMetaObject::invokeMethod(window, "exerciseTheme", Q_RETURN_ARG(QVariant, ok));
+                qInfo() << "Theme settings verified:" << ok.toBool();
+                if (!ok.toBool()) return QCoreApplication::exit(1);
+            }
+            if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_SCREENSHOT")) {
+                const auto outPath = qEnvironmentVariable("LIVEDEBUG_SMOKE_SCREENSHOT");
+                const bool saved = window->grabWindow().save(outPath);
+                qInfo() << "Screenshot saved:" << saved << outPath;
+                if (!saved) return QCoreApplication::exit(1);
             }
             if (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_FAULT")) {
                 QVariant ok;

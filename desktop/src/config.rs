@@ -1,0 +1,272 @@
+//! Persistent Material Design 3 UI configuration and 12 curated theme palettes matching `live_debug/core.py`.
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+fn parse_hex(hex: &str) -> (u8, u8, u8) {
+    let h = hex.trim_start_matches('#');
+    if h.len() != 6 {
+        return (0, 0, 0);
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(0);
+    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(0);
+    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(0);
+    (r, g, b)
+}
+
+fn mix_hex(a: &str, b: &str, t: f64) -> String {
+    let (ra, ga, ba) = parse_hex(a);
+    let (rb, gb, bb) = parse_hex(b);
+    let blend = |x: u8, y: u8| -> u8 {
+        ((x as f64) * (1.0 - t) + (y as f64) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        blend(ra, rb),
+        blend(ga, gb),
+        blend(ba, bb)
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_theme(
+    theme_id: &str,
+    label: &str,
+    polarity: &str,
+    win_bg: &str,
+    plot_bg: &str,
+    surface: &str,
+    fg: &str,
+    primary: &str,
+    container: &str,
+) -> Value {
+    let is_dark = polarity == "dark";
+    json!({
+        "theme_id": theme_id,
+        "label": label,
+        "theme": polarity,
+        "win_bg": win_bg,
+        "fg": fg,
+        "entry_bg": mix_hex(surface, if is_dark { fg } else { win_bg }, if is_dark { 0.08 } else { 0.18 }),
+        "plot_bg": plot_bg,
+        "plot_fg": fg,
+        "grid": mix_hex(plot_bg, fg, if is_dark { 0.11 } else { 0.13 }),
+        "btn_bg": mix_hex(surface, if is_dark { fg } else { "#8E9AAF" }, if is_dark { 0.13 } else { 0.18 }),
+        "btn_active": mix_hex(surface, primary, 0.28),
+        "accent": primary,
+        "primary": primary,
+        "primary_active": mix_hex(primary, if is_dark { "#FFFFFF" } else { "#000000" }, 0.18),
+        "on_primary": if is_dark { "#0A101C" } else { "#FFFFFF" },
+        "primary_container": container,
+        "on_primary_container": mix_hex(fg, if is_dark { "#FFFFFF" } else { "#000000" }, if is_dark { 0.35 } else { 0.25 }),
+        "head_bg": surface,
+        "side_bg": surface,
+        "tab_bg": mix_hex(surface, win_bg, 0.25),
+        "sel_bg": container,
+        "status_bg": mix_hex(win_bg, surface, 0.65),
+        "hover": mix_hex(surface, primary, 0.18),
+        "muted": mix_hex(fg, plot_bg, if is_dark { 0.35 } else { 0.32 }),
+        "border": mix_hex(surface, fg, if is_dark { 0.24 } else { 0.22 }),
+        "ok": if is_dark { "#4ADE80" } else { "#15803D" },
+        "warn": if is_dark { "#FBBF24" } else { "#B45309" },
+        "danger": if is_dark { "#F87171" } else { "#DC2626" },
+        "axis": mix_hex(fg, plot_bg, 0.42),
+    })
+}
+
+pub fn theme_presets() -> Vec<Value> {
+    vec![
+        json!({
+            "theme_id": "dark",
+            "label": "深邃暮蓝 · Dark",
+            "theme": "dark",
+            "win_bg": "#10131A",
+            "fg": "#E6EAF4",
+            "entry_bg": "#23293A",
+            "plot_bg": "#131722",
+            "plot_fg": "#E6EAF4",
+            "grid": "#212737",
+            "btn_bg": "#2B3348",
+            "btn_active": "#36405A",
+            "accent": "#8AB4F8",
+            "primary": "#8AB4F8",
+            "primary_active": "#A6C6FA",
+            "on_primary": "#062B66",
+            "primary_container": "#264170",
+            "on_primary_container": "#DCE8FF",
+            "head_bg": "#191E2B",
+            "side_bg": "#191E2B",
+            "tab_bg": "#23293A",
+            "sel_bg": "#264170",
+            "status_bg": "#161B26",
+            "hover": "#2E364B",
+            "muted": "#A4AEC4",
+            "border": "#3E4761",
+            "ok": "#7AD49B",
+            "warn": "#FAD46B",
+            "danger": "#F29D9A",
+            "axis": "#8792AA",
+        }),
+        build_theme("neon", "赛博霓虹 · Neon", "dark", "#0F172A", "#131C31", "#1E293B", "#E2E8F0", "#38BDF8", "#1E4268"),
+        build_theme("cyber", "深灰青脉 · Cyber", "dark", "#0B0C10", "#10161E", "#1F2833", "#E8F0F2", "#66FCF1", "#1F4F52"),
+        build_theme("ide", "代码极客 · VS Dark", "dark", "#18191B", "#1E1E1E", "#252526", "#E2E4E9", "#3794FF", "#1E466E"),
+        build_theme("crypto", "电光暗紫 · Violet", "dark", "#09090B", "#111116", "#18181B", "#F4F4F5", "#A78BFA", "#4C1D95"),
+        build_theme("forest", "暗林护眼 · Forest", "dark", "#062013", "#0A2B1B", "#123D26", "#DCFCE7", "#4ADE80", "#166534"),
+        json!({
+            "theme_id": "light",
+            "label": "柔雾晴空 · Light",
+            "theme": "light",
+            "win_bg": "#BAC2D0",
+            "fg": "#181D27",
+            "entry_bg": "#B0B9C9",
+            "plot_bg": "#C5CCD9",
+            "plot_fg": "#181D27",
+            "grid": "#B1BACB",
+            "btn_bg": "#A6B1C4",
+            "btn_active": "#98A4BA",
+            "accent": "#2855AC",
+            "primary": "#2855AC",
+            "primary_active": "#1E448F",
+            "on_primary": "#FFFFFF",
+            "primary_container": "#A2B7E4",
+            "on_primary_container": "#082254",
+            "head_bg": "#B4BDCD",
+            "side_bg": "#B4BDCD",
+            "tab_bg": "#AAB4C6",
+            "sel_bg": "#A2B7E4",
+            "status_bg": "#ADB7C8",
+            "hover": "#9EAAC0",
+            "muted": "#3F485A",
+            "border": "#8894AA",
+            "ok": "#136D32",
+            "warn": "#8A5000",
+            "danger": "#AE231B",
+            "axis": "#535C6E",
+        }),
+        build_theme("indigo", "靛蓝仪表 · Indigo", "light", "#B6BECE", "#C2C9D8", "#AEBACF", "#1A2334", "#4338CA", "#A3B0DE"),
+        build_theme("teal", "水鸭青润 · Teal", "light", "#B0C7C4", "#BCD0CD", "#A6C0BD", "#112C29", "#0F766E", "#96C7BF"),
+        build_theme("ocean", "海空澄蓝 · Ocean", "light", "#B1C4D3", "#BCCEDB", "#A7BCCC", "#0C3F5E", "#0284C7", "#9CC2DE"),
+        build_theme("paper", "暖纸阅读 · Paper", "light", "#C3B9A5", "#CCC3AF", "#B8AE9A", "#38302C", "#7C6A58", "#B2A087"),
+        build_theme("lavender", "薰衣淡紫 · Lavender", "light", "#BEB7CF", "#C7C0D8", "#B4ACCB", "#26163B", "#6D28D9", "#B2A4D8"),
+    ]
+}
+
+pub fn default_config() -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("theme_id".into(), json!("dark"));
+    m.insert("bg_image".into(), json!(""));
+    m.insert("bg_fit".into(), json!("cover"));
+    m.insert("bg_opacity".into(), json!(0.32));
+    m.insert("bg_win_opacity".into(), json!(0.92));
+    m.insert("animations".into(), json!(true));
+    m.insert("default_speed_khz".into(), json!(4000));
+    m.insert("auto_reload_elf".into(), json!(false));
+    m.insert("hud_x".into(), json!(16));
+    m.insert("hud_y".into(), json!(380));
+    m.insert("hud_collapsed".into(), json!(false));
+    m
+}
+
+fn config_path() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg).join("LiveDebug").join("quick_config.json");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("LiveDebug")
+            .join("quick_config.json");
+    }
+    PathBuf::from("quick_config.json")
+}
+
+fn load_from(path: &Path) -> Value {
+    let mut merged = default_config();
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) {
+            for (k, v) in obj {
+                merged.insert(k, v);
+            }
+        }
+    }
+    json!({
+        "config": Value::Object(merged),
+        "presets": theme_presets(),
+    })
+}
+
+fn save_to(path: &Path, patch_json: &str) -> Result<Value, String> {
+    let patch: Value =
+        serde_json::from_str(patch_json).map_err(|e| format!("配置 JSON 无效: {e}"))?;
+    let Some(obj) = patch.as_object() else {
+        return Err("配置必须为 JSON 对象".into());
+    };
+    let mut merged = match load_from(path)["config"].clone() {
+        Value::Object(m) => m,
+        _ => default_config(),
+    };
+    for (k, v) in obj {
+        merged.insert(k.clone(), v.clone());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(&Value::Object(merged.clone()))
+        .map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("写入配置失败: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("替换配置文件失败: {e}"))?;
+    Ok(json!({
+        "ok": true,
+        "config": Value::Object(merged),
+        "presets": theme_presets(),
+    }))
+}
+
+pub fn load_ui_config() -> String {
+    load_from(&config_path()).to_string()
+}
+
+pub fn save_ui_config(patch_json: &str) -> Result<String, String> {
+    save_to(&config_path(), patch_json).map(|v| v.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_twelve_m3_presets_and_persists_config_atomically() {
+        let presets = theme_presets();
+        assert_eq!(presets.len(), 12);
+        assert_eq!(presets[0]["theme_id"], "dark");
+        assert_eq!(presets[6]["theme_id"], "light");
+        assert_eq!(presets[11]["theme_id"], "lavender");
+
+        let dir = std::env::temp_dir().join(format!(
+            "ld_cfg_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("quick_config.json");
+        let initial = load_from(&path);
+        assert_eq!(initial["config"]["theme_id"], "dark");
+        let saved = save_to(
+            &path,
+            r#"{"theme_id":"cyber","bg_win_opacity":0.85,"animations":false}"#,
+        )
+        .unwrap();
+        assert_eq!(saved["config"]["theme_id"], "cyber");
+        assert_eq!(saved["config"]["bg_win_opacity"], 0.85);
+        assert_eq!(saved["config"]["animations"], false);
+
+        let reloaded = load_from(&path);
+        assert_eq!(reloaded["config"]["theme_id"], "cyber");
+        assert_eq!(reloaded["config"]["default_speed_khz"], 4000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

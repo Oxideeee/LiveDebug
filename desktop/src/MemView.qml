@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as Dialogs
+import LiveDebug 1.0
 
 ColumnLayout {
     id: view
@@ -113,6 +114,9 @@ ColumnLayout {
         TextField {
             id: addrEdit
             Layout.preferredWidth: 120
+            implicitHeight: 28
+            color: Theme.fg
+            background: Rectangle { radius: Theme.radiusPill; color: Theme.entryBg; border.color: addrEdit.activeFocus ? Theme.primary : Theme.glassBorder }
             selectByMouse: true
             onAccepted: {
                 const v = view.parseAddr(text)
@@ -120,7 +124,8 @@ ColumnLayout {
                 else view.statusText = "无效地址: " + text
             }
         }
-        Button {
+        PillButton {
+            compact: true
             text: "定位"
             onClicked: {
                 const v = view.parseAddr(addrEdit.text)
@@ -128,12 +133,14 @@ ColumnLayout {
                 else view.statusText = "无效地址: " + addrEdit.text
             }
         }
-        Button {
+        PillButton {
+            compact: true
             text: "◀"
             Layout.preferredWidth: 32
             onClicked: view.jumpTo(Math.max(0, view.baseAddr - view.pageSize), "")
         }
-        Button {
+        PillButton {
+            compact: true
             text: "▶"
             Layout.preferredWidth: 32
             onClicked: view.jumpTo((view.baseAddr + view.pageSize) >>> 0, "")
@@ -181,12 +188,15 @@ ColumnLayout {
             palette.windowText: "#acbdd5"
             onToggled: { view.autoRefresh = checked; view.emitEdit() }
         }
-        Button {
+        PillButton {
+            compact: true
+            variant: "primary"
             text: "刷新"
             enabled: view.liveReadable
             onClicked: view.refreshMemory()
         }
-        Button {
+        PillButton {
+            compact: true
             text: "导出…"
             enabled: view.lastRawHex.length > 0
             onClicked: exportDialog.open()

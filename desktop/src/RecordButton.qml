@@ -1,16 +1,19 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
+import LiveDebug 1.0
 
-Button {
+PillButton {
     id: button
+    compact: true
+    variant: active ? "danger" : "tonal"
     required property QtObject backend
     required property bool collecting
     property string path: ""
     property double rows: 0
     readonly property bool active: path.length > 0
     enabled: collecting || active
-    text: active ? "结束录制" : "录制…"
+    text: active ? "● 结束录制" : "录制…"
     highlighted: active
     ToolTip.visible: hovered
     ToolTip.text: active ? path + "\n" + rows + " 帧" : "录制到新 CSV 文件"

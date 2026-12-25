@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
+import LiveDebug 1.0
 
 Row {
     id: openButton
@@ -8,13 +9,17 @@ Row {
     property string projectPath: ""
     property bool busy: false
     enabled: !busy
-    Button {
+    spacing: 2
+    PillButton {
+        compact: true
         text: openButton.busy ? "载入中…" : "打开…"
         ToolTip.visible: hovered
         ToolTip.text: "在新离线窗口打开工程、ELF 或 CSV（Ctrl+O）"
         onClicked: picker.open()
     }
-    ToolButton {
+    PillButton {
+        compact: true
+        variant: "ghost"
         text: "▾"
         Accessible.name: "最近工程与回放"
         ToolTip.visible: hovered
@@ -31,9 +36,14 @@ Row {
         property var paths: []
         parent: Overlay.overlay
         x: Math.max(0, Math.min(parent.width-width, openButton.mapToItem(parent,0,0).x))
-        y: openButton.mapToItem(parent,0,openButton.height).y
+        y: openButton.mapToItem(parent,0,openButton.height).y + 4
         width: Math.min(500, parent.width-16)
-        height: Math.min(parent.height-y-8, 90+replayButton.height+Math.max(1,paths.length)*44)
+        height: Math.min(parent.height-y-8, 96+replayButton.height+Math.max(1,paths.length)*44)
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.glassPopup
+            border.color: Theme.glassBorder
+        }
         Column {
             anchors.fill: parent
             ToolButton {

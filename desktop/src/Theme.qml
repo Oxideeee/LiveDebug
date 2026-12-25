@@ -1,0 +1,123 @@
+pragma Singleton
+import QtQuick
+
+QtObject {
+    id: theme
+
+    property var presets: []
+    property var config: ({
+        theme_id: "dark",
+        bg_image: "",
+        bg_fit: "cover",
+        bg_opacity: 0.32,
+        bg_win_opacity: 0.92,
+        animations: true,
+        default_speed_khz: 4000,
+        auto_reload_elf: false,
+        hud_x: 18,
+        hud_y: 18,
+        hud_collapsed: false
+    })
+
+    // Material Design 3 Tonal Palette (default: 深邃暮蓝 Dark)
+    property string themeId: "dark"
+    property bool isDark: true
+    property color winBg: "#10131A"
+    property color fg: "#E6EAF4"
+    property color entryBg: "#23293A"
+    property color plotBg: "#131722"
+    property color plotFg: "#E6EAF4"
+    property color grid: "#212737"
+    property color btnBg: "#2B3348"
+    property color btnActive: "#36405A"
+    property color accent: "#8AB4F8"
+    property color primary: "#8AB4F8"
+    property color primaryActive: "#A6C6FA"
+    property color primaryText: "#062B66"
+    property color primaryContainer: "#264170"
+    property color containerText: "#DCE8FF"
+    property color headBg: "#191E2B"
+    property color sideBg: "#191E2B"
+    property color tabBg: "#23293A"
+    property color selBg: "#264170"
+    property color statusBg: "#161B26"
+    property color hover: "#2E364B"
+    property color muted: "#A4AEC4"
+    property color border: "#3E4761"
+    property color ok: "#7AD49B"
+    property color warn: "#FAD46B"
+    property color danger: "#F29D9A"
+    property color axis: "#8792AA"
+
+    // Surface / glass / motion tokens
+    property string bgImage: ""
+    property string bgFit: "cover"
+    property real bgOpacity: 0.32
+    property real winOpacity: 0.92
+    property bool animations: true
+    readonly property int animMs: animations ? 160 : 0
+    readonly property int radiusSm: 8
+    readonly property int radiusMd: 12
+    readonly property int radiusLg: 16
+    readonly property int radiusPill: 18
+
+    function withAlpha(c, a) {
+        return Qt.rgba(c.r, c.g, c.b, Math.max(0, Math.min(1, a)))
+    }
+    readonly property color glassSurface: withAlpha(headBg, Math.max(0.76, winOpacity))
+    readonly property color glassTopBar: withAlpha(statusBg, isDark ? 0.88 : 0.92)
+    readonly property color glassCard: withAlpha(headBg, isDark ? 0.86 : 0.91)
+    readonly property color glassPopup: withAlpha(headBg, isDark ? 0.94 : 0.96)
+    readonly property color glassBorder: withAlpha(border, isDark ? 0.72 : 0.85)
+    readonly property color subtleTint: withAlpha(primary, isDark ? 0.14 : 0.12)
+
+    function loadPayload(payload) {
+        if (!payload) return
+        if (payload.presets && payload.presets.length) presets = payload.presets
+        if (payload.config) applyConfig(payload.config)
+    }
+
+    function applyConfig(cfg) {
+        if (!cfg) return
+        config = Object.assign({}, config, cfg)
+        bgImage = String(config.bg_image || "")
+        bgFit = String(config.bg_fit || "cover")
+        bgOpacity = Number(config.bg_opacity ?? 0.32)
+        winOpacity = Number(config.bg_win_opacity ?? 0.92)
+        animations = config.animations !== false
+        applyPreset(String(config.theme_id || "dark"))
+    }
+
+    function applyPreset(id) {
+        const p = (presets || []).find(x => x.theme_id === id) || (presets || [])[0]
+        if (!p) return
+        themeId = p.theme_id
+        isDark = p.theme !== "light"
+        winBg = p.win_bg
+        fg = p.fg
+        entryBg = p.entry_bg
+        plotBg = p.plot_bg
+        plotFg = p.plot_fg
+        grid = p.grid
+        btnBg = p.btn_bg
+        btnActive = p.btn_active
+        accent = p.accent
+        primary = p.primary
+        primaryActive = p.primary_active
+        primaryText = p.on_primary
+        primaryContainer = p.primary_container
+        containerText = p.on_primary_container
+        headBg = p.head_bg
+        sideBg = p.side_bg
+        tabBg = p.tab_bg
+        selBg = p.sel_bg
+        statusBg = p.status_bg
+        hover = p.hover
+        muted = p.muted
+        border = p.border
+        ok = p.ok
+        warn = p.warn
+        danger = p.danger
+        axis = p.axis
+    }
+}

@@ -1,4 +1,6 @@
 mod ai_engine;
+mod config;
+use config::{load_ui_config, save_ui_config};
 #[path = "../../native/src/code.rs"]
 mod code;
 #[path = "../../native/src/dwarf.rs"]
@@ -64,6 +66,8 @@ mod ffi {
         fn diagnose_demo(source: &str, elf_raw: &str, device: &str, scenario: &str) -> String;
         fn discover_probes() -> String;
         fn version_summary_json() -> String;
+        fn load_ui_config() -> String;
+        fn save_ui_config(patch_json: &str) -> Result<String>;
         fn source_preview(path: &str, line: u32) -> String;
         fn transform(mode: &str, v: &[f64]) -> Vec<f64>;
         fn validate_project(path: &str) -> Result<()>;

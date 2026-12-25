@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import LiveDebug 1.0
 
 ColumnLayout {
     id: view
@@ -125,7 +126,9 @@ ColumnLayout {
             selectByMouse: true
             onTextEdited: { view.cbAddr = text; view.emitEdit() }
         }
-        Button {
+        PillButton {
+            compact: true
+            variant: view.active ? "danger" : "primary"
             text: view.active ? "停止 RTT" : "启动 RTT"
             highlighted: view.active
             enabled: view.demoMode
@@ -153,7 +156,7 @@ ColumnLayout {
             selectByMouse: true
             onTextEdited: view.filterText = text
         }
-        Button { text: "清空"; onClicked: view.logLines = [] }
+        PillButton { compact: true; variant: "ghost"; text: "清空"; onClicked: view.logLines = [] }
     }
 
     RowLayout {
