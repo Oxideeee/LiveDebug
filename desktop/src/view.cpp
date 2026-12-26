@@ -1052,7 +1052,9 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     {"send_plain_left_click_wave", 160, nullptr},
                     {"verify_no_left_click_and_open_ab_tm", 320, "blank_11_ab_timemachine_live.png"},
                     {"verify_tm_replay_and_resume", 260, "blank_12_ab_timemachine_replay.png"},
-                    {"resume_and_final_disconnect", 220, nullptr}
+                    {"resume_and_final_disconnect", 220, nullptr},
+                    {"open_log_and_prompt", 350, nullptr},
+                    {"verify_log_and_prompt", 100, nullptr}
                 };
                 auto idx = std::make_shared<int>(0);
                 auto runStep = std::make_shared<std::function<void()>>();

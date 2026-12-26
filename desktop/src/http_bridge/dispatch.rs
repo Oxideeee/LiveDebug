@@ -15,6 +15,7 @@ struct Queue {
     next: u64,
     requests: VecDeque<Request>,
     waiting: HashMap<u64, mpsc::Sender<Value>>,
+    completed: VecDeque<Value>,
 }
 pub(super) struct Request {
     pub id: u64,
@@ -72,8 +73,57 @@ impl Dispatcher {
             let _ = tx.send(v);
         }
     }
+    pub fn take_log(&self) -> Option<Value> {
+        self.queue.lock().unwrap().completed.pop_front()
+    }
     pub(super) fn call(&self, name: &str, args: &Value) -> Value {
         let name = canonical(name);
+        let result = self.request(name, args);
+        // Only the completed request knows whether an asynchronous read/write succeeded.
+        // Summarize arrays by length to keep payloads and memory data out of the log.
+        let summary = args
+            .as_object()
+            .into_iter()
+            .flatten()
+            .take(5)
+            .map(|(key, v)| {
+                let value = match v {
+                    Value::Array(a) => format!("[{}]", a.len()),
+                    Value::Object(o) => format!("{{{}}}", o.len()),
+                    Value::String(s) => s.chars().take(48).collect(),
+                    _ => v.to_string(),
+                };
+                format!("{}={value}", key.chars().take(32).collect::<String>())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ok = result["ok"] == true;
+        let status = if ok {
+            "成功".to_owned()
+        } else {
+            format!(
+                "失败 · {}",
+                result["error"]
+                    .as_str()
+                    .unwrap_or("工具调用失败")
+                    .chars()
+                    .take(180)
+                    .collect::<String>()
+            )
+        };
+        let log = format!(
+            "{}({summary}) · {status}",
+            name.chars().take(64).collect::<String>()
+        );
+        let mut q = self.queue.lock().unwrap();
+        if q.completed.len() >= 500 {
+            q.completed.pop_front();
+        }
+        q.completed
+            .push_back(json!({"log":log,"level":if ok {"ok"} else {"error"}}));
+        result
+    }
+    fn request(&self, name: &str, args: &Value) -> Value {
         if name == "ld_batch" {
             let Some(commands) = args["commands"].as_array() else {
                 return error("expected commands");
@@ -154,5 +204,31 @@ impl Dispatcher {
             json!({"content":[{"type":"text","text":out.to_string()}],"isError":out["ok"]==false})
         };
         Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_tool_logs_include_result_and_bounded_argument_summary() {
+        let d = Dispatcher::default();
+        let _ = d.call("ld_batch", &json!({"commands":[]}));
+        let log = d.take_log().unwrap();
+        assert_eq!(log["level"], "ok");
+        assert_eq!(log["log"], "ld_batch(commands=[0]) · 成功");
+        d.close();
+        let _ = d.call(
+            "ld_write_vars",
+            &json!({"writes":[{"name":"motor","value":2}]}),
+        );
+        let log = d.take_log().unwrap();
+        assert_eq!(log["level"], "error");
+        assert_eq!(
+            log["log"],
+            "ld_write_vars(writes=[1]) · 失败 · bridge stopped"
+        );
+        assert!(d.take_log().is_none());
     }
 }

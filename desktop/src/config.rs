@@ -154,6 +154,17 @@ pub fn theme_presets() -> Vec<Value> {
 
 pub fn default_config() -> Map<String, Value> {
     let mut m = Map::new();
+    for key in [
+        "last_dir",
+        "last_dir_elf",
+        "last_dir_project",
+        "last_dir_csv",
+        "last_dir_model",
+        "last_dir_svd",
+        "last_dir_bg",
+    ] {
+        m.insert(key.into(), json!(""));
+    }
     m.insert("theme_id".into(), json!("dark"));
     m.insert("bg_image".into(), json!(""));
     m.insert("bg_fit".into(), json!("cover"));
@@ -297,10 +308,22 @@ pub fn list_directory_json(dir_path: &str, exts_csv: &str) -> String {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
     let user = std::env::var("USER").unwrap_or_else(|_| "home".into());
+    let home = PathBuf::from(home_dir());
+    let mut places = vec![
+        json!({"icon":"🖥","label":"Computer (/)","path":"/"}),
+        json!({"icon":"📁","label":user,"path":home}),
+    ];
+    for label in ["桌面", "Desktop", "下载", "Downloads"] {
+        let path = home.join(label);
+        if path.is_dir() {
+            places.push(json!({"icon":"📁","label":label,"path":path}));
+        }
+    }
     json!({
         "dir": dir.to_string_lossy(),
         "parent": parent,
         "home": home_dir(),
+        "places": places,
         "user": user,
         "entries": entries.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
     })
@@ -497,6 +520,15 @@ mod tests {
         save_text_file(elf_path.to_str().unwrap(), "ELF").unwrap();
         let listed: Value =
             serde_json::from_str(&list_directory_json(dir.to_str().unwrap(), "elf")).unwrap();
+        assert_eq!(listed["places"][0]["path"], "/");
+        assert_eq!(listed["places"][1]["path"], home_dir());
+        assert_eq!(initial["config"]["last_dir_elf"], "");
+        save_to(&path, r#"{"last_dir_elf":"/fw","last_dir_model":"/parts"}"#).unwrap();
+        save_to(&path, r#"{"last_dir_csv":"/logs"}"#).unwrap();
+        let dirs = &load_from(&path)["config"];
+        assert_eq!(dirs["last_dir_elf"], "/fw");
+        assert_eq!(dirs["last_dir_model"], "/parts");
+        assert_eq!(dirs["last_dir_csv"], "/logs");
         let entries = listed["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["name"], "fw.elf");

@@ -112,6 +112,7 @@ Popup {
 
     ThemedFileDialog {
         id: elfPicker
+        rememberKey: "elf"
         backend: dlg.backend
         title: "选择固件 ELF"
         filterItems: [
@@ -123,6 +124,7 @@ Popup {
 
     ThemedFileDialog {
         id: projectPicker
+        rememberKey: "project"
         backend: dlg.backend
         title: "打开 LiveDebug 工程"
         filterItems: [
@@ -364,7 +366,6 @@ Popup {
                     }
                     PillButton {
                         compact: true; variant: "ghost"; text: "扫描"
-                        ToolTip.visible: hovered; ToolTip.text: "扫描本机已连接的 USB 调试探针"
                         onClicked: dlg.scanProbes()
                     }
                 }

@@ -6,6 +6,7 @@ import LiveDebug 1.0
 // 1:1 replica of Python live_debug/qt_mem_svd.py::MemViewPanel (Screenshot 10)
 ColumnLayout {
     id: view
+    signal activity(string message, string level)
     required property QtObject backend
     required property var initialState
     required property var symbols
@@ -104,12 +105,14 @@ ColumnLayout {
     function exportTo(url) {
         const msg = backend.exportMemory(url, baseAddr, lastRawHex, unitBytes)
         statusText = msg.startsWith("导出失败") ? msg : ("已导出 " + msg)
+        activity("内存 · " + statusText, msg.startsWith("导出失败") ? "error" : "ok")
         return !msg.startsWith("导出失败")
     }
     function writeCellValue(rowIdx, colIdx, text) {
         const clean = text.trim().replace(/^0x/i, "").replace(/\s+/g, "")
         if (!/^[0-9a-fA-F]+$/.test(clean)) {
             statusText = "无效十六进制: " + text
+            activity("内存 · " + statusText, "error")
             return
         }
         const cellAddr = (baseAddr + rowIdx * 16 + colIdx * unitBytes) >>> 0
@@ -119,6 +122,7 @@ ColumnLayout {
         for (let i = padded.length - 2; i >= 0; i -= 2) bytes.push(padded.slice(i, i + 2))
         const err = backend.writeMemoryBytes(cellAddr, bytes.join(" "))
         statusText = err ? ("写入失败 · " + err) : ("已写入 " + formatAddr(cellAddr) + " = 0x" + padded.toUpperCase())
+        activity("内存 · " + statusText, err ? "error" : "ok")
         if (!err) refreshMemory()
     }
 
@@ -136,6 +140,7 @@ ColumnLayout {
 
     ThemedFileDialog {
         id: exportDialog
+        rememberKey: "csv"
         backend: view.backend
         title: "导出内存页"
         saveMode: true

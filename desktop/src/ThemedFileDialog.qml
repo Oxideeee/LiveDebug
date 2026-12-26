@@ -28,8 +28,8 @@ Popup {
 
     property string currentDir: ""
     property string parentDir: ""
-    property string homePath: ""
-    property string userName: "home"
+    property string rememberKey: ""
+    property var places: []
     property var entries: []
     property var history: []
     property int historyPos: -1
@@ -49,8 +49,7 @@ Popup {
             const data = JSON.parse(backend.listDirectory(dir || "", exts))
             currentDir = data.dir || ""
             parentDir = data.parent || ""
-            homePath = data.home || "/"
-            userName = data.user || "home"
+            places = data.places || []
             entries = data.entries || []
             selectedIndex = -1
             if (pushHist !== false && currentDir) {
@@ -81,13 +80,14 @@ Popup {
         if (saveMode && defaultSuffix && !full.toLowerCase().endsWith("." + defaultSuffix.toLowerCase())) {
             full += "." + defaultSuffix
         }
+        Theme.rememberDir(rememberKey, full, backend)
         dlg.close()
         dlg.fileAccepted(full)
     }
 
     onOpened: {
         fileNameEdit.text = defaultName
-        const startDir = initialDir || currentDir || backend.cwdDir()
+        const startDir = initialDir || (rememberKey ? Theme.lastDir(rememberKey) : "") || currentDir || backend.cwdDir()
         navigate(startDir, true)
         fileNameEdit.forceActiveFocus()
     }
@@ -170,7 +170,7 @@ Popup {
                 }
                 PillButton {
                     compact: true; implicitWidth: 28; implicitHeight: 28; leftPadding: 0; rightPadding: 0
-                    text: "+"; ToolTip.visible: hovered; ToolTip.text: "新建文件夹"
+                    text: "+"
                     onClicked: newDirPopup.open()
                 }
                 PillButton {
@@ -202,10 +202,7 @@ Popup {
                         anchors { fill: parent; margins: 6 }
                         spacing: 4
                         Repeater {
-                            model: [
-                                {icon: "🖥", label: "Computer", path: "/"},
-                                {icon: "📁", label: dlg.userName, path: dlg.homePath}
-                            ]
+                            model: dlg.places
                             delegate: Rectangle {
                                 required property var modelData
                                 width: parent.width; height: 30; radius: 6

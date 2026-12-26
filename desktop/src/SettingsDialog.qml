@@ -16,6 +16,7 @@ Dialog {
     header: Item { visible: false; height: 0 }
     footer: Item { visible: false; height: 0 }
 
+    signal activity(string message, string level)
     required property QtObject backend
     signal configApplied(var config)
     property alias currentTabIndex: tabStack.currentIndex
@@ -63,6 +64,9 @@ Dialog {
     function handleCheck(info) {
         checkPoll.running = info.state === "running"
         if (checkPoll.running) return
+        activity(info.state === "error" ? "检查更新失败 · " + info.error :
+            info.has_update ? "发现新版本 v" + info.latest : "已是最新版本 v" + info.current,
+            info.state === "error" ? "error" : "ok")
         if (info.state === "error") {
             if (info.manual) updateHint = "检查更新失败：" + info.error
         } else if (info.has_update && !info.skipped) {
@@ -170,6 +174,7 @@ Dialog {
 
     ThemedFileDialog {
         id: bgPicker
+        rememberKey: "bg"
         backend: dlg.backend
         title: "选择桌面背景图片"
         filterItems: [{label: "图像文件 (*.png *.jpg *.jpeg *.webp *.bmp)", exts: "png,jpg,jpeg,webp,bmp"}, {label: "所有文件 (*)", exts: ""}]

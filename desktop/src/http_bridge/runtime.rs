@@ -227,7 +227,9 @@ impl Runtime {
         let now = Instant::now();
         for p in self.hub.check_watchdogs(now) {
             self.alarms += 1;
-            self.log(format!("看门狗超时 · 已停止 {}", p.binding.id));
+            let message = format!("看门狗超时 · 已停止 {}", p.binding.id);
+            self.events.push_back(json!({"log":message,"level":"warn"}));
+            self.log(message);
             if p.binding.write {
                 self.cancel();
                 self.fallback(r, p.binding.fallback());
@@ -783,6 +785,9 @@ pub fn gui_bridge_poll(r: &mut Recording) -> String {
         }
         rt.tick(r);
         if let Some(event) = rt.events.pop_front() {
+            return json!({"event":event}).to_string();
+        }
+        if let Some(event) = rt.dispatcher.take_log() {
             return json!({"event":event}).to_string();
         }
         if let Some(req) = rt.dispatcher.take() {

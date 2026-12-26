@@ -15,6 +15,7 @@ Dialog {
     header: Item { visible: false; height: 0 }
     footer: Item { visible: false; height: 0 }
 
+    signal activity(string message, string level)
     required property QtObject backend
     required property string projectSource
     required property string elfRaw
@@ -41,6 +42,9 @@ Dialog {
             report = JSON.parse(backend.diagnoseFault(projectSource, elfRaw, deviceName, sc))
         }
         diagTimestamp = formatNow()
+        const summary = !report.ok ? (report.error || "诊断失败") : !report.in_fault ? "未检测到活跃故障" :
+            (report.findings || []).map(f => f.register + "." + f.bit_name + " " + f.title).join("，") || "检测到异常"
+        activity("Fault 诊断 · " + summary, !report.ok ? "error" : report.in_fault ? "warn" : "ok")
         return report
     }
 
@@ -110,6 +114,7 @@ Dialog {
 
     ThemedFileDialog {
         id: exportReportDlg
+        rememberKey: "csv"
         backend: dlg.backend
         title: "导出 HardFault 诊断报告"
         saveMode: true

@@ -236,5 +236,8 @@ ApplicationWindow {
             }
         }
     }
-    Component.onCompleted: Qt.callLater(refresh)
+    Component.onCompleted: {
+        Theme.loadPayload(JSON.parse(recording.loadUiConfig()))
+        Qt.callLater(refresh)
+    }
 }

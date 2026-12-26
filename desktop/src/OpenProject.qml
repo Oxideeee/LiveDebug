@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs as Dialogs
 import LiveDebug 1.0
 
 Row {
@@ -13,8 +12,6 @@ Row {
     PillButton {
         compact: true
         text: openButton.busy ? "载入中…" : "打开…"
-        ToolTip.visible: hovered
-        ToolTip.text: "在新离线窗口打开工程、ELF 或 CSV（Ctrl+O）"
         onClicked: picker.open()
     }
     PillButton {
@@ -22,8 +19,6 @@ Row {
         variant: "ghost"
         text: "▾"
         Accessible.name: "最近工程与回放"
-        ToolTip.visible: hovered
-        ToolTip.text: projectPath ? "最近工程与 CSV 回放" : "最近工程"
         onClicked: openButton.showRecent()
     }
     function showRecent() {
@@ -74,8 +69,6 @@ Row {
                             elide: Text.ElideMiddle
                             verticalAlignment: Text.AlignVCenter
                         }
-                        ToolTip.visible: hovered
-                        ToolTip.text: modelData
                         onClicked: {
                             history.close()
                             openButton.loadFile(openButton.backend.localFile(modelData))
@@ -84,8 +77,6 @@ Row {
                     ToolButton {
                         text: "×"
                         Accessible.name: "移除记录"
-                        ToolTip.visible: hovered
-                        ToolTip.text: "仅移除记录"
                         onClicked: history.paths = openButton.backend.recent("remove",modelData)
                     }
                 }
@@ -102,17 +93,21 @@ Row {
         enabled: openButton.enabled && !picker.visible
         onActivated: picker.open()
     }
-    Dialogs.FileDialog {
+    ThemedFileDialog {
         id: picker
+        backend: openButton.backend
+        rememberKey: "project"
         title: "打开工程、ELF 或 CSV · 新离线窗口"
-        nameFilters: ["LiveDebug (*.livedebug *.elf *.axf *.ELF *.AXF *.csv *.CSV)", "所有文件 (*)"]
-        onAccepted: openButton.loadFile(selectedFile)
+        filterItems: [{label: "LiveDebug (*.livedebug *.elf *.axf *.csv)", exts: "livedebug,elf,axf,csv"}, {label: "所有文件 (*)", exts: ""}]
+        onFileAccepted: path => openButton.loadFile(backend.localFile(path))
     }
-    Dialogs.FileDialog {
+    ThemedFileDialog {
         id: replayPicker
+        backend: openButton.backend
+        rememberKey: "csv"
         title: "选择回放数据 · 使用当前工程配置"
-        nameFilters: ["LiveDebug CSV (*.csv *.CSV)"]
-        onAccepted: openButton.loadReplay(selectedFile)
+        filterItems: [{label: "LiveDebug CSV (*.csv)", exts: "csv"}]
+        onFileAccepted: path => openButton.loadReplay(backend.localFile(path))
     }
     signal replayRequested(url file)
     function loadReplay(url) {

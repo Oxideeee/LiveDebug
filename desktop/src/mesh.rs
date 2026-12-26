@@ -6,8 +6,8 @@ use std::{fs, io::Write, path::PathBuf};
 type Point = [f64; 3];
 type Face = [Point; 3];
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_FACES: usize = 1_000_000;
+const MAX_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_FACES: usize = 15_000_000;
 
 fn stl(data: &[u8]) -> Result<Vec<Face>> {
     if data.len() >= 84 {
@@ -63,15 +63,11 @@ fn rgb(text: &str) -> Option<Rgb> {
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
-fn slicer_colors(project: &str, model: &str) -> HashMap<String, Rgb> {
+fn slicer_colors(palette: &[Option<Rgb>], model: &str) -> HashMap<String, Rgb> {
     let mut out = HashMap::new();
-    let (Ok(settings), Ok(doc)) = (
-        serde_json::from_str::<Value>(project),
-        roxmltree::Document::parse(model),
-    ) else {
+    let Ok(doc) = roxmltree::Document::parse(model) else {
         return out;
     };
-    let palette = &settings["filament_colour"];
     for obj in doc.descendants().filter(|n| n.has_tag_name("object")) {
         let Some(id) = obj.attribute("id") else {
             continue;
@@ -81,8 +77,7 @@ fn slicer_colors(project: &str, model: &str) -> HashMap<String, Rgb> {
             .find(|n| n.has_tag_name("metadata") && n.attribute("key") == Some("extruder"))
             .and_then(|n| n.attribute("value").unwrap_or("1").parse::<usize>().ok())
             .and_then(|i| i.checked_sub(1))
-            .and_then(|i| palette[i].as_str())
-            .and_then(rgb)
+            .and_then(|i| *palette.get(i)?)
         {
             out.insert(id.to_owned(), c);
         }
@@ -91,7 +86,23 @@ fn slicer_colors(project: &str, model: &str) -> HashMap<String, Rgb> {
 }
 
 fn part_path(parent: &str, path: &str) -> Result<String> {
-    if path.contains(['\\', ':', '%', '\0'])
+    let mut bytes = path.bytes();
+    let mut decoded = Vec::new();
+    while let Some(b) = bytes.next() {
+        decoded.push(if b == b'%' {
+            let mut digit = || {
+                bytes
+                    .next()
+                    .and_then(|v| (v as char).to_digit(16))
+                    .ok_or("bad URL escape")
+            };
+            (digit()? * 16 + digit()?) as u8
+        } else {
+            b
+        });
+    }
+    let path = String::from_utf8(decoded)?;
+    if path.contains(['\\', ':', '\0'])
         || path.starts_with("//")
         || path.split('/').any(|p| p == "..")
     {
@@ -102,76 +113,269 @@ fn part_path(parent: &str, path: &str) -> Result<String> {
         .filter(|p| !p.is_empty() && *p != ".")
         .collect::<Vec<_>>()
         .join("/");
-    let full = if path.starts_with('/') || clean.starts_with("3D/") {
-        clean
-    } else {
-        format!(
-            "{}/{}",
-            parent.rsplit_once('/').ok_or("invalid model path")?.0,
-            clean
-        )
+    let full = match parent.rsplit_once('/') {
+        Some((dir, _))
+            if !path.starts_with('/') && !clean.to_ascii_lowercase().starts_with("3d/") =>
+        {
+            format!("{dir}/{clean}")
+        }
+        _ => clean,
     };
-    if !full.starts_with("3D/") || !full.to_ascii_lowercase().ends_with(".model") {
+    if !full.to_ascii_lowercase().ends_with(".model") {
         return Err("invalid model path".into());
     }
     Ok(full)
 }
 
 const ROOT: &str = "3D/3dmodel.model";
-fn assemble(
-    parts: &HashMap<String, String>,
-    colors: &HashMap<String, Rgb>,
-) -> Result<Vec<Triangle>> {
-    let docs = parts
-        .iter()
-        .map(|(name, xml)| Ok((name.as_str(), roxmltree::Document::parse(xml)?)))
-        .collect::<Result<HashMap<_, _>>>()?;
-    let doc = docs.get(ROOT).ok_or("missing 3MF model")?;
-    let mut objects = HashMap::new();
-    let mut palettes = HashMap::new();
-    for (&name, d) in &docs {
-        for node in d.descendants() {
-            let Some(id) = node.attribute("id") else {
-                continue;
-            };
-            match node.tag_name().name() {
-                "object" => {
-                    objects.insert((name, id), node);
-                }
-                "basematerials" | "colorgroup" => {
-                    let pal = node
-                        .children()
-                        .filter(|n| n.has_tag_name("base") || n.has_tag_name("color"))
-                        .map(|n| {
-                            n.attribute("displaycolor")
-                                .or_else(|| n.attribute("color"))
-                                .and_then(rgb)
-                        })
-                        .collect::<Vec<_>>();
-                    palettes.insert((name, id), pal);
-                }
-                _ => {}
-            }
+#[derive(Default, Clone)]
+struct Link {
+    id: u32,
+    path: Option<String>,
+    matrix: Option<[f64; 12]>,
+}
+struct Indexed {
+    vertices: [u32; 3],
+    pid: u32,
+    index: u32,
+    paint: Option<u8>,
+}
+#[derive(Default)]
+struct Object {
+    points: Vec<Point>,
+    triangles: Vec<Indexed>,
+    children: Vec<Link>,
+    pid: u32,
+    index: u32,
+}
+#[derive(Default)]
+struct Part {
+    objects: HashMap<u32, Object>,
+    palettes: HashMap<u32, Vec<Option<Rgb>>>,
+    items: Vec<Link>,
+    order: Vec<u32>,
+}
+#[derive(Default)]
+struct Counts {
+    vertices: usize,
+    faces: usize,
+    links: usize,
+}
+
+// Bambu encodes leaves from right to left. Split nodes have nonzero low bits.
+// We render a single color per face, so use the first painted leaf.
+fn paint_index(value: &str) -> Option<u8> {
+    let mut digits = value.chars().rev();
+    while let Some(c) = digits.next() {
+        match c.to_digit(16)? {
+            4 => return Some(0),
+            8 => return Some(1),
+            12 => return Some(2 + digits.next()?.to_digit(16)? as u8),
+            _ => {}
         }
     }
-    let mut pending: Vec<_> = doc
-        .descendants()
-        .filter(|n| n.has_tag_name("item"))
-        .take(10001)
-        .map(|n| (ROOT.to_owned(), n, vec![], None))
+    None
+}
+
+fn local(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or_default()
+}
+
+// Reuse a single tag buffer and borrow attribute values from it, including
+// when the ZIP reader splits a tag across multiple compressed blocks.
+fn scan(reader: impl Read, counts: &mut Counts) -> Result<Part> {
+    use std::io::{BufRead, BufReader};
+    let mut input = BufReader::with_capacity(128 * 1024, reader);
+    let mut buf = Vec::with_capacity(256);
+    let mut part = Part::default();
+    let mut object = None;
+    let mut palette = None;
+
+    loop {
+        buf.clear();
+        if input.skip_until(b'<')? == 0 || input.fill_buf()?.is_empty() {
+            break;
+        }
+        loop {
+            if (&mut input)
+                .take(1024 * 1024 + 1)
+                .read_until(b'>', &mut buf)?
+                == 0
+                || buf.len() > 1024 * 1024
+                || buf.last() != Some(&b'>')
+            {
+                return Err("invalid 3MF tag".into());
+            }
+            if buf.starts_with(b"!--") && !buf.ends_with(b"-->")
+                || buf.starts_with(b"![CDATA[") && !buf.ends_with(b"]]>")
+            {
+                continue;
+            }
+            break;
+        }
+        let tag = std::str::from_utf8(&buf[..buf.len() - 1])?;
+        if tag.starts_with(['!', '?']) {
+            continue;
+        }
+        if let Some(end) = tag.strip_prefix('/') {
+            match local(end.trim()) {
+                "object" => object = None,
+                "colorgroup" | "basematerials" => palette = None,
+                _ => {}
+            }
+            continue;
+        }
+        let tag = tag.trim_end_matches('/').trim_end();
+        let (name, mut rest) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+        let name = local(name);
+        if !matches!(
+            name,
+            "object"
+                | "vertex"
+                | "triangle"
+                | "component"
+                | "item"
+                | "basematerials"
+                | "colorgroup"
+                | "base"
+                | "color"
+        ) {
+            continue;
+        }
+        let mut attrs = [("", ""); 32];
+        let mut n = 0;
+        while !rest.trim_start().is_empty() {
+            let (key, value) = rest.split_once('=').ok_or("invalid attribute")?;
+            let value = value.trim_start();
+            let quote = value.as_bytes().first().copied().ok_or("missing quote")?;
+            if !matches!(quote, b'"' | b'\'') {
+                return Err("invalid attribute quote".into());
+            }
+            let (v, tail) = value[1..]
+                .split_once(quote as char)
+                .ok_or("unfinished attribute")?;
+            if n == attrs.len() {
+                return Err("too many attributes".into());
+            }
+            attrs[n] = (local(key.trim()), v);
+            n += 1;
+            rest = tail;
+        }
+        let attr = |k: &str| {
+            attrs[..n]
+                .iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| *v)
+        };
+        let required = |k: &str| attr(k).ok_or("missing 3MF attribute");
+        let number = |k: &str| attr(k).and_then(|s| s.parse::<u32>().ok());
+        match name {
+            "object" => {
+                let id = required("id")?.parse()?;
+                if part.order.len() >= 10000 || part.objects.contains_key(&id) {
+                    return Err("invalid object table".into());
+                }
+                part.order.push(id);
+                part.objects.insert(
+                    id,
+                    Object {
+                        pid: number("pid").unwrap_or(0),
+                        index: number("pindex").unwrap_or(0),
+                        ..Default::default()
+                    },
+                );
+                object = Some(id);
+            }
+            "basematerials" | "colorgroup" => palette = Some(required("id")?.parse()?),
+            "base" | "color" => {
+                if let Some(id) = palette {
+                    part.palettes
+                        .entry(id)
+                        .or_default()
+                        .push(attr("displaycolor").or_else(|| attr("color")).and_then(rgb));
+                }
+            }
+            "component" | "item" => {
+                counts.links += 1;
+                if counts.links > 10000 {
+                    return Err("3MF component limit".into());
+                }
+                let mut link = Link {
+                    id: required("objectid")?.parse()?,
+                    path: attr("path").map(|s| s.replace("&amp;", "&")),
+                    matrix: None,
+                };
+                if let Some(s) = attr("transform") {
+                    let m = s
+                        .split_whitespace()
+                        .map(str::parse)
+                        .collect::<std::result::Result<Vec<f64>, _>>()?;
+                    link.matrix = Some(m.try_into().map_err(|_| "invalid 3MF transform")?);
+                }
+                if name == "item" {
+                    part.items.push(link)
+                } else {
+                    part.objects
+                        .get_mut(&object.ok_or("orphan component")?)
+                        .unwrap()
+                        .children
+                        .push(link)
+                }
+            }
+            "vertex" | "triangle" => {
+                let obj = part.objects.get_mut(&object.ok_or("orphan mesh")?).unwrap();
+                if name == "vertex" {
+                    counts.vertices += 1;
+                    if counts.vertices > MAX_FACES * 4 {
+                        return Err("3MF vertex limit".into());
+                    }
+                    obj.points.push([
+                        required("x")?.parse()?,
+                        required("y")?.parse()?,
+                        required("z")?.parse()?,
+                    ]);
+                } else {
+                    counts.faces += 1;
+                    if counts.faces > MAX_FACES {
+                        return Err("too many triangles".into());
+                    }
+                    obj.triangles.push(Indexed {
+                        vertices: [
+                            required("v1")?.parse()?,
+                            required("v2")?.parse()?,
+                            required("v3")?.parse()?,
+                        ],
+                        pid: number("pid").unwrap_or(obj.pid),
+                        index: number("p1").unwrap_or(obj.index),
+                        paint: attr("paint_color").and_then(paint_index),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(part)
+}
+
+fn render(
+    parts: &HashMap<String, Part>,
+    root: &str,
+    colors: &HashMap<String, Rgb>,
+    filaments: &[Option<Rgb>],
+) -> Result<Vec<Triangle>> {
+    let doc = parts.get(root).ok_or("missing 3MF model")?;
+    let mut items = doc.items.clone();
+    if items.is_empty() {
+        items.extend(doc.order.iter().map(|&id| Link {
+            id,
+            ..Default::default()
+        }))
+    }
+    let mut pending: Vec<_> = items
+        .into_iter()
+        .rev()
+        .map(|item| (root.to_owned(), item, Vec::new(), None))
         .collect();
-    if pending.is_empty() {
-        pending.extend(
-            doc.descendants()
-                .filter(|n| n.has_tag_name("object"))
-                .take(10001)
-                .map(|n| (ROOT.to_owned(), n, vec![], None)),
-        )
-    }
-    if pending.len() > 10000 {
-        return Err("3MF component limit".into());
-    }
-    pending.reverse();
     let mut faces = vec![];
     let mut visits = 0;
     let mut vertex_budget = MAX_FACES * 4;
@@ -180,99 +384,159 @@ fn assemble(
         if visits > 10000 || transforms.len() > 8 {
             return Err("3MF component limit".into());
         }
-        let id = item
-            .attribute(if item.has_tag_name("object") {
-                "id"
-            } else {
-                "objectid"
-            })
-            .ok_or("missing object id")?;
-        if let Some(path) = item.attributes().find(|a| a.name() == "path") {
-            name = part_path(&name, path.value())?;
-        } else if !objects.contains_key(&(name.as_str(), id)) {
-            let mut matches = docs.keys().filter(|p| objects.contains_key(&(**p, id)));
-            if let Some(&other) = matches.next() {
+        let id = item.id;
+        if let Some(path) = item.path {
+            name = part_path(&name, &path)?.to_ascii_lowercase()
+        } else if !parts[&name].objects.contains_key(&id) {
+            let mut matches = parts.iter().filter(|(_, p)| p.objects.contains_key(&id));
+            if let Some((other, _)) = matches.next() {
                 if matches.next().is_some() {
                     return Err("ambiguous object id".into());
                 }
-                name = other.to_owned();
+                name = other.clone();
             }
         }
-        let obj = objects
-            .get(&(name.as_str(), id))
-            .ok_or("unresolved 3MF object")?;
-        let fallback = colors.get(id).copied().or(inherited);
-        let matrix = item
-            .attribute("transform")
-            .unwrap_or("1 0 0 0 1 0 0 0 1 0 0 0")
-            .split_whitespace()
-            .map(str::parse::<f64>)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        if matrix.len() != 12 {
-            return Err("invalid 3MF transform".into());
+        let part = parts.get(&name).ok_or("missing 3MF part")?;
+        let obj = part.objects.get(&id).ok_or("unresolved 3MF object")?;
+        let fallback = colors.get(&id.to_string()).copied().or(inherited);
+        transforms.push(item.matrix);
+        if pending.len() + obj.children.len() > 10000 {
+            return Err("3MF component limit".into());
         }
-        transforms.push(matrix);
-        let mut vertices = Vec::new();
-        let children_start = pending.len();
-        for node in obj.descendants() {
-            match node.tag_name().name() {
-                "vertex" => {
-                    let coord = |k| -> Result<f64> {
-                        Ok(node.attribute(k).ok_or("missing coordinate")?.parse()?)
-                    };
-                    let mut p = [coord("x")?, coord("y")?, coord("z")?];
-                    for m in transforms.iter().rev() {
-                        p = std::array::from_fn(|i| {
-                            p[0] * m[i] + p[1] * m[i + 3] + p[2] * m[i + 6] + m[i + 9]
-                        });
-                    }
-                    vertex_budget = vertex_budget.checked_sub(1).ok_or("3MF vertex limit")?;
-                    vertices.push(p);
-                }
-                "triangle" => {
-                    if faces.len() >= MAX_FACES {
-                        return Err("too many triangles".into());
-                    }
-                    let point = |k| -> Result<Point> {
-                        let i = node
-                            .attribute(k)
-                            .ok_or("missing vertex index")?
-                            .parse::<usize>()?;
-                        Ok(*vertices.get(i).ok_or("invalid vertex index")?)
-                    };
-                    let color = node
-                        .attribute("pid")
-                        .or_else(|| obj.attribute("pid"))
-                        .and_then(|pid| {
-                            let index = node
-                                .attribute("p1")
-                                .or_else(|| obj.attribute("pindex"))?
-                                .parse::<usize>()
-                                .ok()?;
-                            *palettes
-                                .get(&(name.as_str(), pid))
-                                .or_else(|| palettes.get(&(ROOT, pid)))?
-                                .get(index)?
-                        });
-                    faces.push(Triangle(
-                        [point("v1")?, point("v2")?, point("v3")?],
-                        Some(color.or(fallback).unwrap_or([128, 140, 165])),
-                    ));
-                }
-                "component" => {
-                    if pending.len() >= 10000 {
-                        return Err("3MF component limit".into());
-                    }
-                    pending.push((name.clone(), node, transforms.clone(), fallback));
-                }
-                _ => {}
+        pending.extend(
+            obj.children
+                .iter()
+                .rev()
+                .map(|link| (name.clone(), link.clone(), transforms.clone(), fallback)),
+        );
+        vertex_budget = vertex_budget
+            .checked_sub(obj.points.len())
+            .ok_or("3MF vertex limit")?;
+        if faces.len() + obj.triangles.len() > MAX_FACES {
+            return Err("too many triangles".into());
+        }
+        let mut points = std::borrow::Cow::Borrowed(&obj.points);
+        for m in transforms.iter().rev().flatten() {
+            for p in points.to_mut() {
+                *p = std::array::from_fn(|i| {
+                    p[0] * m[i] + p[1] * m[i + 3] + p[2] * m[i + 6] + m[i + 9]
+                });
             }
         }
-        pending[children_start..].reverse();
+        faces.reserve(obj.triangles.len());
+        for t in &obj.triangles {
+            let color = t
+                .paint
+                .and_then(|i| *filaments.get(i as usize)?)
+                .or_else(|| {
+                    if t.pid == 0 {
+                        return None;
+                    }
+                    *part
+                        .palettes
+                        .get(&t.pid)
+                        .or_else(|| doc.palettes.get(&t.pid))?
+                        .get(t.index as usize)?
+                })
+                .or(fallback)
+                .unwrap_or([128, 140, 165]);
+            let point = |i: u32| {
+                points
+                    .get(i as usize)
+                    .copied()
+                    .ok_or("invalid vertex index")
+            };
+            let [a, b, c] = t.vertices;
+            faces.push(Triangle([point(a)?, point(b)?, point(c)?], Some(color)));
+        }
     }
     Ok(faces)
 }
 
+#[cfg(test)]
+fn assemble(xml: &HashMap<String, String>, colors: &HashMap<String, Rgb>) -> Result<Vec<Triangle>> {
+    let mut parts = HashMap::new();
+    let mut counts = Counts::default();
+    for (name, data) in xml {
+        parts.insert(
+            name.to_ascii_lowercase(),
+            scan(data.as_bytes(), &mut counts)?,
+        );
+    }
+    render(&parts, &ROOT.to_ascii_lowercase(), colors, &[])
+}
+
+fn read_archive(file: fs::File) -> Result<Vec<Triangle>> {
+    let mut zip = zip::ZipArchive::new(file)?;
+    let mut parts = HashMap::new();
+    let mut budget = 2u64 * 1024 * 1024 * 1024;
+    let mut counts = Counts::default();
+    let (mut project, mut model, mut rels) = (String::new(), String::new(), String::new());
+    let mut first = None;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let name = entry.name().trim_start_matches('/').to_ascii_lowercase();
+        let size = entry.size();
+        let mut reader = (&mut entry).take(size.saturating_add(1));
+        let dest = match name.as_str() {
+            "metadata/project_settings.config" => &mut project,
+            "metadata/model_settings.config" => &mut model,
+            "_rels/.rels" => &mut rels,
+            _ if name.ends_with(".model") => {
+                if parts.len() >= 1024 || size > budget {
+                    return Err("3MF model budget exceeded".into());
+                }
+                let key = part_path("", &name)?.to_ascii_lowercase();
+                first.get_or_insert_with(|| key.clone());
+                if parts.contains_key(&key) {
+                    return Err("duplicate 3MF part".into());
+                }
+                parts.insert(key, scan(&mut reader, &mut counts)?);
+                if reader.limit() != 1 {
+                    return Err("invalid model length".into());
+                }
+                budget -= size;
+                continue;
+            }
+            _ => continue,
+        };
+        if size > 16 * 1024 * 1024
+            || size > budget
+            || !dest.is_empty()
+            || reader.read_to_string(dest)? as u64 != size
+        {
+            return Err("invalid 3MF metadata".into());
+        }
+        budget -= size;
+    }
+    let mut root = ROOT.to_ascii_lowercase();
+    if !parts.contains_key(&root) {
+        root = roxmltree::Document::parse(&rels)
+            .ok()
+            .and_then(|doc| {
+                doc.descendants()
+                    .filter(|n| n.has_tag_name("Relationship"))
+                    .filter_map(|n| part_path("", n.attribute("Target")?).ok())
+                    .map(|s| s.to_ascii_lowercase())
+                    .find(|s| parts.contains_key(s))
+            })
+            .or(first)
+            .ok_or("missing model")?;
+    }
+    let settings = serde_json::from_str::<Value>(&project).unwrap_or_default();
+    let filaments: Vec<_> = settings["filament_colour"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|v| v.as_str().and_then(rgb))
+        .collect();
+    render(
+        &parts,
+        &root,
+        &slicer_colors(&filaments, &model),
+        &filaments,
+    )
+}
 fn normalize(faces: Vec<Triangle>, limit: usize) -> Result<Vec<Triangle>> {
     if faces.is_empty() || limit == 0 {
         return Err("empty mesh".into());
@@ -302,48 +566,64 @@ fn normalize(faces: Vec<Triangle>, limit: usize) -> Result<Vec<Triangle>> {
     }
     // Collapse every occurrence of a shared vertex to the same centroid.
     // Drop degenerate triangles rather than removing arbitrary surface patches.
-    for grid in [
-        64., 48., 40., 32., 24., 20., 16., 12., 10., 8., 6., 4., 2., 1.,
-    ] {
-        let key = |p: Point| -> [u8; 3] {
-            std::array::from_fn(|i| {
-                ((p[i] - lo[i]) / (hi[i] - lo[i]).max(1e-9) * grid).round() as u8
-            })
+    let grids = [64usize, 48, 40, 32, 24, 20, 16, 12, 10, 8, 6, 4, 2, 1];
+    let scale: Point = std::array::from_fn(|i| 1. / (hi[i] - lo[i]).max(1e-9));
+    let valid = |[a, b, c]: [usize; 3]| a != b && a != c && b != c;
+    let step = if faces.len() > 40000 {
+        faces.len() / 20000
+    } else {
+        1
+    };
+    for grid in grids {
+        let base = grid + 1;
+        let key = |p: Point| {
+            let q =
+                |i: usize| (((p[i] - lo[i]) * scale[i] * grid as f64).round() as usize).min(grid);
+            (q(0) * base + q(1)) * base + q(2)
         };
-        let valid = |[a, b, c]: [[u8; 3]; 3]| a != b && a != c && b != c;
-        if faces
-            .iter()
-            .filter(|f| valid(f.0.map(key)))
-            .take(limit + 1)
-            .count()
-            > limit
+        if step > 1
+            && grid > 1
+            && faces
+                .iter()
+                .step_by(step)
+                .filter(|f| valid(f.0.map(key)))
+                .count()
+                * step
+                > limit * 5 / 4
         {
             continue;
         }
-        let mut cells = HashMap::new();
-        for p in faces.iter().flat_map(|f| &f.0) {
-            let (sum, n) = cells.entry(key(*p)).or_insert(([0.; 3], 0.));
-            for (x, y) in sum.iter_mut().zip(centered(*p)) {
-                *x += y;
+        let mut cells = vec![([0.; 3], 0.); base.pow(3)];
+        let mut kept = Vec::new();
+        for f in &faces {
+            let keys = f.0.map(key);
+            if valid(keys) {
+                kept.push((keys, f.1));
+                if kept.len() > limit {
+                    break;
+                }
             }
-            *n += 1.;
+            for (k, p) in keys.into_iter().zip(f.0) {
+                let (sum, n) = &mut cells[k];
+                for (x, y) in sum.iter_mut().zip(centered(p)) {
+                    *x += y
+                }
+                *n += 1.;
+            }
         }
-        let reduced: Vec<_> = faces
-            .iter()
-            .map(|f| (f.0.map(key), f.1))
-            .filter(|f| valid(f.0))
-            .map(|(f, col)| {
-                Triangle(
-                    f.map(|k| {
-                        let (sum, n) = cells[&k];
-                        sum.map(|v| v / n)
-                    }),
-                    col,
-                )
-            })
-            .collect();
-        if !reduced.is_empty() {
-            return Ok(reduced);
+        if !kept.is_empty() && kept.len() <= limit {
+            return Ok(kept
+                .into_iter()
+                .map(|(keys, color)| {
+                    Triangle(
+                        keys.map(|k| {
+                            let (sum, n) = cells[k];
+                            sum.map(|x| x / n)
+                        }),
+                        color,
+                    )
+                })
+                .collect());
         }
     }
     Err("cannot simplify mesh within triangle budget".into())
@@ -366,39 +646,7 @@ fn parse(path: &Path, limit: usize) -> Result<Vec<Triangle>> {
             file.take(MAX_BYTES + 1).read_to_end(&mut data)?;
             stl(&data)?.into_iter().map(|f| Triangle(f, None)).collect()
         }
-        "3mf" => {
-            let mut zip = zip::ZipArchive::new(file)?;
-            let mut parts = HashMap::new();
-            let mut budget = MAX_BYTES;
-            let mut project = String::new();
-            let mut model = String::new();
-            for i in 0..zip.len() {
-                if parts.len() > 1024 {
-                    return Err("too many 3MF parts".into());
-                }
-                let mut entry = zip.by_index(i)?;
-                let name = entry.name().to_owned();
-                let dest = match name.as_str() {
-                    "Metadata/project_settings.config" => &mut project,
-                    "Metadata/model_settings.config" => &mut model,
-                    _ if name.eq_ignore_ascii_case(ROOT) => {
-                        parts.entry(ROOT.to_owned()).or_default()
-                    }
-                    _ if name.starts_with("3D/")
-                        && name.to_ascii_lowercase().ends_with(".model") =>
-                    {
-                        parts.entry(part_path(ROOT, &name)?).or_default()
-                    }
-                    _ => continue,
-                };
-                if !dest.is_empty() || entry.size() > budget {
-                    return Err("invalid 3MF member".into());
-                }
-                let n = (&mut entry).take(budget + 1).read_to_string(dest)?;
-                budget = budget.checked_sub(n as u64).ok_or("3MF too large")?;
-            }
-            assemble(&parts, &slicer_colors(&project, &model))?
-        }
+        "3mf" => read_archive(file)?,
         _ => return Err("expected STL or 3MF".into()),
     };
     normalize(faces, limit)
@@ -450,7 +698,7 @@ fn cache_path(dir: &Path, path: &Path, limit: usize) -> Result<PathBuf> {
     key.extend((limit as u64).to_le_bytes());
     Ok(dir.join(format!("{:016x}.bin", checksum(&key))))
 }
-const MAGIC: &[u8; 8] = b"LDMESH\x01\0";
+const MAGIC: &[u8; 8] = b"LDMESH\x02\0";
 const RECORD: usize = 52; // three xyz vertices, one normal and one RGBA per face
 fn read_cache(path: &Path, limit: usize) -> Result<Vec<MeshFace>> {
     let mut data = vec![];
@@ -599,6 +847,85 @@ fn load_batch(source: &str, windows: &str, dir: &Path) -> MeshBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streamed_grid_with_painted_faces() -> Result<()> {
+        let mut xml = Vec::new();
+        write!(xml, "<model><object id='1'><mesh><vertices>")?;
+        for y in 0..=160 {
+            for x in 0..=160 {
+                write!(xml, "<vertex x='{x}' y='{y}' z='0'/>")?;
+            }
+        }
+        write!(xml, "</vertices><triangles>")?;
+        for y in 0..160 {
+            for x in 0..160 {
+                let a = y * 161 + x;
+                for (b, c, paint) in [(a + 1, a + 162, "4"), (a + 162, a + 161, "8")] {
+                    write!(
+                        xml,
+                        "<triangle v1='{a}' v2='{b}' v3='{c}' paint_color='{paint}'/>"
+                    )?;
+                }
+            }
+        }
+        writeln!(xml, "</triangles></mesh></object></model>")?;
+        let dir = std::env::temp_dir().join(format!("ld-stream-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("grid.3mf");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path)?);
+        for (name, data) in [
+            ("unused.model", b"<model/>".as_slice()),
+            ("3D/Objects/Big Grid.model",xml.as_slice()),
+            ("3d/Assembly.MODEL",b"<model><object id='2'><components><component objectid='1' p:path='/3D/objects/big%20grid.model'/></components></object><build><item objectid='2'/></build></model>"),
+            ("_rels/.rels",b"<Relationships><Relationship Target='/3D/Assembly.model'/></Relationships>"),
+            ("Metadata/project_settings.config",br##"{"filament_colour":["#ff0000","#0000ff"]}"##),
+        ] {
+            zip.start_file(name,zip::write::SimpleFileOptions::default())?;
+            zip.write_all(data)?;
+        }
+        drop(zip.finish()?);
+        let faces = load(&dir, &path, 8000)?;
+        assert!(faces.len() <= 8000);
+        for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+            assert!(faces.iter().any(|f| f.rgba == color));
+        }
+        assert_eq!(read_cache(&cache_path(&dir, &path, 8000)?, 8000)?, faces);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn component_encoding_and_paint_fallback() -> Result<()> {
+        assert_eq!(
+            part_path(ROOT, "Objects/a%20b.model")?,
+            "3D/Objects/a b.model"
+        );
+        assert!(part_path(ROOT, "%2E%2e%2fpart.model").is_err());
+        assert_eq!(paint_index("0C"), Some(2));
+        assert_eq!(paint_index("1C"), Some(3));
+        assert_eq!(paint_index("8883"), Some(1));
+        assert_eq!(paint_index("0"), None);
+        assert_eq!(paint_index("invalid"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn offline_mesh_samples() -> Result<()> {
+        if let Some(paths) = std::env::var_os("LIVEDEBUG_MESH_SAMPLES") {
+            for path in std::env::split_paths(&paths) {
+                let start = std::time::Instant::now();
+                let faces = parse(&path, 8000)?;
+                println!(
+                    "{}: {} faces in {:?}",
+                    path.display(),
+                    faces.len(),
+                    start.elapsed()
+                );
+                assert!(!faces.is_empty() && faces.len() <= 8000);
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn reload_preserves_window_and_object_slots() {
         let dir = std::env::temp_dir().join(format!("ld-mesh-{}", std::process::id()));

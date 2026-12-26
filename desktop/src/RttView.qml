@@ -5,6 +5,7 @@ import LiveDebug 1.0
 
 ColumnLayout {
     id: view
+    signal activity(string message, string level)
     required property QtObject backend
     required property var initialState
     required property var symbols
@@ -25,7 +26,10 @@ ColumnLayout {
     property int revision: 0
     onStreamEnabledChanged: { ++revision; streamValues = [] }
     onUpIdxChanged: { ++revision; streamValues = [] }
-    onActiveChanged: ++revision
+    onActiveChanged: {
+        ++revision
+        activity(active ? "RTT 已启动" : "RTT 已停止", "info")
+    }
     signal edited(var statePatch)
 
     property string cbAddr: String(initialState.cb_addr || "")
@@ -171,6 +175,7 @@ ColumnLayout {
         if (op==="poll" && (oldUp!==upIdx || oldDown!==downIdx)) emitEdit()
         if (!res.ok) {
             statusText = res.error || "RTT 操作失败"
+            if (op!=="poll" || !pollFailed) activity("RTT · " + statusText, "error")
             if (op==="locate") active=false
             if (op==="poll") pollFailed=true
             return false
@@ -178,6 +183,7 @@ ColumnLayout {
         if (op==="locate") {
             cbAddr = res.cb_addr
             statusText = "已定位 " + cbAddr
+            activity("RTT · " + statusText, "ok")
             if (hardwareConnected) emitEdit()
         }
         if (op==="poll" && pollFailed) {
@@ -241,13 +247,17 @@ ColumnLayout {
     }
     ThemedFileDialog {
         id: logDialog
+        rememberKey: "csv"
         backend: view.backend
         title: "导出 RTT 日志"
         saveMode: true
         defaultName: "rtt_log.txt"
         filterItems: [{label:"日志文件 (*.txt *.log)",exts:"txt,log"}]
-        onFileAccepted: path => view.statusText = view.backend.exportRttLog(path,
-            view.logLines.map(l=>(view.showTs ? l.stamp : "")+l.plain.replace(/\r?\n$/,"")).join("\n"))
+        onFileAccepted: path => {
+            view.statusText = view.backend.exportRttLog(path,
+                view.logLines.map(l=>(view.showTs ? l.stamp : "")+l.plain.replace(/\r?\n$/,"")).join("\n"))
+            view.activity("RTT · " + view.statusText, view.statusText.includes("失败") ? "error" : "ok")
+        }
     }
 
     RowLayout {

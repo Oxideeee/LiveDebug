@@ -55,6 +55,7 @@ Dialog {
 
     ThemedFileDialog {
         id: exportDialog
+        rememberKey: "csv"
         parent: dlg.parent
         backend: dlg.backend
         title: "导出历史采样到 CSV"

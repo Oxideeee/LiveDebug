@@ -26,7 +26,7 @@ ApplicationWindow {
     readonly property bool isHardware: (inPlaceConnected && targetProbe !== "mock") || (cliLiveSession && recording.isHardware())
     property bool collecting: cliLiveSession
     property bool playing: false
-    property bool tmBarVisible: false
+    property bool tmBarVisible: replay
     property real replaySpeed: 1.0
     property real previousTime: 0
     property real reviewTime: -1
@@ -53,6 +53,11 @@ ApplicationWindow {
             syncReview()
         }
     }
+    function togglePlayback() {
+        if (!playing && (!browsing || fraction >= 0.9999)) seekTime(recording.start())
+        previousTime = Date.now()
+        playing = !playing
+    }
     function stepReplaySample(dir) {
         const start=recording.start(), span=recording.duration()
         if (span<=0.001) return
@@ -69,7 +74,7 @@ ApplicationWindow {
     }
     function exitTimeMachine(hideBar) {
         followLatest()
-        if (hideBar && !replay) tmBarVisible=false
+        if (hideBar) tmBarVisible=false
     }
     function advance(now) {
         const elapsed=Math.max(0,now-previousTime)/1000 * replaySpeed
@@ -183,7 +188,7 @@ ApplicationWindow {
             ++root.channelEpoch
             root.bumpAllTicks()
         } else if (res.error) {
-            root.notice = "更新监视列表失败 · " + res.error
+            root.notify("更新监视列表失败 · " + res.error)
         }
     }
     function targetMode() {
@@ -198,7 +203,8 @@ ApplicationWindow {
             !!Theme.config.archive_compress
         )
         root.recording.setPreferHss(Theme.config.prefer_hss !== false)
-        if (root.connected) recording.guiBridgeEmergencyStop()
+        if (root.connected) stopAiControl()
+        appendLog("连接探针 · " + targetDevice + " · " + targetProbe + " · " + targetSpeedKhz + " kHz")
         const res = root.recording.connectInPlace(
             mode,
             buildLiveProjectJson(),
@@ -208,7 +214,7 @@ ApplicationWindow {
             !!autoRun
         )
         if (!res.ok) {
-            root.notice = "连接失败 · " + (res.error || "未知错误")
+            root.notify("连接失败 · " + (res.error || "未知错误"))
             if (targetProbe === "jlink" && !targetSerial.trim()) targetPopover.open()
             return false
         }
@@ -242,22 +248,22 @@ ApplicationWindow {
         }
         if (status) {
             disconnectInPlaceNow()
-            root.notice = "连接失败 · " + status
+            root.notify("连接失败 · " + status)
             return false
         }
         const mode = connectionCheck.mode
         const resetAfter = connectionCheck.resetAfter
         if (resetAfter && mode !== "demo") {
             const rerr = root.recording.resetTarget(false)
-            if (rerr) root.appendLog("复位提示: " + rerr)
+            if (rerr) root.appendLog("复位提示: " + rerr, "warn")
         }
-        const tag = mode === "demo" ? "Mock" : (resetAfter ? "Reset" : "Attach")
-        root.notice = "已连接 · " + tag + (root.collecting ? "" : "（点击 ▶ 运行 开始采集）")
+        const tag = mode === "demo" ? "Mock" : (resetAfter ? "Reset" : "Attach") + (recording.hssActive() ? " · HSS" : " · SWD")
+        root.notify("已连接 · " + tag + (root.collecting ? "" : "（点击 ▶ 运行 开始采集）"))
         return true
     }
     function disconnectInPlaceNow() {
         connectionCheck.stop()
-        recording.guiBridgeEmergencyStop()
+        stopAiControl()
         aiHasChannels=false
         aiVisible=false
         root.recording.disconnectInPlace()
@@ -273,16 +279,16 @@ ApplicationWindow {
         root.cliDisconnected = true
         ++root.channelEpoch
         root.bumpAllTicks()
-        root.notice = "已断开"
+        root.notify("已断开")
     }
     function loadElfOnly(path) {
         if (!path) return false
         const parsed = JSON.parse(root.recording.loadProjectInPlace(path))
         if (parsed.error) {
-            root.notice = "加载 ELF 失败 · " + parsed.error
+            root.notify("加载 ELF 失败 · " + parsed.error)
             return false
         }
-        recording.guiBridgeEmergencyStop()
+        stopAiControl()
         root.targetElf = parsed.profile?.target?.elf || path
         root.liveSymbols = parsed.symbols || []
         // Remap existing watches to current ELF addresses without touching open desktop windows!
@@ -306,7 +312,7 @@ ApplicationWindow {
             })
         })
         if (root.inPlaceConnected) root.syncLiveWatches()
-        root.notice = "已载入 ELF " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)"
+        root.notify("已载入 ELF " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)")
         return true
     }
     function loadFileInPlace(path) {
@@ -314,7 +320,7 @@ ApplicationWindow {
         if (!/\.livedebug$/i.test(path)) return root.loadElfOnly(path)
         const parsed = JSON.parse(root.recording.loadProjectInPlace(path))
         if (parsed.error) {
-            root.notice = "加载失败 · " + parsed.error
+            root.notify("加载失败 · " + parsed.error)
             return false
         }
         if (root.connected || aiHasChannels) disconnectInPlaceNow()
@@ -335,16 +341,16 @@ ApplicationWindow {
         stage.reloadMeshes()
         if (wins.length > 0) stage.activate(0)
         if (root.watches.length > 0) hudCapsule.collapsed = false
-        root.notice = "已载入工程 " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)"
+        root.notify("已载入工程 " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)")
         return true
     }
     function reloadElfNow() {
         const res = JSON.parse(root.recording.reloadSymbols(root.buildLiveProjectJson()))
         if (res.error) {
-            root.notice = "ELF 重载失败 · " + res.error
+            root.notify("ELF 重载失败 · " + res.error)
             return false
         }
-        recording.guiBridgeEmergencyStop()
+        stopAiControl()
         liveSymbols = res.symbols || []
         watches = watches.map(w => {
             if (w.manual) return w
@@ -364,7 +370,7 @@ ApplicationWindow {
             })
         })
         if (root.inPlaceConnected) root.syncLiveWatches()
-        root.notice = "ELF 已热重载 (" + liveSymbols.length + " 符号)"
+        root.notify("ELF 已热重载 (" + liveSymbols.length + " 符号)")
         return true
     }
     Timer {
@@ -473,7 +479,7 @@ ApplicationWindow {
         const wname = row.watch_name || row.name
         if (watches.some(x => (x.watch_name || x.name) === wname)) {
             if (hudCapsule.collapsed) hudCapsule.collapsed = false
-            notice = wname + " 已在监视列表中"
+            root.notify(wname + " 已在监视列表中")
             return
         }
         const isStruct = !!row.is_struct || row.dtype === "struct" || row.dtype === "union" || row.dtype === "array"
@@ -516,7 +522,7 @@ ApplicationWindow {
                 if (p) p.autoIncludeVar(wname)
             }
         }
-        notice = "已添加 " + entry.name
+        root.notify("已添加 " + entry.name)
     }
     function addManualWatch(addrVal, type, countVal) {
         const width = Number(type.slice(1)) / 8
@@ -540,12 +546,12 @@ ApplicationWindow {
         }
         watches = watches.concat([entry])
         syncLiveWatches()
-        notice = "已添加手动地址 " + entry.name
+        root.notify("已添加手动地址 " + entry.name)
     }
     function removeWatchEntry(w) {
         watches = watches.filter(x => (x.watch_name || x.name) !== (w.watch_name || w.name))
         syncLiveWatches()
-        notice = "已移除 " + (w.watch_name || w.name || "监视项")
+        root.notify("已移除 " + (w.watch_name || w.name || "监视项"))
     }
     property bool showHudCapsule: true
     property bool writeUnlocked: false
@@ -555,19 +561,27 @@ ApplicationWindow {
         if (logDrawerOpen) unreadLogs = 0
     }
     Shortcut { sequence: "Ctrl+L"; onActivated: root.toggleLogDrawer() }
-    property var logEntries: ["就绪"]
-    function appendLog(msg) {
+    property var logEntries: []
+    function appendLog(msg, level = "info") {
         if (!msg) return
-        const now = new Date()
-        const ts = String(now.getHours()).padStart(2, "0") + ":" +
-                   String(now.getMinutes()).padStart(2, "0") + ":" +
-                   String(now.getSeconds()).padStart(2, "0")
-        logEntries = logEntries.concat(["[" + ts + "] " + msg]).slice(-120)
-        if (!logDrawerOpen) ++unreadLogs
+        const entry = {ts: Qt.formatTime(new Date(), "HH:mm:ss"), msg: String(msg), level: level}
+        logEntries = logEntries.concat([entry]).slice(-500)
+        if (!logDrawerOpen) unreadLogs = Math.min(500, unreadLogs + 1)
+        else Qt.callLater(() => logList.positionViewAtEnd())
     }
-    onNoticeChanged: if (notice) appendLog(notice)
-    onFailureChanged: if (failure) appendLog("ERROR: " + failure)
+    function notify(msg, level) {
+        notice = msg
+        appendLog(msg, level || (/失败|无效/.test(msg) ? "error" : /暂无|请先|已在/.test(msg) ? "warn" : "ok"))
+    }
+    onFailureChanged: if (failure) appendLog(failure, "error")
     Component.onCompleted: {
+        appendLog("LiveDebug 就绪", "ok")
+        appendLog("工程 · " + (projectSource || "空白工程"))
+        appendLog("ELF · " + (targetElf || "尚未加载") + " (" + liveSymbols.length + " 符号)")
+        if (data.warning) appendLog(data.warning, "warn")
+        if (replay) appendLog("已导入 CSV 回放", "ok")
+        if (cliLiveSession) appendLog("已连接 · " + targetDevice + " · " + targetProbe + " · " +
+            (isHardware ? (recording.hssActive() ? "HSS" : "SWD") : "Mock"), "ok")
         try {
             const payload = JSON.parse(recording.loadUiConfig())
             Theme.loadPayload(payload)
@@ -593,9 +607,12 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+K"; onActivated: symbolPalette.open() }
     Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.open() }
     Shortcut {
+        id: spaceShortcut
         sequence: "Space"
-        enabled: root.live && !root.replay && root.collecting && !symbolPalette.visible && !settingsDialog.visible && !targetPopover.visible
-        onActivated: topbarPauseBtn.clicked()
+        enabled: (root.browsing || (root.live && root.collecting)) &&
+                 !(root.activeFocusItem instanceof TextInput) && !(root.activeFocusItem instanceof TextEdit) &&
+                 !root.Overlay.overlay.children.some(child => child.visible)
+        onActivated: root.browsing ? root.togglePlayback() : topbarPauseBtn.clicked()
     }
     TargetPopover {
         id: targetPopover
@@ -626,12 +643,12 @@ ApplicationWindow {
             root.adaptivePollPace = st.adaptive_poll_pace !== false
             if (root.inPlaceConnected) root.recording.setLivePace(root.targetPollMs, root.adaptivePollPace)
             if (elfChanged) root.loadElfOnly(st.elf)
-            else root.notice = "已更新目标配置 · " + root.targetDevice + " (" + root.targetSpeedKhz + " kHz)"
+            root.notify("已更新目标配置 · " + root.targetDevice + " · " + root.targetProbe + " (" + root.targetSpeedKhz + " kHz)")
         }
     }
     HistoryDialog {
         id: historyDialog
-        onExportStatus: message => root.notice = message
+        onExportStatus: message => root.notify(message, message.includes("正在") ? "info" : undefined)
         parent: Overlay.overlay
         backend: root.recording
     }
@@ -641,7 +658,11 @@ ApplicationWindow {
         visible: false
         backend: root.recording
         projectPath: root.projectSource
-        onReplayRequested: file => root.recording.launchSession(root.snapshot, root.currentEdits(), "replay:" + root.recording.localPath(file))
+        onReplayRequested: file => {
+            const path = root.recording.localPath(file)
+            root.appendLog("导入 CSV · " + path)
+            root.recording.launchSession(root.snapshot, root.currentEdits(), "replay:" + path)
+        }
     }
     property bool aiVisible: false
     property bool aiHasChannels: false
@@ -807,8 +828,18 @@ ApplicationWindow {
         const i=aiFind("wave","")
         return i>=0 && names.includes(n) && panels.itemAt(i).hasAiCurve(n) && isFinite(recording.at(names.indexOf(n),1))
     }
+    function stopAiControl() {
+        const status = JSON.parse(recording.guiBridgeStatus())
+        recording.guiBridgeEmergencyStop()
+        if (status.allow_write || status.injection_count || status.external_count)
+            appendLog("[AI] 会话变更，已急停注入并恢复只读保护", "warn")
+    }
     function dispatchAi(raw) {
         const req=JSON.parse(raw)
+        if (req.event?.log) {
+            appendLog("[AI] " + req.event.log, req.event.level)
+            return
+        }
         if (req.event) { aiEvent(req.event); return }
         try {
             recording.guiBridgeReply(JSON.stringify(aiContext(req.command,req.args)))
@@ -826,7 +857,21 @@ ApplicationWindow {
         id: aiBridgeDialog
         backend: root.recording
         projectSource: root.projectSource
-        onToast: msg => root.notice = msg
+        device: root.targetDevice
+        probeName: root.connected && !root.isHardware ? "mock" : root.targetProbe
+        elfPath: root.targetElf
+        watches: root.watches
+        property int contextRevision: 0
+        svdPath: {
+            const revision = contextRevision
+            const count = panels.count
+            const i = root.aiFind("svd", "")
+            const view = i < 0 ? null : panels.itemAt(i)?.svdViewItem
+            return view?.device && !view.loading && !view.useMock ? view.svdPath : ""
+        }
+        onRefreshContext: ++contextRevision
+        onToast: msg => root.notify("[AI] " + msg)
+        onActivity: (msg, level) => root.notify("[AI] " + msg, level)
     }
     Timer {
         interval: 2500
@@ -842,6 +887,7 @@ ApplicationWindow {
         backend: root.recording
     }
     SettingsDialog {
+        onActivity: (message, level) => root.appendLog(message, level)
         id: settingsDialog
         updatesEnabled: !root.smokeMode
         onUpdateAvailable: info => updateDialog.showUpdate(info)
@@ -850,7 +896,7 @@ ApplicationWindow {
         onConfigApplied: cfg => {
             if (cfg && cfg.auto_reload_elf !== undefined) root.autoReloadElf = !!cfg.auto_reload_elf
             if (cfg) root.recording.setRetention(Number(cfg.exact_cache_s || 300), !!cfg.archive_compress)
-            root.notice = "已应用主题与系统设置 (" + Theme.themeId + ")"
+            root.notify("已应用主题与系统设置 (" + Theme.themeId + ")")
         }
     }
     SymbolPaletteDialog {
@@ -1193,6 +1239,16 @@ ApplicationWindow {
         if (step === "verify_tm_replay_and_resume") {
             root.stepReplaySample(-25)
             if (!root.browsing || !tmBar.visible) return "FAIL:tm_step_replay"
+            if (!spaceShortcut.enabled) return "FAIL:space_disabled"
+            spaceShortcut.activated()
+            if (!root.playing) return "FAIL:space_play"
+            spaceShortcut.activated()
+            if (root.playing) return "FAIL:space_pause"
+            tmToggle.clicked()
+            if (tmBar.visible || !tmToggle.visible) return "FAIL:tm_collapse"
+            tmToggle.clicked()
+            if (!tmBar.visible) return "FAIL:tm_reopen"
+            root.stepReplaySample(-25)
             return "OK:tm_replay_active"
         }
         if (step === "resume_and_final_disconnect") {
@@ -1202,6 +1258,26 @@ ApplicationWindow {
             root.disconnectInPlaceNow()
             if (root.connected || root.live || root.replay || tmBar.visible) return "FAIL:final_disconnect"
             return "OK:final_disconnected"
+        }
+        if (step === "open_log_and_prompt") {
+            root.toggleLogDrawer()
+            root.notify("重复日志测试")
+            root.notify("重复日志测试")
+            Theme.rememberDir("model", outDir + "/mesh.3mf", recording)
+            Theme.rememberDir("csv", "/tmp/history.csv", recording)
+            aiBridgeDialog.open()
+            return "OK:opened"
+        }
+        if (step === "verify_log_and_prompt") {
+            const cfg = JSON.parse(recording.loadUiConfig()).config
+            if (cfg.last_dir_model !== outDir || cfg.last_dir_csv !== "/tmp" || Theme.lastDir("model") !== outDir)
+                return "FAIL:directory_persistence"
+            const row = logList.itemAtIndex(logList.count - 1)
+            if (!row || !row.visible || row.height <= 0 || logList.height <= 0 ||
+                    logEntries.filter(e => e.msg === "重复日志测试").length !== 2) return "FAIL:log_rows"
+            if (!aiBridgeDialog.promptReady() || !aiBridgeDialog.prompt.includes(targetElf)) return "FAIL:prompt_card"
+            aiBridgeDialog.close()
+            return "OK:log_rows=" + logList.count + ",prompt_tools=18,dirs=persisted"
         }
         return "FAIL:unknown_step"
     }
@@ -1272,7 +1348,7 @@ ApplicationWindow {
                 Number(w.bit_size || 0),
                 writeVarValue.text
             )
-            root.notice = err ? ("写入失败 · " + err) : ("已写入 " + (w.name || "") + " = " + writeVarValue.text)
+            root.notify(err ? ("写入失败 · " + err) : ("已写入 " + (w.name || "") + " = " + writeVarValue.text))
         }
         ColumnLayout {
             spacing: 10
@@ -1316,7 +1392,7 @@ ApplicationWindow {
             if (isFinite(v) && v >= 0 && v <= 0xFFFFFFFF)
                 root.addManualWatch(v, manualTypeBox.currentText, Math.round(manualCountSpin.value))
             else
-                root.notice = "无效十六进制地址: " + manualAddrEdit.text
+                root.notify("无效十六进制地址: " + manualAddrEdit.text)
         }
         ColumnLayout {
             spacing: 10
@@ -1339,13 +1415,18 @@ ApplicationWindow {
     }
     ThemedFileDialog {
         id: csvImportDialog
+        rememberKey: "csv"
         backend: root.recording
         title: "导入 CSV 数据回放"
         filterItems: [{label: "CSV 数据 (*.csv)", exts: "csv"}, {label: "所有文件 (*)", exts: ""}]
-        onFileAccepted: p => root.recording.launchSession(root.buildLiveProjectJson(), root.currentEdits(), "replay:" + p)
+        onFileAccepted: p => {
+            root.appendLog("导入 CSV · " + p)
+            root.recording.launchSession(root.buildLiveProjectJson(), root.currentEdits(), "replay:" + p)
+        }
     }
     ThemedFileDialog {
         id: openProjFileDialog
+        rememberKey: "project"
         backend: root.recording
         title: "打开 LiveDebug 工程"
         filterItems: [{label: "LiveDebug 工程 (*.livedebug)", exts: "livedebug"}, {label: "ELF/AXF (*.elf *.axf *.out)", exts: "elf,axf,out"}, {label: "所有文件 (*)", exts: ""}]
@@ -1354,6 +1435,7 @@ ApplicationWindow {
     Shortcut { sequence: StandardKey.SaveAs; onActivated: saveDialog.open() }
     ThemedFileDialog {
         id: saveDialog
+        rememberKey: "project"
         backend: root.recording
         title: "另存为 LiveDebug 工程"
         saveMode: true
@@ -1379,15 +1461,27 @@ ApplicationWindow {
     Connections {
         target: root.recording
         function onMeshesLoaded(revision,json) {
-            if (revision===root.meshRevision) root.currentMeshes=JSON.parse(json)
+            if (revision !== root.meshRevision) return
+            root.currentMeshes = JSON.parse(json)
+            for (const key of Object.keys(root.currentMeshes)) {
+                const mesh = root.currentMeshes[key]
+                const [i,j] = key.split("/").map(Number)
+                const obj = (panels.itemAt(i)?.poseEdits ?? root.allWindows[i]?.state?.pose_objects)?.[j]
+                if (mesh.error) root.appendLog("模型加载失败 · " + mesh.error, "error")
+                else root.appendLog("已加载模型 · " + (obj?.file || key) + " · " + mesh.count + " 面", "ok")
+            }
+        }
+        function onOpenFinished(error) {
+            root.appendLog(error ? "打开失败 · " + error : "已打开新会话", error ? "error" : "ok")
         }
     }
     ThemedFileDialog {
         id: meshPicker
+        rememberKey: "model"
         backend: root.recording
         title: "选择 3MF / STL"
         filterItems: [{label: "3MF / STL (*.3mf *.stl)", exts: "3mf,stl"}, {label: "所有文件 (*)", exts: ""}]
-        onFileAccepted: p => poseDialog.edit("file", p)
+        onFileAccepted: p => { poseDialog.edit("model", "文件"); poseDialog.edit("file", p) }
     }
     Dialogs.ColorDialog {
         id: poseColor
@@ -1557,9 +1651,6 @@ ApplicationWindow {
                             Layout.minimumWidth: 40
                             elide: Text.ElideMiddle
                             text: poseDialog.obj.file || "未选择"
-                            ToolTip.visible: pathHover.hovered
-                            ToolTip.text: text
-                            HoverHandler { id: pathHover }
                         }
                         Label { text: "面数上限" }
                         SpinBox {
@@ -1780,6 +1871,7 @@ ApplicationWindow {
     property int smokeSvdIndex: -1
     property string smokeSvdFile: ""
     FaultDialog {
+        onActivity: (message, level) => root.appendLog(message, level)
         id: faultDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -2063,6 +2155,7 @@ ApplicationWindow {
         const snap = (root.docOverride !== null || root.targetElf !== (root.profile.target?.elf || "") || root.targetDevice !== (root.profile.target?.device || ""))
             ? buildSaveSnapshotJson() : ""
         notice = url ? writer.saveAsLive(snap, edits, url) : writer.saveLive(snap, edits)
+        appendLog(notice.startsWith("保存失败") ? notice : "已保存工程 · " + notice, notice.startsWith("保存失败") ? "error" : "ok")
         return notice
     }
     readonly property var filtered: {
@@ -2564,8 +2657,6 @@ ApplicationWindow {
                                     text: (panel?.hidden ? "▁ " : highlighted ? "● " : "") + (root.allWindows[index]?.short_tag || String(index+1))
                                     visible: !stage.closed.includes(index)
                                     highlighted: stage.focused === index && !panel?.hidden
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: (root.allWindows[index]?.title || "")+"（左键置顶/最小化，右键分屏/关闭）"
                                     onClicked: { tabs.currentIndex = 2; stage.toggle(index) }
                                     function testSnap() {
                                         sharedChipMenu.targetIndex = chip.index
@@ -2596,8 +2687,6 @@ ApplicationWindow {
                     leftPadding: 0; rightPadding: 0
                     cornerRadius: 15
                     text: "+"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "新建组件窗口 (波形 / 3D 姿态 / XY 相图 / FFT 频谱)"
                     onClicked: newWinMenu.popup()
                     ThemedMenu {
                         id: newWinMenu
@@ -2643,8 +2732,6 @@ ApplicationWindow {
                     implicitHeight: 32
                     variant: root.connected ? "ok" : "primary"
                     text: root.connected ? "断开" : "连接 ▾"
-                    ToolTip.visible: hovered
-                    ToolTip.text: root.connected ? "断开当前探针连接" : "连接探针（Download & Reset / Attach）"
                     onClicked: {
                         if (root.connected) {
                             root.disconnectInPlaceNow()
@@ -2691,7 +2778,7 @@ ApplicationWindow {
                         root.collecting = true
                         root.exitTimeMachine(true)
                         root.bumpAllTicks()
-                        root.notice = "采集中"
+                        root.notify("已运行 · 采集中")
                     }
                 }
                 PillButton {
@@ -2700,20 +2787,18 @@ ApplicationWindow {
                     implicitHeight: 32
                     enabled: root.connected && !root.failure
                     text: topbarRow.hardwarePaused ? "▶ 恢复" : "‖ 暂停"
-                    ToolTip.visible: hovered
-                    ToolTip.text: root.isHardware ? "暂停/恢复 MCU 内核与采集（无缝补偿时间轴）" : "暂停/恢复采集"
                     onClicked: {
                         const next = !topbarRow.hardwarePaused
                         const err = root.recording.setPaused(next)
-                        if (err) root.notice = "暂停切换失败 · " + err
+                        if (err) root.notify("暂停切换失败 · " + err)
                         else {
                             topbarRow.hardwarePaused = next
                             if (next) {
                                 if (root.recording.duration() > 0.002) root.tmBarVisible = true
-                                root.notice = root.isHardware ? "MCU 已暂停 (Halt)" : "已暂停采集"
+                                root.notify(root.isHardware ? "MCU 已暂停 (Halt)" : "已暂停采集")
                             } else {
                                 root.exitTimeMachine(true)
-                                root.notice = root.collecting ? "采集中" : "已恢复运行"
+                                root.notify(root.collecting ? "已恢复采集" : "已恢复运行")
                             }
                         }
                     }
@@ -2731,7 +2816,7 @@ ApplicationWindow {
                         root.recording.run(false)
                         if (root.recording.duration() > 0.002) root.tmBarVisible = true
                         root.bumpAllTicks()
-                        root.notice = "已停止采集（保持探针连接）"
+                        root.notify("已停止采集（保持探针连接）")
                     }
                 }
                 PillButton {
@@ -2747,7 +2832,7 @@ ApplicationWindow {
                             onTriggered: {
                                 const err = root.recording.resetTarget(false)
                                 if (!err) topbarRow.hardwarePaused = false
-                                root.notice = err ? ("复位失败 · " + err) : "已执行目标板运行复位"
+                                root.notify(err ? ("复位失败 · " + err) : "已执行目标板运行复位")
                             }
                         }
                         ThemedMenuItem {
@@ -2755,12 +2840,13 @@ ApplicationWindow {
                             onTriggered: {
                                 const err = root.recording.resetTarget(true)
                                 if (!err) topbarRow.hardwarePaused = true
-                                root.notice = err ? ("复位失败 · " + err) : "MCU 复位暂停 (Halt)"
+                                root.notify(err ? ("复位失败 · " + err) : "MCU 复位暂停 (Halt)")
                             }
                         }
                     }
                 }
                 RecordButton {
+                    onActivity: (message, level) => root.appendLog(message, level)
                     id: recordBtn
                     objectName: "recordButton"
                     backend: root.recording
@@ -2771,16 +2857,12 @@ ApplicationWindow {
                     compact: true
                     implicitHeight: 32
                     text: "故障诊断"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Cortex-M HardFault / BusFault / MemManage / UsageFault 诊断"
                     onClicked: faultDialog.open()
                 }
                 PillButton {
                     compact: true
                     implicitHeight: 32
                     text: "AI 接口"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "AI 调试接口与本地 MCP / HTTP 桥接"
                     onClicked: aiBridgeDialog.open()
                 }
                 PillButton {
@@ -2790,8 +2872,6 @@ ApplicationWindow {
                     implicitHeight: 32
                     leftPadding: 0; rightPadding: 0
                     text: "⚙"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "界面主题、壁纸与系统设置 (Ctrl+,)"
                     onClicked: settingsDialog.open()
                 }
             }
@@ -2832,7 +2912,10 @@ ApplicationWindow {
                     visible: tabs.currentIndex === 0 && root.isHardware
                     checked: root.writeUnlocked
                     text: "允许写入"
-                    onToggled: root.writeUnlocked = checked
+                    onToggled: {
+                        root.writeUnlocked = checked
+                        root.appendLog(checked ? "已解锁变量写入" : "已锁定变量写入", checked ? "warn" : "info")
+                    }
                 }
                 PillButton {
                     visible: tabs.currentIndex === 0
@@ -3281,12 +3364,12 @@ ApplicationWindow {
                                 timeline.pan=timeline.clamp((root.fraction*timeline.duration-timeline.span/2)/(timeline.duration-timeline.span))
                         }
                         readonly property int renderedObjects: scene.drawn
-                        function updatePose(objects) {
+                        function updatePose(objects, forceReload) {
                             const old=poseEdits ?? body.stateData.pose_objects ?? []
                             poseEdits=objects
                             // Removing an earlier object also changes file mesh slot indices.
-                            if (old.concat(objects).some(o=>o.model==="文件") &&
-                                    poseDialog.meshKeys(old)!==poseDialog.meshKeys(objects))
+                            if (forceReload || (old.concat(objects).some(o=>o.model==="文件") &&
+                                    poseDialog.meshKeys(old)!==poseDialog.meshKeys(objects)))
                                 stage.reloadMeshes()
                             if (scene.follow>=objects.length) {
                                 scene.follow=-1
@@ -3438,8 +3521,6 @@ ApplicationWindow {
                                 leftPadding: 0; rightPadding: 0
                                 variant: "ghost"
                                 Accessible.name: "关闭窗口"
-                                ToolTip.visible: hovered
-                                ToolTip.text: "关闭窗口，保存前可还原布局"
                                 onClicked: stage.closeWindow(panel.index)
                             }
                         }
@@ -3612,7 +3693,6 @@ ApplicationWindow {
                                         compact: true; implicitHeight: 24; variant: "tonal"
                                         leftPadding: 10; rightPadding: 10
                                         text: "拟合"
-                                        ToolTip.visible: hovered; ToolTip.text: "选择拟合方式（线性、多项式、正弦、指数等）"
                                         contentItem: Row {
                                             spacing: 5
                                             Canvas {
@@ -3650,7 +3730,6 @@ ApplicationWindow {
                                         compact: true; implicitHeight: 24; variant: "tonal"
                                         leftPadding: 10; rightPadding: 10
                                         text: "频谱分析"
-                                        ToolTip.visible: hovered; ToolTip.text: "对当前 [A, B] 时间区间执行 FFT 频谱分析"
                                         contentItem: Row {
                                             spacing: 5
                                             Canvas {
@@ -3668,19 +3747,16 @@ ApplicationWindow {
                                     PillButton {
                                         compact: true; implicitHeight: 24; variant: "ghost"
                                         text: "⇄ 交换"
-                                        ToolTip.visible: hovered; ToolTip.text: "交换 A / B 标尺方向 (影响 B − A 符号)"
                                         onClicked: timeline.swap(0, 1)
                                     }
                                     PillButton {
                                         compact: true; implicitHeight: 24; implicitWidth: 26; leftPadding: 0; rightPadding: 0; variant: "ghost"
                                         text: stats.folded ? "▸" : "▾"
-                                        ToolTip.visible: hovered; ToolTip.text: "收起或展开区间统计表"
                                         onClicked: stats.folded = !stats.folded
                                     }
                                     PillButton {
                                         compact: true; implicitHeight: 24; variant: "ghost"
                                         text: "✕ 清除"
-                                        ToolTip.visible: hovered; ToolTip.text: "清除全部时间标尺"
                                         onClicked: { timeline.marks = []; body.fitOverlayChannel = -1; body.fitOverlayData = null; fitOverlay.requestPaint() }
                                     }
                                 }
@@ -3770,6 +3846,7 @@ ApplicationWindow {
                                 active: body.rtt
                                 visible: body.rtt
                                 sourceComponent: RttView {
+                                    onActivity: (message, level) => root.appendLog(message, level)
                                     backend: root.recording
                                     initialState: body.stateData
                                     symbols: root.liveSymbols
@@ -3793,6 +3870,7 @@ ApplicationWindow {
                                 active: body.mem
                                 visible: body.mem
                                 sourceComponent: MemView {
+                                    onActivity: (message, level) => root.appendLog(message, level)
                                     backend: root.recording
                                     initialState: body.stateData
                                     symbols: root.liveSymbols
@@ -3808,6 +3886,7 @@ ApplicationWindow {
                                 active: body.svd
                                 visible: body.svd
                                 sourceComponent: SvdView {
+                                    onActivity: (message, level) => root.appendLog(message, level)
                                     backend: root.recording
                                     projectSource: root.projectSource
                                     initialState: body.stateData
@@ -4887,8 +4966,10 @@ ApplicationWindow {
                                 function reset() { seconds = 0; pan = 1 }
                                 function resizeAt(x, factor) {
                                     const t = timeAt(x)
+                                    const atEnd = (duration-span)*(1-pan) <= span*0.02
+                                    const lockEnd = atEnd && (x >= 0.85 || (x >= 0.5 && width > 0 && (1-x)*width <= 48))
                                     seconds = Math.max(duration/1e6,Math.min(duration,span*factor))
-                                    pan = zoom===1 ? 1 : clamp((t-start-x*span)/(duration-span))
+                                    pan = lockEnd || zoom===1 ? 1 : clamp((t-start-x*span)/(duration-span))
                                 }
                                 function moveMarker(i,t) {
                                     const next = marks.slice()
@@ -4920,6 +5001,9 @@ ApplicationWindow {
                                         if (!stats.archived || !stats.rows.length || !(Number(stats.rows[0][9])>0)) return false
                                         marks=[]
                                     }
+                                    resizeAt(0.9,0.5)
+                                    if (pan!==1 || zoom!==2) return false
+                                    reset()
                                     const t = timeAt(0.3)
                                     resizeAt(0.3,0.5)
                                     if (Math.abs(timeAt(0.3)-t)>1e-7 || zoom!==2) return false
@@ -4973,6 +5057,12 @@ ApplicationWindow {
                                     onWheel: event => {
                                         if (!event.angleDelta.y) return
                                         timeline.resizeAt(event.x/width,event.angleDelta.y>0 ? 0.85 : 1.18)
+                                        panel.storeWave()
+                                    }
+                                    onDoubleClicked: mouse => {
+                                        if (mouse.button !== Qt.LeftButton || mouse.modifiers || timeline.nearest(mouse.x) >= 0 ||
+                                                timeline.hitReplayHandle(mouse.x, mouse.y) || timeline.hitMarkerBadge(mouse.x, mouse.y) >= 0) return
+                                        timeline.reset()
                                         panel.storeWave()
                                     }
                                     onPressed: mouse => {
@@ -5060,7 +5150,7 @@ ApplicationWindow {
                                     ThemedMenuItem {
                                         text: "复制区间统计表"
                                         enabled: stats.rows.length>0
-                                        onTriggered: { root.recording.copyTable(stats.tableText()); root.notice="已复制区间统计表" }
+                                        onTriggered: { root.recording.copyTable(stats.tableText()); root.notify("已复制区间统计表") }
                                     }
                                     ThemedMenuItem { text: "交换标尺 A / B"; enabled: timeline.marks.length>=2; onTriggered: timeline.swap(0,1) }
                                     ThemedMenuItem { text: "清除全部标记"; enabled: timeline.marks.length>0; onTriggered: timeline.marks=[] }
@@ -5452,6 +5542,7 @@ ApplicationWindow {
                                 const idx = Math.min(poseSlot, objs.length - 1)
                                 const next = Object.assign({}, objs[idx])
                                 next[key] = val
+                                if (key === "file" && val) next.model = "文件"
                                 objs[idx] = next
                                 // Auto-watch selected ELF variable if not yet in root.watches (1:1 Python PoseView)
                                 const varKeys = ["q","qw","qx","qy","qz","e","roll","yaw","pitch","r9","m4","px","py","pz"]
@@ -5462,7 +5553,7 @@ ApplicationWindow {
                                         root.addWatch(sym, dt)
                                     }
                                 }
-                                panel.updatePose(objs)
+                                panel.updatePose(objs, key === "file")
                                 scene.requestPaint()
                             }
                             function editPoseBound(key, val, otherKey, isLo, dOther) {
@@ -5479,6 +5570,7 @@ ApplicationWindow {
                             }
                             ThemedFileDialog {
                                 id: poseDrawerMeshPicker
+                                rememberKey: "model"
                                 backend: root.recording
                                 title: "选择 3MF / STL"
                                 filterItems: [{label: "3MF / STL (*.3mf *.stl)", exts: "3mf,stl"}, {label: "所有文件 (*)", exts: ""}]
@@ -5639,7 +5731,6 @@ ApplicationWindow {
                                                 }
                                                 PillButton {
                                                     compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "…"
-                                                    ToolTip.visible: hovered; ToolTip.text: "从变量索引选择"
                                                     onClicked: symbolPalette.openForPick("选择 3D " + (pfRow.modelData === "q" ? "wxyz" : (poseDialog.labels[pfRow.modelData] || pfRow.modelData)), (row, dtype) => {
                                                         root.addWatch(row, dtype)
                                                         body.editPoseObj(pfRow.modelData, row.watch_name || row.name)
@@ -5666,7 +5757,6 @@ ApplicationWindow {
                                                 }
                                                 PillButton {
                                                     compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "…"
-                                                    ToolTip.visible: hovered; ToolTip.text: "从变量索引选择"
                                                     onClicked: symbolPalette.openForPick("选择位置 " + xyzRow.modelData.sub, (row, dtype) => {
                                                         root.addWatch(row, dtype)
                                                         body.editPoseObj(xyzRow.modelData.k, row.watch_name || row.name)
@@ -5699,7 +5789,6 @@ ApplicationWindow {
                                                 Layout.fillWidth: true; compact: true
                                                 leftPadding: body.poseCurObj.color ? 18 : 10
                                                 text: body.poseCurObj.color ? ("● " + body.poseCurObj.color) : "物体颜色 (自动)"
-                                                ToolTip.visible: hovered; ToolTip.text: "左键选色，右键恢复自动"
                                                 onClicked: { poseDrawerColorPicker.key = "color"; poseDrawerColorPicker.open() }
                                                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: body.editPoseObj("color", "") }
                                                 Rectangle {
@@ -5712,7 +5801,6 @@ ApplicationWindow {
                                                 Layout.fillWidth: true; compact: true
                                                 leftPadding: body.poseCurObj.trail_color ? 18 : 10
                                                 text: body.poseCurObj.trail_color ? ("● " + body.poseCurObj.trail_color) : "轨迹颜色 (自动)"
-                                                ToolTip.visible: hovered; ToolTip.text: "左键选色，右键恢复自动"
                                                 onClicked: { poseDrawerColorPicker.key = "trail_color"; poseDrawerColorPicker.open() }
                                                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: body.editPoseObj("trail_color", "") }
                                                 Rectangle {
@@ -5878,7 +5966,6 @@ ApplicationWindow {
                                                         compact: true; implicitWidth: 24; implicitHeight: 24; leftPadding: 0; rightPadding: 0
                                                         variant: varCard.isNorm ? "primary" : "ghost"
                                                         text: "归"
-                                                        ToolTip.visible: hovered; ToolTip.text: "单通道 0–1 归一化"
                                                         onClicked: body.toggleNorm(modelData)
                                                     }
                                                     PillButton {
@@ -6003,7 +6090,7 @@ ApplicationWindow {
                                             spacing: 4
                                             PillButton {
                                                 compact: true; variant: "ghost"; text: "清空数据"
-                                                onClicked: { root.recording.clearSamples(); root.bumpAllTicks(); root.notice = "已清空波形数据" }
+                                                onClicked: { root.recording.clearSamples(); root.bumpAllTicks(); root.notify("已清空波形数据") }
                                             }
                                             PillButton {
                                                 compact: true; variant: "ghost"; text: "重置视角"
@@ -6145,7 +6232,7 @@ ApplicationWindow {
                     onChildWatchRemoved: fullName => {
                         root.watches = root.watches.filter(x => (x.watch_name || x.name) !== fullName)
                         root.syncLiveWatches()
-                        root.notice = "已取消独立观测 " + fullName
+                        root.notify("已取消独立观测 " + fullName)
                     }
                     onWatchReordered: (fromIdx, toIdx) => {
                         if (fromIdx < 0 || toIdx < 0 || fromIdx >= root.watches.length || toIdx >= root.watches.length) return
@@ -6160,7 +6247,7 @@ ApplicationWindow {
                     onWriteRequested: (w, newText) => {
                         const addr = typeof w.addr === "number" ? w.addr : parseInt(String(w.addr || "0"), 16)
                         const err = root.recording.writeVariable(addr, String(w.dtype || "u32"), Number(w.bit_offset || 0), Number(w.bit_size || 0), newText)
-                        root.notice = err ? ("写入失败 · " + err) : ("已写入 " + (w.watch_name || w.name) + " = " + newText)
+                        root.notify(err ? ("写入失败 · " + err) : ("已写入 " + (w.watch_name || w.name) + " = " + newText))
                     }
                     onWatchColorPicked: (w, hex) => {
                         root.watches = root.watches.map(x => (x.watch_name || x.name) === (w.watch_name || w.name)
@@ -6191,7 +6278,7 @@ ApplicationWindow {
                         if (p) {
                             p.assignVarToPane(wname, paneIdx)
                             stage.activate(idx)
-                            root.notice = "已将 " + wname + " 分配到图 " + (paneIdx + 1)
+                            root.notify("已将 " + wname + " 分配到图 " + (paneIdx + 1))
                         }
                     }
                     onNormalizeToggled: w => {
@@ -6200,13 +6287,13 @@ ApplicationWindow {
                             ? stage.focused
                             : root.allWindows.findIndex((win, i) => win.kind === "wave" && !stage.closed.includes(i))
                         if (idx < 0) {
-                            root.notice = "请先新建波形窗口"
+                            root.notify("请先新建波形窗口")
                             return
                         }
                         const p = panels.itemAt(idx)
                         if (p) {
                             p.toggleVarNorm(wname)
-                            root.notice = "已切换 " + wname + " 归一化 (0–1)"
+                            root.notify("已切换 " + wname + " 归一化 (0–1)")
                         }
                     }
                     onBindPoseRequested: (slot, w) => {
@@ -6226,7 +6313,7 @@ ApplicationWindow {
                         if (p) {
                             p.bindPoseSlot(slot, wname)
                             stage.activate(idx)
-                            root.notice = "已绑定 3D " + slot + " ← " + wname
+                            root.notify("已绑定 3D " + slot + " ← " + wname)
                         }
                     }
                     onChildWatchAdded: symRow => {
@@ -6242,12 +6329,12 @@ ApplicationWindow {
                     onClearPlotsRequested: {
                         root.recording.clearSamples()
                         root.bumpAllTicks()
-                        root.notice = "已清空采样历史"
+                        root.notify("已清空采样历史")
                     }
                     onImportCsvRequested: csvImportDialog.open()
                     onExportCsvRequested: {
                         if (!JSON.parse(root.recording.historySummary()).exportable)
-                            root.notice = "暂无可导出样本"
+                            root.notify("暂无可导出样本")
                         else historyDialog.openExport()
                     }
                     onPositionCommitted: (hx, hy, col) => {
@@ -6294,10 +6381,6 @@ ApplicationWindow {
                     Label {
                         text: (modelData.missingDecl ? "[声明失效] " : modelData.ambiguous ? "[重名] " : "") + (modelData.binding==="STB_LOCAL" ? "[静态] " : "") +
                               (modelData.watch_name || modelData.name || modelData.title || modelData.win_id || "—")
-                        HoverHandler { id: symbolHover }
-                        ToolTip.visible: symbolHover.hovered && (!!modelData.decl_file || !!modelData.ambiguous)
-                        ToolTip.text: (modelData.ambiguous ? "同名符号无法唯一绑定" : "") +
-                                      (modelData.decl_file && !modelData.ambiguous ? modelData.decl_file+":"+modelData.decl_line : "")
                         Layout.fillWidth: true
                         elide: Text.ElideMiddle
                         color: modelData.color || Theme.fg
@@ -6311,9 +6394,6 @@ ApplicationWindow {
                         font.family: "monospace"
                         color: Theme.warn
                         elide: Text.ElideRight
-                        HoverHandler { id: valueHover }
-                        ToolTip.visible: valueHover.hovered
-                        ToolTip.text: valueHover.hovered ? root.valueText(modelData,watchRow.samples,false) : ""
                     }
                     PillButton {
                         visible: tabs.currentIndex === 0 && root.isHardware && writeUnlockBox.checked &&
@@ -6352,9 +6432,6 @@ ApplicationWindow {
                         font.pixelSize: 12
                         textFormat: Text.PlainText
                         color: modelData.currentAddress ? Theme.warn : Theme.muted
-                        ToolTip.visible: addressHover.hovered && !!modelData.currentAddress
-                        ToolTip.text: "当前 ELF 地址 " + (modelData.currentAddress || "")
-                        HoverHandler { id: addressHover }
                         text: typeof modelData.addr === "number" ? "0x" + modelData.addr.toString(16).toUpperCase() : modelData.addr || modelData.snap_zone || ""
                     }
                     Label {
@@ -6391,7 +6468,7 @@ ApplicationWindow {
                         onClicked: {
                             if (tabs.currentIndex === 0) {
                                 root.watches = root.watches.filter(w => w.ref[0]!==modelData.ref[0] || w.ref[1]!==modelData.ref[1])
-                                root.notice = "已移除监视项"
+                                root.notify("已移除监视项")
                             } else root.addWatch(modelData, kind.currentText)
                         }
                     }
@@ -6403,7 +6480,7 @@ ApplicationWindow {
         // 2.5 Time Machine historical review / replay bar (1:1 Python qt_app.py::_build_time_machine_bar)
         Rectangle {
             id: tmBar
-            visible: root.browsing || root.tmBarVisible
+            visible: root.reviewing || root.tmBarVisible
             Layout.fillWidth: true
             implicitHeight: 44
             color: Theme.headBg
@@ -6429,7 +6506,6 @@ ApplicationWindow {
                 PillButton {
                     compact: true; implicitWidth: 38; implicitHeight: 28; leftPadding: 0; rightPadding: 0
                     text: ""
-                    ToolTip.visible: hovered; ToolTip.text: "上一采样点"
                     contentItem: Item {
                         Canvas {
                             anchors.centerIn: parent; width: 12; height: 12
@@ -6447,7 +6523,6 @@ ApplicationWindow {
                 PillButton {
                     compact: true; variant: "primary"; implicitWidth: 46; implicitHeight: 28; leftPadding: 0; rightPadding: 0
                     text: ""
-                    ToolTip.visible: hovered; ToolTip.text: "播放 / 暂停同步回放"
                     contentItem: Item {
                         Canvas {
                             id: tmPlayIcon
@@ -6466,18 +6541,12 @@ ApplicationWindow {
                             }
                         }
                     }
-                    onClicked: {
-                        if (!root.playing && (!root.browsing || root.fraction >= 0.9999))
-                            root.seekTime(root.recording.start())
-                        root.previousTime = Date.now()
-                        root.playing = !root.playing
-                    }
+                    onClicked: root.togglePlayback()
                 }
                 // Next sample step (monochrome vector icon — 1:1 Python make_step_icon)
                 PillButton {
                     compact: true; implicitWidth: 38; implicitHeight: 28; leftPadding: 0; rightPadding: 0
                     text: ""
-                    ToolTip.visible: hovered; ToolTip.text: "下一采样点"
                     contentItem: Item {
                         Canvas {
                             anchors.centerIn: parent; width: 12; height: 12
@@ -6519,7 +6588,6 @@ ApplicationWindow {
                 PillButton {
                     compact: true; implicitHeight: 28
                     text: "收起"
-                    ToolTip.visible: hovered; ToolTip.text: "退出历史回放并收起回放栏"
                     onClicked: root.exitTimeMachine(true)
                 }
             }
@@ -6528,11 +6596,12 @@ ApplicationWindow {
         // 3. Animated collapsible bottom log drawer (matches Python log_drawer)
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: root.logDrawerOpen ? 140 : 0
-            visible: Layout.preferredHeight > 0
+            property real logDrawerHeight: root.logDrawerOpen ? 168 : 0
+            Layout.preferredHeight: logDrawerHeight
+            visible: logDrawerHeight > 0.5
             clip: true
             color: Theme.withAlpha(Theme.winBg, 0.96)
-            Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+            Behavior on logDrawerHeight { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
             Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.glassBorder }
             ColumnLayout {
                 anchors.fill: parent
@@ -6540,22 +6609,42 @@ ApplicationWindow {
                 spacing: 4
                 RowLayout {
                     Layout.fillWidth: true
-                    Label { text: "日志"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                    Label { text: "日志（" + root.logEntries.length + " 条）"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
                     Item { Layout.fillWidth: true }
-                    PillButton { compact: true; variant: "ghost"; implicitHeight: 22; text: "清空"; onClicked: root.logEntries = [] }
+                    PillButton {
+                        compact: true; variant: "ghost"; implicitHeight: 22; text: "复制"
+                        onClicked: root.recording.copyTable(root.logEntries.map(e => "[" + e.ts + "] " + e.msg).join("\n"))
+                    }
+                    PillButton { compact: true; variant: "ghost"; implicitHeight: 22; text: "清空"; onClicked: { root.logEntries = []; root.unreadLogs = 0 } }
                     PillButton { compact: true; variant: "ghost"; implicitHeight: 22; text: "收起"; onClicked: root.logDrawerOpen = false }
                 }
-                ScrollView {
+                ListView {
+                    id: logList
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    TextArea {
-                        readOnly: true
-                        font.family: "monospace"
-                        font.pointSize: Theme.logFontSize
-                        color: Theme.fg
-                        background: null
-                        text: root.logEntries.join("\n")
+                    model: root.logEntries
+                    ScrollBar.vertical: ScrollBar {}
+                    onVisibleChanged: if (visible) Qt.callLater(() => logList.positionViewAtEnd())
+                    delegate: RowLayout {
+                        required property var modelData
+                        width: logList.width - 14
+                        spacing: 8
+                        Label {
+                            text: "[" + modelData.ts + "]"
+                            Layout.alignment: Qt.AlignTop
+                            font.family: "monospace"; font.pointSize: Theme.logFontSize
+                            color: Theme.muted
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.msg
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: "monospace"; font.pointSize: Theme.logFontSize
+                            color: modelData.level === "error" ? Theme.danger : modelData.level === "warn" ? Theme.warn :
+                                   modelData.level === "ok" ? Theme.ok : Theme.fg
+                        }
                     }
                 }
             }
@@ -6598,6 +6687,21 @@ ApplicationWindow {
                         const blks = root.recording.swdBlocks()
                         if (root.replay) return "FPS " + fps + " · 回放 " + hz + " Hz"
                         return "FPS " + fps + " · " + hz + " Hz" + (root.recording.hssActive() ? " · HSS" : blks > 0 ? (" · SWD×" + blks) : "")
+                    }
+                }
+                PillButton {
+                    compact: true
+                    implicitHeight: 22
+                    id: tmToggle
+                    text: "⏱ 时光机"
+                    visible: {
+                        const tick = root.slowTick
+                        return root.recording.duration() > 0.002 || root.browsing || root.tmBarVisible
+                    }
+                    variant: tmBar.visible ? "tonal" : "ghost"
+                    onClicked: {
+                        if (tmBar.visible) root.exitTimeMachine(true)
+                        else root.tmBarVisible = true
                     }
                 }
                 PillButton {

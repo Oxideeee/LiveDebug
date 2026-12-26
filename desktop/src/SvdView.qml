@@ -6,6 +6,7 @@ import LiveDebug 1.0
 // 1:1 replica of Python live_debug/qt_mem_svd.py::SvdPanel (Screenshot 9)
 ColumnLayout {
     id: view
+    signal activity(string message, string level)
     required property QtObject backend
     required property string projectSource
     required property var initialState
@@ -110,16 +111,19 @@ ColumnLayout {
         const v = parseWriteVal(text)
         if (!isFinite(v) || v < 0 || v > 0xFFFFFFFF) {
             statusMsg = "无效写入值: " + text
+            activity("SVD · " + statusMsg, "error")
             return
         }
         const err = backend.writeSvdRegister(reg.addr, v >>> 0)
         statusMsg = err ? ("写入失败 · " + err) : ("已写入 " + reg.name + " = " + formatHex(v >>> 0, reg.size_bits))
+        activity("SVD · " + statusMsg, err ? "error" : "ok")
         if (!err) refreshRegisters()
     }
     function commitFieldWrite(reg, field, text) {
         const v = parseWriteVal(text)
         if (!isFinite(v) || v < 0) {
             statusMsg = "无效位域值: " + text
+            activity("SVD · " + statusMsg, "error")
             return
         }
         const cur = Number(regValues[String(reg.addr)] || 0) >>> 0
@@ -127,6 +131,7 @@ ColumnLayout {
         const nextVal = ((cur & (~((mask << field.bit_offset) >>> 0))) | (((v & mask) << field.bit_offset) >>> 0)) >>> 0
         const err = backend.writeSvdRegister(reg.addr, nextVal)
         statusMsg = err ? ("写入位域失败 · " + err) : ("已写入 " + reg.name + "." + field.name + " = " + v)
+        activity("SVD · " + statusMsg, err ? "error" : "ok")
         if (!err) refreshRegisters()
     }
     function emitEdit() {
@@ -211,11 +216,13 @@ ColumnLayout {
             const parsed = JSON.parse(jsonText)
             if (!parsed.ok) {
                 view.loadError = parsed.error || "SVD 加载失败"
+                view.activity("SVD · " + view.loadError, "error")
                 view.device = null
                 return
             }
             view.loadError = ""
             view.device = parsed
+            view.activity("已加载 SVD · " + (parsed.path || parsed.name || "Mock") + " · " + view.totalRegCount() + " 个寄存器", "ok")
             if (!parsed.mock && parsed.path) {
                 view.svdPath = parsed.path
                 view.recordRecentSvd(parsed.path)
@@ -293,6 +300,7 @@ ColumnLayout {
 
     ThemedFileDialog {
         id: svdPicker
+        rememberKey: "svd"
         backend: view.backend
         title: "选择 CMSIS-SVD 文件"
         filterItems: [{label: "CMSIS-SVD (*.svd *.xml)", exts: "svd,xml"}, {label: "所有文件 (*)", exts: ""}]
@@ -312,8 +320,6 @@ ColumnLayout {
             model: view.svdChoices.map(path => !path ? "内置示例 SVD (STM32F4)"
                 : (Theme.recentSvds.includes(path) ? "最近 · " : "") + path.split(/[\\/]/).pop() + " · " + path)
             currentIndex: view.useMock ? 0 : view.svdChoices.indexOf(view.svdPath)
-            ToolTip.visible: hovered && !view.useMock
-            ToolTip.text: view.svdPath
             onActivated: i => {
                 const path = view.svdChoices[i]
                 view.requestLoad(path, !path)
@@ -584,9 +590,6 @@ ColumnLayout {
                                 font.pixelSize: 12
                                 color: Theme.fg
                                 text: isReg ? (reg.description || "") : (field.description || "")
-                                HoverHandler { id: descHover }
-                                ToolTip.visible: descHover.hovered && text.length > 0
-                                ToolTip.text: text
                             }
                             Label {
                                 Layout.preferredWidth: 36

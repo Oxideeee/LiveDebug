@@ -489,8 +489,6 @@ Rectangle {
                     leftPadding: 0; rightPadding: 0
                     cornerRadius: 12
                     text: "+"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "添加变量 (Ctrl+K)"
                     onClicked: hud.openSymbolPalette()
                 }
                 PillButton {
@@ -501,7 +499,6 @@ Rectangle {
                     leftPadding: 0; rightPadding: 0
                     cornerRadius: 12
                     text: hud.collapsed ? "▸" : "▾"
-                    ToolTip.visible: hovered; ToolTip.text: "折叠/展开"
                     onClicked: {
                         hud.collapsed = !hud.collapsed
                         hud.positionCommitted(Math.round(hud.savedX), Math.round(hud.savedY), hud.collapsed)
@@ -776,8 +773,6 @@ Rectangle {
                             color: rowItem.watchedSub ? Theme.primary : "transparent"
                             border.width: 1.5
                             border.color: rowItem.watchedSub ? Theme.primary : Theme.muted
-                            ToolTip.visible: subToggleMa.containsMouse
-                            ToolTip.text: rowItem.watchedSub ? "取消独立观测" : "加入独立观测"
                             MouseArea {
                                 id: subToggleMa
                                 anchors.fill: parent
@@ -821,25 +816,21 @@ Rectangle {
             PillButton {
                 compact: true; variant: "ghost"; implicitHeight: 24
                 text: "清空"
-                ToolTip.visible: hovered; ToolTip.text: "清空当前采样历史与波形"
                 onClicked: hud.clearPlotsRequested()
             }
             PillButton {
                 compact: true; variant: "ghost"; implicitHeight: 24
                 text: "历史"
-                ToolTip.visible: hovered; ToolTip.text: "打开实时历史数据表并导出 CSV"
                 onClicked: hud.openHistoryRequested()
             }
             PillButton {
                 compact: true; variant: "ghost"; implicitHeight: 24
                 text: "导入"
-                ToolTip.visible: hovered; ToolTip.text: "打开或回放 CSV 文件"
                 onClicked: hud.importCsvRequested()
             }
             PillButton {
                 compact: true; variant: "ghost"; implicitHeight: 24
                 text: "导出"
-                ToolTip.visible: hovered; ToolTip.text: "导出当前采样历史到 CSV"
                 onClicked: hud.exportCsvRequested()
             }
             Item { Layout.fillWidth: true }

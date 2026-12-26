@@ -7,6 +7,7 @@ PillButton {
     id: button
     compact: true
     variant: active ? "danger" : "tonal"
+    signal activity(string message, string level)
     required property QtObject backend
     required property bool collecting
     property string path: ""
@@ -15,8 +16,6 @@ PillButton {
     enabled: collecting || active
     text: active ? "● 结束录制" : "录制…"
     highlighted: active
-    ToolTip.visible: hovered
-    ToolTip.text: active ? path + "\n" + rows + " 帧" : "录制到新 CSV 文件"
     onClicked: active ? finish() : picker.open()
     Component.onCompleted: refresh()
     function refresh() {
@@ -36,6 +35,7 @@ PillButton {
     function begin(url) {
         const error = backend.beginCapture(url)
         refresh()
+        activity("CSV · " + (error || "开始录制 " + path), error ? "error" : "ok")
         if (error) report(error)
         return !error
     }
@@ -43,11 +43,13 @@ PillButton {
         const saved = path
         const error = backend.endCapture()
         refresh()
+        activity("CSV · " + (error || "已保存 " + saved), error ? "error" : "ok")
         report(error || ("已保存 " + saved))
         return !error
     }
     ThemedFileDialog {
         id: picker
+        rememberKey: "csv"
         backend: button.backend
         title: "录制到新 CSV 文件"
         saveMode: true

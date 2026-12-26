@@ -106,6 +106,21 @@ QtObject {
         if (payload.config) applyConfig(payload.config)
     }
 
+    function lastDir(kind) {
+        return config["last_dir_" + kind] || config.last_dir || ""
+    }
+    function rememberDir(kind, filePath, backend) {
+        const i = filePath.lastIndexOf("/")
+        if (i < 0) return
+        const dir = filePath.slice(0, i) || "/"
+        const key = kind ? "last_dir_" + kind : "last_dir"
+        if (config[key] === dir && config.last_dir === dir) return
+        const patch = {last_dir: dir}
+        patch[key] = dir
+        const saved = JSON.parse(backend.saveUiConfig(JSON.stringify(patch)))
+        if (saved.ok) config = Object.assign({}, config, patch)
+    }
+
     function applyConfig(cfg) {
         if (!cfg) return
         config = Object.assign({}, config, cfg)
