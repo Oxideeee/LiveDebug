@@ -198,6 +198,14 @@ make desktop               # 卸载：make uninstall-desktop
 make app                   # PyInstaller 输出 dist/live-debug
 ```
 
+## Rust / Qt Quick 桌面版
+
+Linux 安装 Rust 和 Qt 6.9 开发工具后，在仓库根目录运行 `./desktop/run.sh`。首次启动自动构建，之后复用 release 程序。设置 `LIVEDEBUG_NO_PROBE_RS=1` 可禁用 probe-rs，设置 `LIVEDEBUG_REBUILD=1` 可强制再次调用 Cargo。
+
+- 执行 `make desktop-rust` 将 **Live Debug (Rust)** 加入应用菜单，执行 `make uninstall-desktop-rust` 移除。
+- 在 Linux x86_64 上执行 `make bundle-linux`，压缩包和 SHA-256 校验文件会生成到 `dist/`。解压后运行 `./LiveDebug`，也可用 `./install.sh`（需要 Python 3）安装菜单入口。请保留解压目录。包内包含 Qt，使用宿主机的 C/C++ 运行库、显示驱动和系统服务。
+- 已适配 Windows 路径及 Windows/macOS 的 J-Link 动态库查找。Windows 和 macOS 暂无 Rust 桌面版安装包，尚未在这两个平台验证启动或实机调试。
+
 ## 可选 Rust 加速
 
 常规安装无需 Rust。使用 LiveDebug 所在的 Python 环境，在完整源码仓库根目录安装扩展后重启应用。源码构建需要 Rust 工具链（含 Cargo）和本地链接器。已验证 Linux x86_64，Windows 原生扩展仍待实测。

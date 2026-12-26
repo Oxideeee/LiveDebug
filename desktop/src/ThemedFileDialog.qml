@@ -45,12 +45,17 @@ Popup {
         return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes())
     }
 
+    function normalizePath(path) {
+        const p = (path || "").replace(/\\/g, "/")
+        return /^[A-Za-z]:$/.test(p) ? p + "/" : p
+    }
+
     function navigate(dir, pushHist) {
         const exts = (filterItems[filterIndex] && filterItems[filterIndex].exts) ? filterItems[filterIndex].exts : ""
         try {
-            const data = JSON.parse(backend.listDirectory(dir || "", exts))
-            currentDir = data.dir || ""
-            parentDir = data.parent || ""
+            const data = JSON.parse(backend.listDirectory(normalizePath(dir), exts))
+            currentDir = normalizePath(data.dir)
+            parentDir = /^[A-Za-z]:\/$/.test(currentDir) ? "" : normalizePath(data.parent)
             places = data.places || []
             entries = data.entries || []
             selectedIndex = -1
@@ -78,7 +83,8 @@ Popup {
             name = ent.name
         }
         if (!name) return
-        let full = name.startsWith("/") ? name : (currentDir.replace(/\/$/, "") + "/" + name)
+        name = normalizePath(name)
+        let full = /^(?:[A-Za-z]:)?\//.test(name) ? name : (currentDir.replace(/\/$/, "") + "/" + name)
         if (saveMode && defaultSuffix && !full.toLowerCase().endsWith("." + defaultSuffix.toLowerCase())) {
             full += "." + defaultSuffix
         }
@@ -203,7 +209,7 @@ Popup {
                             delegate: Rectangle {
                                 required property var modelData
                                 width: parent.width; height: 30; radius: 6
-                                color: placeMa.containsMouse ? Theme.hover : (dlg.currentDir === modelData.path ? Theme.selBg : "transparent")
+                                color: placeMa.containsMouse ? Theme.hover : (dlg.currentDir === dlg.normalizePath(modelData.path) ? Theme.selBg : "transparent")
                                 Row {
                                     anchors { fill: parent; leftMargin: 8; rightMargin: 6 }
                                     spacing: 6

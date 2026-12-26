@@ -122,9 +122,10 @@ QtObject {
         return config["last_dir_" + kind] || config.last_dir || ""
     }
     function rememberDir(kind, filePath, backend) {
-        const i = filePath.lastIndexOf("/")
+        const path = filePath.replace(/\\/g, "/")
+        const i = path.lastIndexOf("/")
         if (i < 0) return
-        const dir = filePath.slice(0, i) || "/"
+        const dir = i === 2 && path[1] === ":" ? path.slice(0, 3) : path.slice(0, i) || "/"
         const key = kind ? "last_dir_" + kind : "last_dir"
         if (config[key] === dir && config.last_dir === dir) return
         const patch = {last_dir: dir}

@@ -198,6 +198,14 @@ make desktop               # Uninstall with: make uninstall-desktop
 make app                   # Builds dist/live-debug via PyInstaller
 ```
 
+## Rust / Qt Quick desktop
+
+On Linux with Rust and Qt 6.9 development tools, run `./desktop/run.sh` from the checkout. It builds on first launch and reuses the release binary. Set `LIVEDEBUG_NO_PROBE_RS=1` to omit probe-rs or `LIVEDEBUG_REBUILD=1` to rerun Cargo.
+
+- Use `make desktop-rust` to add **Live Debug (Rust)** to the application menu and `make uninstall-desktop-rust` to remove it.
+- On Linux x86_64, `make bundle-linux` writes a tarball and SHA-256 checksum to `dist/`. Extract it and run `./LiveDebug` or use `./install.sh` (Python 3) for the menu entry. Keep the extracted directory in place. The bundle includes Qt and uses the host C/C++ runtime, display drivers and system services.
+- Windows path handling and Windows/macOS J-Link library lookup are included. Rust desktop packages for Windows and macOS are unavailable. Launch and hardware access on those systems remain untested.
+
 ## Optional Rust acceleration
 
 The standard installation works without Rust. From a full source checkout, use the same Python environment as LiveDebug and restart the app after installation. Building from source requires Rust, Cargo and a native linker. The extension has been tested on Linux x86_64. Windows verification is pending.

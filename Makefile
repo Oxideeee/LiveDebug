@@ -27,3 +27,14 @@ uninstall-desktop:
 	rm -f ~/.local/share/icons/hicolor/256x256/apps/live-debug.png
 	rm -f ~/.local/share/icons/hicolor/scalable/apps/live-debug.svg
 	@echo "已从应用菜单移除。"
+
+.PHONY: desktop-rust uninstall-desktop-rust bundle-linux
+
+desktop-rust:
+	python3 desktop/install_desktop.py
+
+uninstall-desktop-rust:
+	python3 desktop/install_desktop.py --uninstall
+
+bundle-linux:
+	bash desktop/package_linux.sh

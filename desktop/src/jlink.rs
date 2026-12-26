@@ -73,12 +73,57 @@ impl Default for JLinkConnectInfo {
     }
 }
 
-fn load_jlink_library() -> Result<Library, String> {
-    let candidates = [
+fn jlink_library_candidates() -> &'static [&'static str] {
+    #[cfg(windows)]
+    return &[
+        "JLink_x64.dll",
+        "C:/Program Files/SEGGER/JLink*/JLink_x64.dll",
+        "C:/Program Files (x86)/SEGGER/JLink*/JLinkARM.dll",
+        "JLinkARM.dll",
+    ];
+    #[cfg(target_os = "macos")]
+    return &[
+        "/Applications/SEGGER/JLink/libjlinkarm.dylib",
+        "libjlinkarm.dylib",
+    ];
+    #[cfg(not(any(windows, target_os = "macos")))]
+    &[
         "/opt/SEGGER/JLink/libjlinkarm.so",
         "/usr/lib/libjlinkarm.so",
         "libjlinkarm.so",
-    ];
+    ]
+}
+
+#[test]
+fn jlink_library_search_order() {
+    let paths = jlink_library_candidates();
+    #[cfg(target_os = "linux")]
+    assert_eq!(paths[0], "/opt/SEGGER/JLink/libjlinkarm.so");
+    #[cfg(windows)]
+    assert_eq!(paths[0], "JLink_x64.dll");
+    #[cfg(target_os = "macos")]
+    assert_eq!(paths[0], "/Applications/SEGGER/JLink/libjlinkarm.dylib");
+    assert!(!paths.last().unwrap().contains('/'));
+}
+
+fn load_jlink_library() -> Result<Library, String> {
+    let candidates = jlink_library_candidates();
+    #[cfg(windows)]
+    let candidates = candidates.iter().flat_map(|&pattern| {
+        let Some((root, dll)) = pattern.split_once("/JLink*/") else {
+            return vec![std::path::PathBuf::from(pattern)];
+        };
+        let mut paths: Vec<_> = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("JLink"))
+            .map(|entry| entry.path().join(dll))
+            .filter(|path| path.is_file())
+            .collect();
+        paths.sort_unstable_by(|a, b| b.cmp(a));
+        paths
+    });
     let mut last_err = String::new();
     for path in candidates {
         match unsafe { Library::new(path) } {
