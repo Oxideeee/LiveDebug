@@ -49,6 +49,7 @@ enum Command {
     Op(ProbeOp),
 }
 pub struct Stream {
+    pub(crate) startup: Option<crate::probes::Startup>,
     pub frames: Receiver<Frame>,
     hss: std::sync::Arc<std::sync::atomic::AtomicBool>,
     commands: std::sync::Arc<Sender<Command>>,
@@ -409,6 +410,7 @@ impl Stream {
             }
         });
         Self {
+            startup: None,
             frames,
             hss,
             commands: commands.into(),
@@ -568,6 +570,7 @@ impl Stream {
 }
 impl Drop for Stream {
     fn drop(&mut self) {
+        self.startup.take(); // Cancel pending managed server launches before joining.
         // If MCU was halted by pause, resume cleanly before releasing probe (HANDOVER §2.3).
         if self.hardware && self.paused {
             let _ = self.resume();

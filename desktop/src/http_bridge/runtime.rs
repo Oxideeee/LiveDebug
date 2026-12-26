@@ -455,7 +455,16 @@ impl Runtime {
                     ctx["poll"].as_f64().unwrap_or(1.),
                     ctx["adaptive"] == true,
                     false,
-                );
+                ).and_then(|names| loop {
+                    if !valid.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        break Err("connect cancelled".into());
+                    }
+                    match new.probe_startup().as_str() {
+                        "pending" => std::thread::sleep(std::time::Duration::from_millis(10)),
+                        "" => break Ok(names),
+                        error => break Err(error.to_owned()),
+                    }
+                });
                 let _ = tx.send(Box::new(move |rt, r| {
                     rt.control_busy = false;
                     let out = match result {

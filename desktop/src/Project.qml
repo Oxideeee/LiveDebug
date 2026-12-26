@@ -139,8 +139,13 @@ ApplicationWindow {
     property var liveSymbols: data.symbols
     property string targetElf: profile.target?.elf || ""
     property string targetDevice: profile.target?.device || "STM32F407IG"
-    property string targetProbe: "jlink"
-    property string targetSerial: ""
+    property string targetProbe: {
+        const id = data.monitorMode ? data.monitorMode.split(":")[0] : profile.target?.mock ? "mock" : profile.target?.probe || "jlink"
+        return ({"demo":"mock", "cmsis_dap":"cmsis-dap", "gdb_server":"gdb", "probe_rs":"probe-rs"})[id] || id
+    }
+    property string targetSerial: data.monitorMode?.includes(":")
+        ? data.monitorMode.slice(data.monitorMode.indexOf(":") + 1)
+        : String(profile.target?.probe_serial || profile.target?.probe_target || "")
     property int targetSpeedKhz: 4000
     property real targetPollMs: 0.5
     property bool adaptivePollPace: true
@@ -181,26 +186,13 @@ ApplicationWindow {
             root.notice = "更新监视列表失败 · " + res.error
         }
     }
+    function targetMode() {
+        if (targetProbe === "mock") return "demo"
+        const address = targetSerial.trim() || (targetProbe === "gdb" ? "127.0.0.1:3333" : "")
+        return targetProbe + ":" + address
+    }
     function connectInPlaceNow(autoRun, resetAfter) {
-        let mode = "demo"
-        if (root.targetProbe !== "mock") {
-            let sn = root.targetSerial.trim()
-            if (!sn) {
-                try {
-                    const probes = JSON.parse(root.recording.discoverProbes())
-                    if (probes.length > 0 && probes[0].serial) {
-                        sn = probes[0].serial
-                        root.targetSerial = sn
-                    }
-                } catch (e) {}
-            }
-            if (!sn) {
-                root.notice = "未检测到 USB J-Link，请在目标配置中切换模拟模式或输入序列号"
-                targetPopover.open()
-                return false
-            }
-            mode = "jlink:" + sn
-        }
+        const mode = targetMode()
         root.recording.setRetention(
             Number(Theme.config.exact_cache_s || 300),
             !!Theme.config.archive_compress
@@ -217,11 +209,8 @@ ApplicationWindow {
         )
         if (!res.ok) {
             root.notice = "连接失败 · " + (res.error || "未知错误")
+            if (targetProbe === "jlink" && !targetSerial.trim()) targetPopover.open()
             return false
-        }
-        if (resetAfter && mode !== "demo") {
-            const rerr = root.recording.resetTarget(false)
-            if (rerr) root.appendLog("复位提示: " + rerr)
         }
         aiVisible=false
         topbarRow.hardwarePaused = false
@@ -233,11 +222,41 @@ ApplicationWindow {
         root.followLatest()
         ++root.channelEpoch
         root.bumpAllTicks()
+        connectionCheck.mode = mode
+        connectionCheck.resetAfter = resetAfter
+        return finishAttach()
+    }
+    Timer {
+        id: connectionCheck
+        property string mode
+        property bool resetAfter
+        interval: 50
+        onTriggered: root.finishAttach()
+    }
+    function finishAttach() {
+        const status = recording.probeStartup()
+        if (status === "pending") {
+            root.notice = "正在连接探针…"
+            connectionCheck.restart()
+            return true
+        }
+        if (status) {
+            disconnectInPlaceNow()
+            root.notice = "连接失败 · " + status
+            return false
+        }
+        const mode = connectionCheck.mode
+        const resetAfter = connectionCheck.resetAfter
+        if (resetAfter && mode !== "demo") {
+            const rerr = root.recording.resetTarget(false)
+            if (rerr) root.appendLog("复位提示: " + rerr)
+        }
         const tag = mode === "demo" ? "Mock" : (resetAfter ? "Reset" : "Attach")
-        root.notice = "已连接 · " + tag + (autoRun ? "" : "（点击 ▶ 运行 开始采集）")
+        root.notice = "已连接 · " + tag + (root.collecting ? "" : "（点击 ▶ 运行 开始采集）")
         return true
     }
     function disconnectInPlaceNow() {
+        connectionCheck.stop()
         recording.guiBridgeEmergencyStop()
         aiHasChannels=false
         aiVisible=false
@@ -734,11 +753,11 @@ ApplicationWindow {
         case "ld_probe_control":
             if (a.action==="connect") {
                 const ctx=JSON.parse(buildLiveProjectJson())
-                return Object.assign(ctx,{mode:targetProbe==="mock" ? "demo" : "jlink:"+targetSerial,speed:targetSpeedKhz,poll:targetPollMs,adaptive:adaptivePollPace,prefer_hss:Theme.config.prefer_hss!==false})
+                return Object.assign(ctx,{mode:root.targetMode(),speed:targetSpeedKhz,poll:targetPollMs,adaptive:adaptivePollPace,prefer_hss:Theme.config.prefer_hss!==false})
             }
             // fall through
         case "ld_get_state":
-            return {watch:watches,windows:aiWindows(),device:targetDevice,elf:targetElf,elf_path:targetElf,probe:isHardware?"jlink":connected?"mock":targetProbe,symbol_count:liveSymbols.length}
+            return {watch:watches,windows:aiWindows(),device:targetDevice,elf:targetElf,elf_path:targetElf,probe:connected&&!isHardware?"mock":targetProbe,symbol_count:liveSymbols.length}
         case "ld_search_symbols": case "ld_get_code_location":
             return {symbols:liveSymbols,source:projectSource,profile:{target:{elf:targetElf}}}
         case "ld_diagnose_fault": case "ld_read_svd": {
@@ -1935,13 +1954,14 @@ ApplicationWindow {
         }
         footer: Item { visible: false; height: 0 }
         function refreshProbes() {
-            detectedProbes = JSON.parse(root.recording.discoverProbes())
-            if (detectedProbes.length > 0) {
-                if (!probeSerial.text.trim()) probeSerial.text = detectedProbes[0].serial || ""
-                backendChoice.currentIndex = 1
-            } else {
-                backendChoice.currentIndex = 0
-            }
+            root.recording.discoverProbes(json => {
+                detectedProbes = JSON.parse(json)
+                if (detectedProbes.length > 0) selectProbe(detectedProbes[0])
+            })
+        }
+        function selectProbe(p) {
+            backendChoice.currentIndex = Math.max(1, backendChoice.drivers.indexOf(p.driver))
+            probeSerial.text = p.mode.slice(p.mode.indexOf(":") + 1)
         }
         contentItem: ColumnLayout {
             spacing: 12
@@ -1962,21 +1982,23 @@ ApplicationWindow {
             ThemedComboBox {
                 id: backendChoice
                 Layout.fillWidth: true
-                model: ["模拟采集 (Demo)", "J-Link · SWD 实机连接"]
+                readonly property var drivers: ["demo", "jlink", "stlink", "cmsis-dap", "openocd", "pyocd", "gdb", "probe-rs", "multi"]
+                model: drivers
+                onActivated: probeSerial.text = ""
             }
             RowLayout {
-                visible: backendChoice.currentIndex === 1
+                visible: backendChoice.currentIndex > 0
                 Layout.fillWidth: true
                 ThemedComboBox {
                     id: detectedProbeBox
                     Layout.fillWidth: true
                     model: monitorDialog.detectedProbes.length > 0
                         ? monitorDialog.detectedProbes.map(p => p.label)
-                        : ["未检测到 USB J-Link（可手动输入序列号）"]
+                        : ["未检测到 USB 探针（可手动输入）"]
                     enabled: monitorDialog.detectedProbes.length > 0
                     onActivated: i => {
                         const p = monitorDialog.detectedProbes[i]
-                        if (p && p.serial) probeSerial.text = p.serial
+                        if (p) monitorDialog.selectProbe(p)
                     }
                 }
                 PillButton {
@@ -1986,19 +2008,18 @@ ApplicationWindow {
                 }
             }
             Label {
-                visible: backendChoice.currentIndex === 1
+                visible: backendChoice.currentIndex > 0
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 color: Theme.muted
                 font.pixelSize: 12
-                text: "已支持自动发现 J-Link 并合并相邻 SRAM 块高速采样。请确认目标板与 ELF 一致，且探针未被其他程序占用。"
+                text: "请确认目标板与 ELF 一致，且探针未被其他程序占用。"
             }
             ThemedTextField {
                 id: probeSerial
                 Layout.fillWidth: true
-                visible: backendChoice.currentIndex === 1
-                placeholderText: "J-Link USB 序列号"
-                validator: RegularExpressionValidator { regularExpression: /[0-9]{1,12}/ }
+                visible: backendChoice.currentIndex > 0
+                placeholderText: "序列号、host:port 或路由规则"
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -2008,13 +2029,13 @@ ApplicationWindow {
                     compact: true
                     variant: "primary"
                     text: backendChoice.currentIndex === 0 ? "启动模拟" : "连接探针"
-                    enabled: backendChoice.currentIndex === 0 || (probeSerial.acceptableInput && Number(probeSerial.text)>0 && Number(probeSerial.text)<=4294967295)
+                    enabled: backendChoice.currentIndex !== 1 || (probeSerial.acceptableInput && Number(probeSerial.text)>0 && Number(probeSerial.text)<=4294967295)
                     onClicked: monitorDialog.accept()
                 }
             }
         }
         onOpened: refreshProbes()
-        onAccepted: root.launchMonitor(backendChoice.currentIndex === 0 ? "demo" : "jlink:"+probeSerial.text)
+        onAccepted: root.launchMonitor(backendChoice.currentIndex === 0 ? "demo" : backendChoice.currentText + ":" + probeSerial.text.trim())
     }
     function buildSaveSnapshotJson() {
         return JSON.stringify({

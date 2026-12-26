@@ -834,9 +834,10 @@ pub fn launch_session(snapshot: &str, edits: &str, mode: &str, smoke: bool) -> R
         format!("--replay={csv}")
     } else {
         let plan = crate::watch::Plan::project(&load_profile(&source, profile.clone(), None)?)?;
-        if mode != "demo" {
-            let serial = mode.strip_prefix("jlink:").ok_or("不支持的采集方式")?;
+        if let Some(serial) = mode.strip_prefix("jlink:") {
             crate::jlink::validate(&plan, serial)?;
+        } else if !matches!(mode, "demo" | "mock") {
+            crate::probes::validate(mode)?;
         }
         format!("--monitor={mode}")
     };

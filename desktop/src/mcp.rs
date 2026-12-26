@@ -33,7 +33,7 @@ fn tools(active: bool) -> Value {
         {"name":"ld_eval_shadow","description":"安全影子计算引擎：求值信号发生器(const/sine/square/triangle/step/chirp)、LQR 矩阵控制律或 MLP 策略，带硬限幅，不写入目标内存","inputSchema":{"type":"object","additionalProperties":true,"properties":{
             "mode":{"type":"string","enum":["signal","lqr","mlp"],"default":"signal"}
         }}},
-        {"name":"ld_discover_probes","description":"扫描本机已连接的 USB 调试探针（SEGGER J-Link 及可选 probe-rs 探针，只读不占用）","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}},
+        {"name":"ld_discover_probes","description":"扫描本机已连接的 USB 调试探针（J-Link、ST-Link、CMSIS-DAP 及可选 probe-rs 探针，只读不占用）","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}},
         {"name":"ld_read_memory","description":"只读查看指定地址段的内存十六进制与 ASCII 转储（模拟模式，支持 8/16/32-bit LE）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "base_addr":{"type":["integer","string"],"default":536870912},
             "page_size":{"type":"integer","minimum":16,"maximum":4096,"default":256},
@@ -283,7 +283,7 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
         Ok(crate::ai_engine::eval_shadow(a))
     } else if p["name"] == "ld_discover_probes" {
         let probes: Value =
-            serde_json::from_str(&crate::jlink::discover_probes()).unwrap_or_else(|_| json!([]));
+            serde_json::from_str(&crate::probes::discover_probes()).unwrap_or_else(|_| json!([]));
         Ok(json!({
             "ok": true,
             "count": probes.as_array().map_or(0, Vec::len),

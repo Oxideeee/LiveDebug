@@ -552,7 +552,7 @@ impl Recording {
                 },
             )?
         } else {
-            return Err(format!("暂不支持的探针模式: {mode}"));
+            crate::probes::connect(mode, plan, slot.clone(), speed_khz, poll_ms, auto_run)?
         };
         self.reset_shared_t();
         self.channels = raw_names
@@ -1046,6 +1046,16 @@ impl Recording {
     }
     pub fn live(&self) -> bool {
         self.stream.is_some()
+    }
+    pub fn probe_startup(&self) -> String {
+        let Some(state) = self.stream.as_ref().and_then(|s| s.startup.as_ref()) else {
+            return String::new();
+        };
+        match state.get() {
+            None => "pending".into(),
+            Some(Ok(())) => String::new(),
+            Some(Err(e)) => e.clone(),
+        }
     }
     pub fn is_hardware(&self) -> bool {
         self.stream.as_ref().is_some_and(|s| s.hardware)

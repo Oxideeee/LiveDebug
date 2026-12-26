@@ -107,8 +107,15 @@ public:
     Q_INVOKABLE QString diagnoseLiveFault(const QString &source, const QString &elfRaw, const QString &device, const QString &scenario, bool allowHalt) const {
         return text(data.diagnose_live_fault(source.toStdString(), elfRaw.toStdString(), device.toStdString(), scenario.toStdString(), allowHalt));
     }
-    Q_INVOKABLE QString discoverProbes() const {
-        return text(discover_probes());
+    Q_INVOKABLE void discoverProbes(QJSValue callback) {
+        auto *watcher = new QFutureWatcher<QString>(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [watcher, callback]() mutable {
+            if (callback.isCallable()) callback.call({QJSValue(watcher->result())});
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([] {
+            return text(discover_probes());
+        }));
     }
     Q_INVOKABLE QString appVersionInfo() const {
         return text(version_summary_json());
@@ -265,6 +272,7 @@ public:
             }
         }));
     }
+    Q_INVOKABLE QString probeStartup() const { return text(data.probe_startup()); }
     Q_INVOKABLE bool isHardware() const { return data.is_hardware(); }
     Q_INVOKABLE bool isPaused() const { return data.paused(); }
     Q_INVOKABLE QString setPaused(bool paused) {

@@ -38,14 +38,16 @@ Popup {
     property bool syncingRate: false
     property bool syncingProbe: false
 
-    readonly property var probeIds: ["jlink", "stlink", "cmsis-dap", "openocd", "pyocd", "gdb", "mock"]
+    readonly property var probeIds: ["jlink", "stlink", "cmsis-dap", "openocd", "pyocd", "gdb", "probe-rs", "multi", "mock"]
     readonly property var probeLabels: [
         "SEGGER J-Link",
-        "ST-Link (probe-rs / OpenOCD)",
+        "ST-Link",
         "CMSIS-DAP / DAPLink",
-        "OpenOCD (SWD / GDB)",
+        "OpenOCD (TCL)",
         "PyOCD",
         "GDB Server (TCP)",
+        "probe-rs",
+        "多探针路由",
         "离线模拟 (Mock)"
     ]
     readonly property var devicePresets: [
@@ -60,13 +62,21 @@ Popup {
         presetNames = Object.keys(map).sort()
     }
 
+    function selectProbe(p) {
+        if (!p || !probeIds.includes(p.driver)) return
+        syncingProbe = true
+        lastHwProbe = p.driver
+        probeBox.currentIndex = probeIds.indexOf(p.driver)
+        mockChk.checked = false
+        serialEdit.text = p.mode.slice(p.mode.indexOf(":") + 1)
+        syncingProbe = false
+    }
     function scanProbes() {
-        try {
-            detectedProbes = JSON.parse(backend.discoverProbes())
-            if (detectedProbes.length > 0 && !serialEdit.text.trim()) {
-                serialEdit.text = detectedProbes[0].serial || ""
-            }
-        } catch (e) { detectedProbes = [] }
+        backend.discoverProbes(json => {
+            if (!dlg.visible) return
+            detectedProbes = JSON.parse(json)
+            selectProbe(detectedProbes[0])
+        })
     }
 
     onOpened: {
@@ -90,7 +100,7 @@ Popup {
         reloadPresetList()
         presetBox.currentIndex = 0
         try { recentList = backend.recent("list", "") } catch (e) { recentList = [] }
-        scanProbes()
+        detectedProbes = []
     }
 
     background: Rectangle {
@@ -346,6 +356,7 @@ Popup {
                             if (dlg.syncingProbe) return
                             dlg.syncingProbe = true
                             const pid = dlg.probeIds[i] || "jlink"
+                            if (pid !== "mock" && pid !== dlg.lastHwProbe) serialEdit.text = ""
                             if (pid !== "mock") dlg.lastHwProbe = pid
                             mockChk.checked = (pid === "mock")
                             dlg.syncingProbe = false
@@ -354,14 +365,7 @@ Popup {
                     PillButton {
                         compact: true; variant: "ghost"; text: "扫描"
                         ToolTip.visible: hovered; ToolTip.text: "扫描本机已连接的 USB 调试探针"
-                        onClicked: {
-                            dlg.scanProbes()
-                            if (dlg.detectedProbes.length > 0) {
-                                probeBox.currentIndex = 0
-                                mockChk.checked = false
-                                serialEdit.text = dlg.detectedProbes[0].serial || ""
-                            }
-                        }
+                        onClicked: dlg.scanProbes()
                     }
                 }
 
@@ -374,13 +378,15 @@ Popup {
                         id: serialEdit
                         Layout.fillWidth: true
                         enabled: !mockChk.checked
-                        placeholderText: "可选: 探针序列号 (留空自动)"
+                        placeholderText: ["gdb", "openocd"].includes(dlg.probeIds[probeBox.currentIndex])
+                            ? "host:port（留空自动）" : dlg.probeIds[probeBox.currentIndex] === "multi"
+                            ? "gdb:localhost:3333|openocd:localhost:6666" : "探针序列号（留空自动）"
                     }
                     ThemedComboBox {
                         visible: dlg.detectedProbes.length > 1 && !mockChk.checked
                         Layout.preferredWidth: 160
                         model: dlg.detectedProbes.map(p => p.label)
-                        onActivated: i => { if (dlg.detectedProbes[i]) serialEdit.text = dlg.detectedProbes[i].serial || "" }
+                        onActivated: i => dlg.selectProbe(dlg.detectedProbes[i])
                     }
                 }
 

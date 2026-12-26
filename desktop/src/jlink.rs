@@ -105,9 +105,11 @@ pub fn discover_probes() -> String {
     }
     if let Ok(lib) = load_jlink_library() {
         unsafe {
-            if let Ok(get_list) = lib.get::<unsafe extern "C" fn(i32, *mut JLinkConnectInfo, i32) -> i32>(
-                b"JLINKARM_EMU_GetList",
-            ) {
+            if let Ok(get_list) = lib
+                .get::<unsafe extern "C" fn(i32, *mut JLinkConnectInfo, i32) -> i32>(
+                    b"JLINKARM_EMU_GetList",
+                )
+            {
                 let mut infos = [JLinkConnectInfo::default(); 16];
                 let count = get_list(1, infos.as_mut_ptr(), infos.len() as i32);
                 if count > 0 {
@@ -137,19 +139,6 @@ pub fn discover_probes() -> String {
                     }
                 }
             }
-        }
-    }
-    #[cfg(feature = "probe-rs")]
-    {
-        for p in probe_rs::probe::list::Lister::new().list_all() {
-            let serial = p.serial_number.unwrap_or_default();
-            let id = format!("{:04x}:{:04x}:{}", p.vendor_id, p.product_id, serial);
-            probes.push(json!({
-                "driver": "probe-rs",
-                "serial": serial,
-                "mode": id,
-                "label": format!("{} ({:04X}:{:04X})", p.identifier, p.vendor_id, p.product_id),
-            }));
         }
     }
     json!(probes).to_string()
@@ -376,6 +365,71 @@ impl Link {
     }
 }
 
+fn resolve_serial(serial: &str) -> Result<u32, String> {
+    let trimmed = serial.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        let probes: serde_json::Value =
+            serde_json::from_str(&discover_probes()).unwrap_or_default();
+        if let Some(sn) = probes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|p| p["serial"].as_str()?.trim().parse::<u32>().ok())
+            .filter(|&s| s > 0)
+        {
+            return Ok(sn);
+        }
+        return Err("未检测到 USB J-Link，请在目标配置中切换模拟模式或输入序列号".into());
+    }
+    trimmed
+        .parse::<u32>()
+        .ok()
+        .filter(|&s| s > 0)
+        .ok_or_else(|| "需要有效的 J-Link USB 序列号".to_owned())
+}
+
+pub(crate) fn routed(
+    serial: &str,
+    device: &str,
+    speed: u32,
+) -> Result<crate::probes::Driver, String> {
+    let sn = resolve_serial(serial)?;
+    if ACTIVE_JLINK_SERIAL.load(Ordering::Relaxed) != 0 {
+        return Err("J-Link 已被占用".into());
+    }
+    Ok(Box::new(Link::open(sn, &sanitize_device(device), speed)?))
+}
+impl Link {
+    fn routed_op<T>(
+        &self,
+        op: impl FnOnce(std::sync::mpsc::Sender<Result<T, String>>) -> ProbeOp,
+    ) -> Result<T, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.handle_op(op(tx));
+        rx.recv().map_err(|e| e.to_string())?
+    }
+}
+impl crate::probes::Backend for Link {
+    fn read(&mut self, a: u32, b: &mut [u8]) -> Result<(), String> {
+        self.read_exact(a, b)
+    }
+    fn write(&mut self, a: u32, b: &[u8]) -> Result<(), String> {
+        self.write_exact(a, b)
+    }
+    fn halt(&mut self) -> Result<(), String> {
+        self.routed_op(|reply| ProbeOp::Halt { reply })
+    }
+    fn resume(&mut self) -> Result<(), String> {
+        self.routed_op(|reply| ProbeOp::Resume { reply })
+    }
+    fn reset(&mut self, halt: bool) -> Result<(), String> {
+        self.routed_op(|reply| ProbeOp::Reset { halt, reply })
+    }
+    fn registers(&mut self) -> Result<Vec<(String, u32)>, String> {
+        self.routed_op(|reply| ProbeOp::ReadCoreRegs { reply })
+    }
+}
+
 pub fn validate(plan: &Plan, serial: &str) -> Result<u32, String> {
     plan.validate_swd()?;
     serial
@@ -401,13 +455,7 @@ pub fn connect_dynamic(
     plan_slot: Arc<PlanSlot>,
     cfg: DynamicConfig<'_>,
 ) -> Result<Stream, String> {
-    let sn = cfg
-        .serial
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|s| *s > 0)
-        .ok_or_else(|| "需要有效的 J-Link USB 序列号".to_owned())?;
+    let sn = resolve_serial(cfg.serial)?;
     let dev = sanitize_device(cfg.device);
     let khz = cfg.speed_khz.clamp(100, 50000);
     // Open synchronously before returning so connection errors surface immediately in the UI.

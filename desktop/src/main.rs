@@ -16,7 +16,8 @@ use http_bridge::{
     gui_bridge_reply, gui_bridge_set_write, gui_bridge_start, gui_bridge_status, gui_bridge_stop,
 };
 mod jlink;
-use jlink::discover_probes;
+mod probes;
+use probes::discover_probes;
 mod layout;
 mod mcp;
 mod memory;
@@ -156,6 +157,7 @@ mod ffi {
             decimals: u32,
         ) -> Result<u64>;
         fn export_history_csv(&self, path: &str) -> Result<u64>;
+        fn probe_startup(&self) -> String;
         fn is_hardware(&self) -> bool;
         fn paused(&self) -> bool;
         fn set_paused(&mut self, paused: bool) -> Result<()>;
@@ -239,7 +241,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 path = Some(a.clone());
             }
         }
-        let path = path.ok_or("usage: livedebug-quick --http=PORT [--monitor=demo|jlink:SERIAL] project.livedebug|image.elf")?;
+        let path = path.ok_or("usage: livedebug-quick --http=PORT [--monitor=MODE] project.livedebug|image.elf")?;
         let mut code = mcp::Code::default();
         let data = project::load_indexed(std::path::Path::new(&path), Some(&mut code))
             .map_err(|e| e.to_string())?;
@@ -254,12 +256,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 w["addr"] = serde_json::json!(format!("0x{:08X}", r.address));
             }
-            let recording = match mode.as_str() {
-                "demo" => plan.demo(),
-                s if s.starts_with("jlink:") => jlink::monitor(plan, &s[6..])?,
-                _ => return Err("expected demo or jlink:SERIAL".into()),
-            };
-            Some(mcp::Live::start(recording.into_stream(), mode == "demo"))
+            let recording = probes::monitor(&mode, plan)?;
+            Some(mcp::Live::start(recording.into_stream(), mode == "demo" || mode == "mock"))
         } else {
             None
         };
@@ -276,7 +274,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (mode,path)=match args.as_slice(){
             [flag,path] if flag=="--mcp" => (None,path),
             [flag,opt,path] if flag=="--mcp" && opt.to_string_lossy().starts_with("--monitor=") => (Some(opt.to_string_lossy()[10..].to_owned()),path),
-            _=>return Err("usage: livedebug-quick --mcp [--monitor=demo|jlink:SERIAL] project.livedebug|image.elf".into())
+            _=>return Err("usage: livedebug-quick --mcp [--monitor=MODE] project.livedebug|image.elf".into())
         };
         if path.to_string_lossy().starts_with("--") {
             return Err("missing project".into());
@@ -302,12 +300,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     w["enum_map"] = map.clone();
                 }
             }
-            let recording = match mode.as_str() {
-                "demo" => plan.demo(),
-                s if s.starts_with("jlink:") => jlink::monitor(plan, &s[6..])?,
-                _ => return Err("expected demo or jlink:SERIAL".into()),
-            };
-            Some(mcp::Live::start(recording.into_stream(), mode == "demo"))
+            let recording = probes::monitor(&mode, plan)?;
+            Some(mcp::Live::start(recording.into_stream(), mode == "demo" || mode == "mock"))
         } else {
             None
         };
@@ -382,7 +376,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     match monitor.as_deref().unwrap() {
                         // A workspace launched from the CLI needs the same swappable watch plan
                         // as an in-place connection when the GUI or an AI client edits watches.
-                        mode if workspace && (mode == "demo" || mode.starts_with("jlink:")) => {
+                        mode if workspace && (mode == "demo" || mode == "mock" || probes::validate(mode).is_ok()) => {
                             if let Some(serial) = mode.strip_prefix("jlink:") {
                                 jlink::validate(&watch::Plan::project(&data)?, serial)?;
                             }
@@ -392,7 +386,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             rec.set_prefer_hss(
                                 cfg["config"]["prefer_hss"].as_bool().unwrap_or(true),
                             );
-                            let poll = if mode == "demo" {
+                            let poll = if mode == "demo" || mode == "mock" {
                                 1.0
                             } else {
                                 cfg["config"]["default_poll_ms"].as_f64().unwrap_or(0.5)
@@ -400,9 +394,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             rec.connect_in_place(mode, &data, 4000, poll, true, true)?;
                             rec
                         }
-                        "demo" => watch::Plan::project(&data)?.demo(),
-                        s if s.starts_with("jlink:") => {
-                            jlink::monitor(watch::Plan::project(&data)?, &s[6..])?
+                        mode if matches!(mode, "demo" | "mock") || probes::validate(mode).is_ok() => {
+                            probes::monitor(mode, watch::Plan::project(&data)?)?
                         }
                         #[cfg(feature = "probe-rs")]
                         id if id.contains(':') => {
@@ -411,7 +404,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Recording::streaming(names, stream)
                         }
                         _ => {
-                            return Err("expected demo, jlink:SERIAL or probe VID:PID:SERIAL".into())
+                            return Err("需要 demo、mock 或 驱动:目标（jlink/stlink/cmsis-dap/openocd/pyocd/gdb/probe-rs/multi）".into())
                         }
                     }
                 };
@@ -429,6 +422,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             recording.set_retention(secs, comp);
                         }
                         recording.bind_arrays(watches);
+                        if let Some(mode) = monitor.as_deref() {
+                            input["monitorMode"] = serde_json::json!(mode);
+                        }
                     }
                     if let Some((file, warning)) = replay_info {
                         input["replayFile"] = serde_json::json!(file);
