@@ -390,7 +390,10 @@ mod tests {
                     .len(),
                 18
             );
-            assert_eq!(state()["watch_count"], 0);
+            let initial = state();
+            assert_eq!(initial["watch_count"], 0);
+            assert_eq!(initial["sampling_quality"]["queue_drops"], 0);
+            assert_eq!(initial["sampling_quality"]["events"], json!([]));
             let batch = cmd(
                 "ld_batch",
                 json!({"commands":[{"command":"ld_manage_watch","args":{"action":"add","name":"x"}},{"command":"ld_manage_window","args":{"action":"spawn","kind":"wave"}}]}),

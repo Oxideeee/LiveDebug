@@ -61,11 +61,11 @@ impl Live {
                 };
                 let mut f = state.frame.lock().unwrap();
                 match result {
-                    Ok((0, _, _)) => f.stopped = true,
-                    Ok((generation, _, _)) if stream.running && generation != stream.generation => {
+                    Ok((0, _, _, _)) => f.stopped = true,
+                    Ok((generation, _, _, _)) if stream.running && generation != stream.generation => {
                         continue
                     }
-                    Ok((_, t, values)) => {
+                    Ok((_, t, values, _)) => {
                         if f.stopped {
                             // The producer resets its clock on restart. Don't join unrelated FFT windows.
                             *f = Frame::default();

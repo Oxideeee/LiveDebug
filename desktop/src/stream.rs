@@ -6,7 +6,19 @@ use std::{
 
 pub(crate) mod injection;
 
-pub type Frame = Result<(u64, f64, Vec<f64>), String>;
+/// Clock and queue evidence travel with the sample so a queued frame cannot be
+/// reclassified after a pace change, HSS fallback or pause.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timing {
+    pub hss: bool,
+    pub target_ms: f64,
+    pub boundary: bool,
+    pub overflow_total: u64,
+}
+
+pub(crate) const FRAME_QUEUE_CAPACITY: usize = 16384;
+
+pub type Frame = Result<(u64, f64, Vec<f64>, Timing), String>;
 
 pub enum ProbeOp {
     ReadMem {
@@ -82,6 +94,7 @@ impl Release {
 pub struct Stream {
     pub(crate) startup: Option<crate::probes::Startup>,
     pub frames: Receiver<Frame>,
+    overflows: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) points: injection::Points,
     hss: std::sync::Arc<std::sync::atomic::AtomicBool>,
     commands: std::sync::Arc<Sender<Command>>,
@@ -316,8 +329,11 @@ impl Stream {
         let shutdown = std::sync::Arc::new(std::sync::OnceLock::<Shutdown>::new());
         let closing = shutdown.clone();
         let (commands, control) = mpsc::channel::<Command>();
-        let (tx, frames) = mpsc::sync_channel(16384);
+        let (tx, frames) = mpsc::sync_channel(FRAME_QUEUE_CAPACITY);
+        let overflows = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let lost = overflows.clone();
         let worker = thread::spawn(move || {
+            let mut timing = Timing::default();
             let mut sampler = match init(active) {
                 Ok(s) => s,
                 Err(e) => {
@@ -367,6 +383,7 @@ impl Stream {
                             | Command::StopAndConfirm
                     ) {
                         pending.clear();
+                        timing.boundary = true;
                         writes.invalidate();
                     }
                     if !matches!(
@@ -422,11 +439,12 @@ impl Stream {
                             paused = false;
                             writes.resume();
                             paused_at = None;
-                            if tx.send(Ok((0, 0., vec![]))).is_err() {
+                            if tx.send(Ok((0, 0., vec![], timing))).is_err() {
                                 break 'outer;
                             }
                         }
                         Command::Pause => {
+                            timing.boundary = true;
                             sampler.interrupt(false);
                             if !paused {
                                 writes.pause();
@@ -459,9 +477,16 @@ impl Stream {
                 }
                 while let Some((ts, y)) = pending.pop_front() {
                     let ts = last.map_or(ts, |prev| ts.max(prev));
-                    match tx.try_send(Ok((generation, ts, y))) {
-                        Ok(()) => last = Some(ts),
-                        Err(mpsc::TrySendError::Full(Ok((_, _, y)))) => {
+                    // HSS batches are retried on backpressure. Queue saturation
+                    // here is not evidence of lost samples.
+                    timing.hss = true;
+                    timing.target_ms = 0.;
+                    match tx.try_send(Ok((generation, ts, y, timing))) {
+                        Ok(()) => {
+                            timing.boundary = false;
+                            last = Some(ts);
+                        }
+                        Err(mpsc::TrySendError::Full(Ok((_, _, y, _)))) => {
                             pending.push_front((ts, y));
                             poll_due = Instant::now() + Duration::from_millis(1);
                             continue 'outer;
@@ -497,10 +522,15 @@ impl Stream {
                         let stamped = last.map_or(ts, |prev| ts.max(prev + 1e-6));
                         last = Some(stamped);
                         // Preserve bounded, non-blocking delivery for a slow UI.
-                        if let Err(mpsc::TrySendError::Disconnected(_)) =
-                            tx.try_send(Ok((generation, stamped, y)))
-                        {
-                            break;
+                        timing.hss = false;
+                        timing.target_ms = if paced { poll_ms } else { 0. };
+                        match tx.try_send(Ok((generation, stamped, y, timing))) {
+                            Ok(()) => timing.boundary = false,
+                            Err(mpsc::TrySendError::Full(_)) => {
+                                timing.overflow_total += 1;
+                                lost.store(timing.overflow_total, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            Err(mpsc::TrySendError::Disconnected(_)) => break,
                         }
                         if paced && poll_ms > 0.0 {
                             poll_due = iter_start + Duration::from_secs_f64(poll_ms / 1000.);
@@ -517,6 +547,7 @@ impl Stream {
             startup: None,
             points: Default::default(),
             frames,
+            overflows,
             hss,
             commands: commands.into(),
             worker: Some(worker),
@@ -527,6 +558,9 @@ impl Stream {
             hardware,
             error: String::new(),
         }
+    }
+    pub fn overflows(&self) -> u64 {
+        self.overflows.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn hss_active(&self) -> bool {
         self.hss.load(std::sync::atomic::Ordering::Acquire)

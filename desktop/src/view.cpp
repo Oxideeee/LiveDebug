@@ -262,6 +262,7 @@ public:
             return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
         }
     }
+    Q_INVOKABLE QString samplingQuality() const { return text(data.sampling_quality()); }
     Q_INVOKABLE QString historySummary() const { return text(data.history_summary()); }
     Q_INVOKABLE QString historySlice(int offset, int limit) const { return text(data.history_slice(size_t(qMax(0, offset)), size_t(qMax(1, limit)))); }
     Q_INVOKABLE QString exportHistoryCsv(const QUrl &url) const {

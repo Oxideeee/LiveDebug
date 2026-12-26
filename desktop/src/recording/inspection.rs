@@ -262,7 +262,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(16));
         }
         let hz = rec.rate();
+        let q = rec.quality_summary();
         rec.disconnect_in_place();
+        eprintln!(
+            "SWD timing {} · late {} · dropped {}",
+            q["interval_stats"], q["late_intervals"], q["queue_drops"]
+        );
+        assert_eq!(q["source"], "host");
+        assert_eq!(q["period_ms"], 0.5);
+        assert!(q["interval_stats"]["intervals"].as_u64().unwrap() > 0);
         let v: Value = serde_json::from_str(&result).unwrap();
         eprintln!(
             "ID {} Flash {} check {} · {:.1} Hz",

@@ -148,6 +148,7 @@ mod ffi {
         fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<()>;
         fn rtt_request(&mut self, client: &str, request: &str) -> String;
         fn history_summary(&self) -> String;
+        fn sampling_quality(&self) -> String;
         fn history_slice(&self, offset: usize, limit: usize) -> String;
         fn history_snapshot(&self) -> Box<Recording>;
         fn export_history_csv_with_options(

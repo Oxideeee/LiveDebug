@@ -20,6 +20,7 @@ Item {
 
     QtObject {
         id: session
+        property var samplingQuality: ({})
         property bool collecting: false
         property bool aiHasChannels: false
         property bool live: true
@@ -56,6 +57,7 @@ Item {
             session.collecting=false
             clock.waveHz=10
             session.aiHasChannels=false
+            session.samplingQuality=({})
             backend.error=""
             session.failure=""
             view.visible=true
@@ -87,6 +89,18 @@ Item {
             const stopped=backend.calls.pump
             wait(120)
             compare(backend.calls.pump,stopped)
+        }
+        function test_qualityBands() {
+            const span=view.menuTimeline.duration
+            session.samplingQuality={events:[{kind:"overflow",from:span/4,to:span/2}]}
+            const band=findChild(view,"qualityBand0")
+            verify(!!band && band.visible)
+            fuzzyCompare(band.x,view.width/4,0.1)
+            fuzzyCompare(band.width,view.width/4,0.1)
+            session.samplingQuality={events:[{kind:"late",from:span*2,to:span*3}]}
+            verify(!band.visible)
+            panel.bound=[]
+            compare(view.qualityEvents.length,0)
         }
         function test_fastWave() {
             clock.waveHz=1000

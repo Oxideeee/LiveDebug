@@ -664,6 +664,7 @@ impl Runtime {
         ctx["running"] = json!(r.ai_running());
         ctx["paused"] = json!(r.paused());
         ctx["rate_hz"] = json!(r.rate());
+        ctx["sampling_quality"] = r.quality_summary();
         ctx["hss_active"] = json!(r.hss_active());
         ctx["swd_blocks"] = json!(r.swd_blocks());
         ctx["allow_write"] = json!(self.allow);

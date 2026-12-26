@@ -3,6 +3,7 @@ pub(crate) mod fit;
 mod interval;
 mod inspection;
 mod mipmap;
+mod quality;
 pub(crate) mod spectrum;
 mod xy;
 use crate::ffi::Point;
@@ -216,6 +217,7 @@ const MAX_LOSSLESS_RAW_BYTES: usize = 1536 * 1024 * 1024;
 #[derive(Default)]
 pub struct Recording {
     inspection: inspection::Session,
+    quality: quality::Quality,
     rtt: crate::rtt::Session,
     // [probe plan][AI][RTT]. Only the first range may consume shared_t.
     ai_count: usize,
@@ -271,6 +273,7 @@ struct Capture {
     path: String,
     writer: csv::Writer<std::fs::File>,
     rows: u64,
+    skipped: u64,
     offset: f64,
     last: f64,
 }
@@ -279,7 +282,7 @@ impl Capture {
     fn append(&mut self, t: f64, values: &[f64]) -> csv::Result<()> {
         self.last = self.offset + t;
         self.writer.write_record(
-            [self.rows.to_string(), self.last.to_string()]
+            [(self.rows + self.skipped).to_string(), self.last.to_string()]
                 .into_iter()
                 .chain(values.iter().map(|v| {
                     if v.is_finite() {
@@ -462,6 +465,7 @@ impl Recording {
             path: path.to_owned(),
             writer,
             rows: 0,
+            skipped: 0,
             offset: 0.,
             last: 0.,
         });
@@ -492,6 +496,7 @@ impl Recording {
             rtt_last: None,
             releasing: None,
             inspection: Default::default(),
+            quality: Default::default(),
             hex_cache: Default::default(),
             demo_stream: false,
             shared_t: Vec::new(),
@@ -613,6 +618,7 @@ impl Recording {
         let _ = self.end_capture();
         self.rtt = Default::default();
         self.inspection = Default::default();
+        self.quality = Default::default();
         self.ai_count = 0;
         self.ai_epoch = None;
         self.rtt_count = 0;
@@ -708,6 +714,8 @@ impl Recording {
         Ok(self.names())
     }
     pub fn clear_samples(&mut self) {
+        self.quality =
+            quality::Quality::from_baseline(self.stream.as_ref().map_or(0, |s| s.overflows()));
         self.ai_epoch = None;
         if let Some(s) = &self.stream {
             s.points.lock().unwrap().clear();
@@ -1503,8 +1511,14 @@ impl Recording {
         for frame in stream.frames.try_iter().take(16384) {
             drained += 1;
             match frame {
-                Ok((id, t, y)) if stream.running && id == stream.generation => {
-                    if let Some(Err(e)) = self.capture.as_mut().map(|file| file.append(t, &y)) {
+                Ok((id, t, y, timing)) if stream.running && id == stream.generation => {
+                    let missing = self.quality.live(t, timing, stream.hardware);
+                    if let Some(Err(e)) = self.capture.as_mut().map(|file| {
+                        if file.rows > 0 {
+                            file.skipped += missing;
+                        }
+                        file.append(t, &y)
+                    }) {
                         stream.set_running(false);
                         self.capture = None;
                         stream.error = format!("CSV: {e}");
@@ -1637,6 +1651,7 @@ impl Recording {
             rtt_last: None,
             releasing: None,
             inspection: Default::default(),
+            quality: Default::default(),
             hex_cache: Default::default(),
             demo_stream: false,
             shared_t,
@@ -1686,6 +1701,7 @@ impl Recording {
             }
             start = start.min(t);
             end = t;
+            rec.quality.replay(t, row[0].trim().parse().ok());
             let shared_idx = rec.push_shared_t(t);
             values.fill(f64::NAN);
             for ((c, slot), cell) in rec

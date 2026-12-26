@@ -1377,7 +1377,7 @@ mod hss_tests {
         stream.set_running(true);
         let mut last = 0.;
         for _ in 0..200 {
-            let (_, t, v) = stream
+            let (_, t, v, _) = stream
                 .frames
                 .recv_timeout(Duration::from_secs(1))
                 .unwrap()

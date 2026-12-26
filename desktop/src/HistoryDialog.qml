@@ -23,6 +23,36 @@ Dialog {
 
     required property QtObject backend
 
+    property var quality: ({})
+    signal locate(real t)
+    // Pin the selected event while new samples arrive, even if the live ring wraps.
+    property var pinnedEvent: null
+    readonly property var events: quality.events || []
+    readonly property var selectedEvent: pinnedEvent || events[events.length-1] || null
+    readonly property var intervals: quality.interval_stats
+    function clockName(source) {
+        return ({"host":"主机", "demo":"模拟", "hss":"HSS 时间戳", "csv":"CSV 时间戳"})[source] || "—"
+    }
+    function ms(x) {
+        return x === null || x === undefined ? "—" : Number(x).toFixed(3)
+    }
+    function describe(e) {
+        if (!e) return ""
+        const kind = e.kind === "overflow" ? "队列丢帧 " + e.count :
+                     e.kind === "index_gap" ? "索引缺 " + e.count : "超期 · 丢帧数未知"
+        return clockName(e.source) + "   " + e.from.toFixed(6) + " – " + e.to.toFixed(6) + " s   " + kind
+    }
+    function moveEvent(direction) {
+        if (!selectedEvent) return
+        if (direction < 0) {
+            for (let i=events.length-1; i>=0; --i)
+                if (events[i].to < selectedEvent.to) { pinnedEvent = events[i]; return }
+        } else {
+            for (const e of events)
+                if (e.to > selectedEvent.to) { pinnedEvent = e; return }
+        }
+    }
+    onEventsChanged: if (!events.length) pinnedEvent = null
     signal exportStatus(string message)
     function openExport() { exportDialog.open() }
     property bool exportable: false
@@ -47,7 +77,7 @@ Dialog {
         }
     }
 
-    onOpened: refresh(true)
+    onOpened: { pinnedEvent = null; refresh(true) }
 
     background: GlassPanel {}
 
@@ -97,6 +127,74 @@ Dialog {
             PillButton { compact: true; text: "下页 ▶"; enabled: dlg.pageOffset + dlg.pageSize < dlg.totalRows; onClicked: { dlg.pageOffset = Math.min(Math.max(0, dlg.totalRows - dlg.pageSize), dlg.pageOffset + dlg.pageSize); dlg.refresh(false) } }
             PillButton { compact: true; text: "最新"; enabled: dlg.totalRows > 0; onClicked: dlg.refresh(true) }
             PillButton { compact: true; variant: "primary"; text: "导出 CSV…"; enabled: dlg.exportable; onClicked: dlg.openExport() }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            visible: !!dlg.quality.source
+            implicitHeight: qualityBox.implicitHeight + 16
+            radius: Theme.radiusSm
+            color: Theme.statusBg
+            ColumnLayout {
+                id: qualityBox
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 10 }
+                spacing: 5
+                Label {
+                    objectName: "intervalStats"
+                    Layout.fillWidth: true
+                    color: Theme.fg
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    text: dlg.clockName(dlg.quality.source) + "间隔 · 当前段  " + (dlg.intervals ?
+                        "最小 " + dlg.ms(dlg.intervals.min_ms) + "   均值 " + dlg.ms(dlg.intervals.mean_ms) +
+                        "   最大 " + dlg.ms(dlg.intervals.max_ms) + "   最大相邻差 " +
+                        dlg.ms(dlg.intervals.max_change_ms) + " ms" : "等待有效样本")
+                }
+                Label {
+                    Layout.fillWidth: true
+                    color: Theme.muted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    text: dlg.quality.source === "csv" ?
+                        "索引缺口 " + dlg.quality.csv_index_gaps + " 段 · 无法从文件推断板端丢帧数" :
+                        "本次采集   队列丢帧 " + (dlg.quality.queue_drops || 0) +
+                        "   超期 " + (dlg.quality.late_intervals || 0) +
+                        (dlg.quality.late_threshold_ms ? "   当前阈值 ≥ " + dlg.ms(dlg.quality.late_threshold_ms) + " ms" :
+                         "   当前时基无固定超期阈值") + "   板端周期未知"
+                }
+                RowLayout {
+                    visible: !!dlg.selectedEvent
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label {
+                        Layout.fillWidth: true
+                        text: dlg.describe(dlg.selectedEvent)
+                        color: dlg.selectedEvent?.kind === "overflow" ? Theme.danger : Theme.warn
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
+                    PillButton {
+                        compact: true; text: "上一段"
+                        enabled: dlg.events.length > 0 && dlg.events[0].to < dlg.selectedEvent.to
+                        onClicked: dlg.moveEvent(-1)
+                    }
+                    PillButton {
+                        compact: true; text: "下一段"
+                        enabled: dlg.events.length > 0 && dlg.events[dlg.events.length-1].to > dlg.selectedEvent.to
+                        onClicked: dlg.moveEvent(1)
+                    }
+                    PillButton { compact: true; text: "跟随"; enabled: !!dlg.pinnedEvent; onClicked: dlg.pinnedEvent = null }
+                    PillButton {
+                        objectName: "locateEvent"
+                        compact: true; text: "定位"; variant: "primary"
+                        onClicked: {
+                            const t = dlg.selectedEvent.to
+                            dlg.close()
+                            dlg.locate(t)
+                        }
+                    }
+                }
+            }
         }
 
         // Table header

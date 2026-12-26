@@ -240,6 +240,7 @@ Item {
     // Drop the clock dependency while hidden. Rebinding on show reads the latest archive.
     readonly property bool showingCurves: body.wave && visible && body.bound.length > 0
     readonly property int displayTick: showingCurves ? root.tick : -1
+    readonly property var qualityEvents: showingCurves ? (root.samplingQuality?.events || []) : []
     readonly property var scales: {
         const frame=displayTick
         const axes=Array.from({length:body.panes},()=>({lo:Infinity,hi:-Infinity,all:true}))
@@ -402,6 +403,27 @@ Item {
                 const y = Math.floor(height * j / 5) + 0.5
                 c.beginPath(); c.moveTo(0, y); c.lineTo(width, y); c.stroke()
             }
+        }
+    }
+    // Keep the warning bands in the scene graph. Scrolling a past anomaly
+    // through the viewport must not repaint the full axis canvas every frame.
+    Repeater {
+        model: view.qualityEvents.length
+        delegate: Rectangle {
+            id: band
+            required property int index
+            objectName: "qualityBand" + index
+            readonly property var entry: view.qualityEvents[index]
+            readonly property real lo: entry ? (entry.from - timeline.viewStart) / timeline.span : -1
+            readonly property real hi: entry ? (entry.to - timeline.viewStart) / timeline.span : -1
+            readonly property color tint: entry?.kind === "overflow" ? Theme.danger : Theme.warn
+            visible: hi >= 0 && lo <= 1 && view.width >= 2
+            x: Math.max(0, Math.min(view.width - 2, lo * view.width))
+            width: Math.max(2, Math.min(1, hi) * view.width - x)
+            height: body.paneHeight * body.panes
+            z: 3
+            color: Theme.withAlpha(tint, 0.14)
+            Rectangle { width: parent.width; height: 3; color: band.tint }
         }
     }
     // Left Y-axis ticks + subplot headers + A/B cursors (shaded band, caliper Δt, pills, curve callouts) + Time Machine ⏱ + hover crosshair

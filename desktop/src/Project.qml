@@ -112,6 +112,10 @@ ApplicationWindow {
     property int tick: 0
     property int slowTick: 0
     property int statusTick: 0
+    readonly property var samplingQuality: {
+        const revision = statusTick
+        return live ? JSON.parse(recording.samplingQuality()) : ({})
+    }
     property real fraction: replay ? 0 : 1
     property string failure: ""
     function bumpAllTicks() {
@@ -732,6 +736,14 @@ ApplicationWindow {
     }
     HistoryDialog {
         id: historyDialog
+        quality: root.samplingQuality
+        onLocate: t => {
+            if (t < root.recording.start() || t > root.recording.start() + root.recording.duration()) {
+                root.notify("该区间已超出保留范围")
+                return
+            }
+            root.seekTime(t)
+        }
         onExportStatus: message => root.notify(message, message.includes("正在") ? "info" : undefined)
         parent: Overlay.overlay
         backend: root.recording
@@ -3626,6 +3638,19 @@ ApplicationWindow {
                         if (root.replay) return "FPS " + fps + " · 回放 " + hz + " Hz"
                         return "FPS " + fps + " · " + hz + " Hz" + (root.recording.hssActive() ? " · HSS" : blks > 0 ? (" · SWD×" + blks) : "")
                     }
+                }
+                PillButton {
+                    objectName: "samplingQualityButton"
+                    compact: true
+                    implicitHeight: 22
+                    visible: !!root.samplingQuality.source
+                    readonly property int losses: root.samplingQuality.queue_drops || 0
+                    readonly property int gaps: root.samplingQuality.csv_index_gaps || 0
+                    readonly property int late: root.samplingQuality.late_intervals || 0
+                    variant: losses > 0 ? "danger" : "ghost"
+                    text: losses > 0 ? "丢帧 " + losses : gaps > 0 ? "索引缺口 " + gaps :
+                          late > 0 ? "超期 " + late : "采样质量"
+                    onClicked: historyDialog.open()
                 }
                 PillButton {
                     compact: true

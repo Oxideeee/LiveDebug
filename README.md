@@ -73,6 +73,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 
 ## High-Speed Oscilloscope & Analysis
 
+- **Sampling quality (main)** Click the quality indicator beside the sample rate to see interval statistics and jump to a marked interval. Red marks indicate a confirmed host queue overflow. Amber marks indicate a delay of at least two configured sample periods or a CSV index gap. Direct CSV capture keeps index jumps for known losses between recorded frames. These measurements cannot establish the MCU control period or its lost frame count.
 - **Independent refresh rates (main)** Hiding a curve or reducing its plot refresh rate keeps its underlying watch sampling and recording. The sidebar and HUD refresh at about 20 Hz, with structure previews at about 5 Hz.
 - ⚡ **Up to 11,450+ Hz Polling**: Native Linux zero-dependency `usbdevfs` backends for CMSIS-DAP v2 Bulk (URB pipeline) and ST-LINK synchronous USB Bulk, plus `J-Link HSS` and contiguous block coalescing with dynamic per-probe thresholds.
 - 📈 **Lossless Multi-Million-Point Rendering**: Keeps raw samples by default (up to 1.5 GiB memory budget) with L1(64) / L2(1024) Min/Max mipmap pyramids and million-fold zoom without losing transient spikes.

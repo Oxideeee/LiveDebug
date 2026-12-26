@@ -2,7 +2,7 @@
 
 [功能规划表](#roadmap) · [三份清单对应编号](#sources) · [建议开发顺序](#next) · [开发日志](开发日志/README.md) · [更新日志](CHANGELOG.md)
 
-**接手位置**　最新发布版为 v1.0.0（`63f1a3b`）。`main` 已补充 [J-Link 只读基准](开发日志/2026-12-26.md#release)、[变量展开定位与异步断开修复](开发日志/2026-12-27.md)。下表包含发布后新增的[目标检查与分层刷新](开发日志/2026-12-27.md#inspection)，不将候选需求计入发布版。
+**接手位置**　最新发布版为 v1.0.0（`63f1a3b`）。`main` 已补充 [J-Link 只读基准](开发日志/2026-12-26.md#release)、[变量展开定位与异步断开修复](开发日志/2026-12-27.md)。下表包含发布后新增的[目标检查与分层刷新](开发日志/2026-12-27.md#inspection)、[采样质量](开发日志/2026-12-27.md#quality)，不将候选需求计入发布版。
 
 ---
 
@@ -68,7 +68,8 @@
 | --- | ---: | --- |
 | 已实现 | 19 | 主线已有此能力，具体适用范围见开发日志 |
 | 待补测 | 3 | 已有实现，仍缺指定设备或场景的验证 |
-| 待开发 | 62 | 验收目标尚未完整交付，可能复用现有模块 |
+| 部分实现 | 2 | 主线提供了其中一部分，剩余范围见对应编号 |
+| 待开发 | 60 | 验收目标尚未完整交付，可能复用现有模块 |
 | 待评估 | 17 | 需要先核实硬件、协议、风险或适用范围 |
 
 **默认不改固件**。常规观测使用已有符号和可安全读取的数据。表中写入、激励、接管、停核、复位、烧录及代码生成均需单独授权。任何性能数字若标为目标，均需实测后才能改为结论。
@@ -248,8 +249,8 @@
 | 编号 | 方向 | 功能 | 状态 | 已有能力或验收目标 |
 | --- | --- | --- | --- | --- |
 | #97 | 事件 | 波形下方的事件泳道 | 待开发 | 统一显示 #35 状态、限幅、CAN 错误、保护动作与人工书签。按来源过滤，A/B 测量 Δt，点击事件定位波形与 3D。 |
-| #98 | 统计 | 周期抖动与分段负载 | 待开发 | 分开统计主机采样间隔与有板端时间依据的控制周期，输出最小、最大、均值和相邻周期差。仅在事件完整时计算任务及中断耗时、负载，供 #94 查询。 |
-| #99 | 质量 | 溢出、丢帧与超期区间 | 待开发 | 为实时流、#65 和 #22 记录来源、时间范围及已知丢帧数。无序号时标注未知，超期单列，回放与 AI 摘要保留缺口。 |
+| #98 | 统计 | 周期抖动与分段负载 | 部分实现 | 已按来源分段统计间隔的最小、最大、均值和最大相邻差。后续接入有板端时间依据的控制周期，事件完整时再计算任务及中断耗时、负载，供 #94 查询。 |
+| #99 | 质量 | 溢出、丢帧与超期区间 | 部分实现 | 已标出主机队列丢帧、固定周期超期和 CSV 索引缺口，支持回看最近 64 段。桌面桥接状态可查。待接入 #65、#22、#91 并扩展板端溢出证据。 |
 | #100 | 追踪 | SystemView 录像导入 | 待评估 | 离线解析标准 `.SVDat` 文件，识别时基、任务、中断、Marker Start/Stop 与溢出。用已知录像核对耗时，损坏或未知事件应给出定位提示。 |
 | #101 | 追踪 | SystemView RTT 实时解码 | 待评估 | 复用 #24 读取已有标准事件流，处理拆包、时基换算与溢出后重同步。将同一事件序列与 #100 对照，输出到 #51、#97、3D 和 AI 时间线。 |
 
@@ -257,6 +258,7 @@
 
 | 从哪里接手 | 主线入口 | 实现与验证过程 |
 | --- | --- | --- |
+| 采样质量 | [stream.rs](desktop/src/stream.rs)、[quality.rs](desktop/src/recording/quality.rs)、[HistoryDialog.qml](desktop/src/HistoryDialog.qml) | [12 月 27 日 · 采样质量](开发日志/2026-12-27.md#quality) |
 | 目标检查 | [firmware.rs](desktop/src/firmware.rs)、[inspection.rs](desktop/src/recording/inspection.rs)、[TargetPopover.qml](desktop/src/TargetPopover.qml) | [12 月 27 日 · 只读抽查](开发日志/2026-12-27.md#inspection) |
 | 入口、Qt 宿主与工程 | [main.rs](desktop/src/main.rs)、[view.cpp](desktop/src/view.cpp)、[Project.qml](desktop/src/Project.qml)、[project.rs](desktop/src/project.rs) | [12 月 23 日 · 独立工作区](开发日志/2026-12-23.md) |
 | 波形、回放、频谱与姿态 | [recording.rs](desktop/src/recording.rs)、[WaveView.qml](desktop/src/WaveView.qml)、[FftView.qml](desktop/src/FftView.qml)、[XyView.qml](desktop/src/XyView.qml)、[PoseView.qml](desktop/src/PoseView.qml) | [12 月 24 日 · 录制与分析](开发日志/2026-12-24.md) |
@@ -276,7 +278,7 @@
 
 ## 6. 验证基线与待补项
 
-- [12 月 27 日基线](开发日志/2026-12-27.md)含 #52、#66、#69，Rust 默认测试 150 项通过、11 项忽略。Qt Quick 18 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
+- [12 月 27 日基线](开发日志/2026-12-27.md)含 #52、#66、#69 和 #98、#99 首批能力，Rust 默认测试 155 项通过、11 项忽略。Qt Quick 22 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
 - [发布实测](开发日志/2026-12-26.md#release)覆盖 STM32F407IG 与 J-Link、Horco CMSIS-DAP、ST-LINK/V2 的读写、注入、急停、停核、恢复和复位。历史操作记录不授予后续真机写入权限。
 - **待补测**。高性能 J-Link HSS、ST-LINK/V3、probe-rs 直连和 pyOCD 高速长采。既有 Gimbal 固件缺少 RTT 控制块，扫描未找到的处理已验证，真实双向 RTT 数据流仍缺验证。
 - **分发**。Linux x86_64 发行包已验证。Windows、macOS 实体机打包与安装、托管 CI 仍待验证。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。
