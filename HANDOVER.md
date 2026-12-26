@@ -6,7 +6,7 @@
 
 ## 1. 项目概况与当前位置
 
-- 仓库位于 `/home/oxide/live_debug_app`，远端为 [Oxideeee/LiveDebug](https://github.com/Oxideeee/LiveDebug)。当前在 `feature/rust-qml` 准备合并。
+- 仓库位于 `/home/oxide/live_debug_app`，远端为 [Oxideeee/LiveDebug](https://github.com/Oxideeee/LiveDebug)。当前主线基线为 `main`（`v1.0.0`）。
 - v1.0.0 为独立 Rust + Qt Quick 6.9 + C++17 应用，版本源为 [desktop/Cargo.toml](desktop/Cargo.toml)。入口见 [main.rs](desktop/src/main.rs)、[Main.qml](desktop/src/Main.qml) 与 [view.cpp](desktop/src/view.cpp)。
 - 正式支持 Linux x86_64。Windows 和 macOS 仍处于源码实验阶段，暂无安装包及硬件验证。
 - 在仓库根目录执行 `make build`、`./desktop/run.sh`。离线验证从 `make test`、`make clippy` 开始，完整门禁见 [AGENTS.md](AGENTS.md) 第 3.5 节。安装与打包见[中文说明](README_zh.md)。
@@ -973,4 +973,8 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
 - W2 同步双语 README、更新日志和协作规范，采用真实 `DISPLAY=:1` 截图 `media/showcase_*.png`，分别展示波形、姿态、主题和 AI 接口。
 - Linux 发行包 `dist/LiveDebug-1.0.0-linux-x86_64.tar.gz`（约 47 MB）已校验 SHA-256，在 `env -i` 和含空格路径下通过离屏 XY 烟测。包内 `udev/` 收录 J-Link、ST-LINK、ARM DAPLink 与 Horco 的普通用户访问规则。
 - W1 本地测试 139 通过、0 失败、8 忽略。Clippy 零警告，带 `probe-rs` 的全目标检查与 release 构建通过。Ubuntu 24.04 / Qt 6.9 CI 模板已存放于 `desktop/ci/ci.yml.example`（因当前推送凭据无 `workflow` 权限，复制到 `.github/workflows/ci.yml` 即可启用），尚未在托管环境运行。
-- **待协调者串行执行** J-Link、DAPLink、ST-LINK 的写入、暂停、复位与 RTT 真机回归并补录结果。当前真机数据仅覆盖只读采样，注入器 999.89 Hz 为离线模拟结果。
+- **真机三探针非只读回归全部通过**（`STM32F407IG` / `HeavyEngineer_Gimbal.elf`，`livedebug` @ `0x2000660c`，`uwTick` @ `0x20000994`，`http_bridge::hw_tests::real_hardware_nonreadonly_regression`）：
+  - **SEGGER J-Link (`SAM-ICE #29734569`)**：写读回全位一致；500 ms `1000 Hz` 注入（采样中、零 GUI 轮询）实测 **`1,000.37 Hz`**（`502` 次、`P95=1.247 ms`、`Max=1.410 ms`、`late=0`、`sat=0`）；急停写回 `0.0`；Halt `120762→120762` / Resume `120763→120814`（`Δ=51`）；Reset `120815→147→197`（`Δ=50`）；RTT 扫描优雅返回未找到；无残留进程。
+  - **Horco CMSIS-DAP (`faed:4873` 原生 v2 Bulk)**：写读回全位一致；500 ms `1000 Hz` 注入实测 **`1,000.01 Hz`**（`502` 次、`P95=1.056 ms`、`Max=1.382 ms`、`late=0`、`sat=0`）；急停写回 `0.0`；Halt `19277→19277` / Resume `19278→19328`（`Δ=50`）；Reset `19329→174→224`（`Δ=50`）；RTT 扫描优雅返回未找到；无残留进程。
+  - **ST-LINK/V2 (`0483:3748` `V2J46S7` 原生同步 USB Bulk)**：写读回全位一致；500 ms `1000 Hz` 注入实测 **`1,001.16 Hz`**（`503` 次、`P95=1.226 ms`、`Max=1.368 ms`、`late=0`、`sat=0`）；急停写回 `0.0`；Halt `34834→34834` / Resume `34835→34886`（`Δ=51`）；Reset `34886→174→225`（`Δ=51`）；RTT 扫描优雅返回未找到；无残留进程。
+- **未覆盖边界**：`HeavyEngineer_Gimbal.elf` 未编译 `_SEGGER_RTT`，故真机双向 RTT 数据流尚待在含 RTT 控制块的固件上实测；ST-Link V3 高速时钟、J-Link HSS 高速机型与 Windows / macOS 安装包及实机验证留待后续版本。

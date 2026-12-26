@@ -850,3 +850,204 @@ mod periodic_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod hw_tests {
+    use super::*;
+    use crate::Recording;
+    use std::{thread, time::Instant};
+
+    fn sleep(ms: u64) {
+        thread::sleep(Duration::from_millis(ms));
+    }
+
+    fn wait_cmd(r: &mut Recording, ctx: &str, name: &'static str, args: Value) -> Value {
+        let d = runtime::test_dispatcher();
+        let h = thread::spawn(move || d.call(name, &args));
+        while !h.is_finished() {
+            if !gui_bridge_poll(r).is_empty() {
+                gui_bridge_reply(r, ctx);
+            }
+            thread::sleep(Duration::from_micros(200));
+        }
+        h.join().unwrap()
+    }
+
+    fn read_u32(r: &Recording, addr: u32) -> u32 {
+        let page: Value = serde_json::from_str(&r.read_memory_page(addr, 16, 4, "")).unwrap();
+        assert_eq!(page["ok"], true, "{page}");
+        let hex = page["raw_hex"].as_str().unwrap();
+        let bytes = (0..4)
+            .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+            .collect::<Vec<_>>();
+        u32::from_le_bytes(bytes.try_into().unwrap())
+    }
+
+    fn read_f32(r: &Recording, addr: u32) -> f32 {
+        f32::from_bits(read_u32(r, addr))
+    }
+
+    fn write_f32(r: &Recording, addr: u32, val: f32) {
+        let hex: String = val
+            .to_le_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        r.write_memory_bytes(addr, &hex).unwrap();
+    }
+
+    #[test]
+    #[ignore = "需要连接真机探针及含 uwTick + livedebug 符号的 HeavyEngineer_Gimbal.elf（非只读回归）"]
+    fn real_hardware_nonreadonly_regression() {
+        let probe = std::env::var("LIVEDEBUG_TEST_PROBE").unwrap_or_else(|_| "jlink:".into());
+        let elf = std::env::var("LIVEDEBUG_TEST_ELF").unwrap_or_else(|_| {
+            "/home/oxide/桌面/DTS2027-HeavyEngineer/HeavyEngineer_Gimbal/Debug/HeavyEngineer_Gimbal.elf"
+                .into()
+        });
+        let loaded = crate::project::load(std::path::Path::new(&elf)).expect("load ELF");
+        let mut doc: Value = serde_json::from_str(&loaded).unwrap();
+        let syms = doc["symbols"].as_array().unwrap().clone();
+        let find = |name: &str| -> (u32, Value) {
+            let s = syms
+                .iter()
+                .find(|s| {
+                    s["name"].as_str() == Some(name) && !s["member"].as_bool().unwrap_or(false)
+                })
+                .unwrap_or_else(|| panic!("ELF missing symbol {name}"));
+            let addr = s["addr"]
+                .as_u64()
+                .or_else(|| {
+                    s["addr"]
+                        .as_str()
+                        .and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok())
+                })
+                .unwrap_or_else(|| panic!("bad addr for {name}: {s}"));
+            (addr as u32, s.clone())
+        };
+        let (tick_addr, tick_sym) = find("uwTick");
+        let (ld_addr, _ld_sym) = find("livedebug");
+        doc["profile"]["target"]["device"] = json!("STM32F407IG");
+        doc["profile"]["watch"] = json!([
+            {"name":"uwTick","addr":tick_addr,"size":4,"dtype":tick_sym["dtype"],"count":1,"visible":true},
+            {"name":"livedebug","addr":ld_addr,"size":4,"dtype":"f32","count":1,"visible":true}
+        ]);
+        let project_json = doc.to_string();
+        let ctx = json!({
+            "targets": [
+                {"name":"livedebug","addr":ld_addr,"dtype":"f32"},
+                {"name":"uwTick","addr":tick_addr,"dtype":"u32"}
+            ]
+        })
+        .to_string();
+
+        let mut r = Recording::default();
+        r.connect_in_place(&probe, &project_json, 4000, 0.5, false, true)
+            .unwrap_or_else(|e| panic!("connect {probe} failed: {e}"));
+        let probe_label = probe.clone();
+        println!("[{probe_label}] Connected: uwTick=0x{tick_addr:08x}, livedebug=0x{ld_addr:08x}");
+
+        // 1. Direct write + read-back verification on livedebug.
+        let orig = read_f32(&r, ld_addr);
+        for v in [1.25f32, -3.5f32, 42.0625f32, 0.0f32] {
+            write_f32(&r, ld_addr, v);
+            let got = read_f32(&r, ld_addr);
+            assert_eq!(got.to_bits(), v.to_bits(), "write mismatch: {v} vs {got}");
+        }
+        println!("[{probe_label}] Direct write/readback OK (orig={orig})");
+
+        // 2. 1000 Hz probe-thread real-time write injection (with zero GUI polling).
+        gui_bridge_set_write(&mut r, true);
+        let start_res = wait_cmd(
+            &mut r,
+            &ctx,
+            "ld_inject_signal",
+            json!({
+                "mode": "write",
+                "kind": "sine",
+                "target": "livedebug",
+                "amp": 2.0,
+                "freq_hz": 5.0,
+                "rate_hz": 1000,
+                "safe_value": 0.0
+            }),
+        );
+        assert_eq!(start_res["ok"], true, "{start_res}");
+        sleep(500);
+        let mid_val = read_f32(&r, ld_addr);
+        let list = wait_cmd(
+            &mut r,
+            &ctx,
+            "ld_inject_signal",
+            json!({"action": "list"}),
+        );
+        let stats = &list["injectors"][0];
+        println!("[{probe_label}] 1000Hz injection stats (500ms, sampling=true): {stats}, mid_val={mid_val}");
+        assert!(stats["write_count"].as_u64().unwrap() > 50, "{stats}");
+        assert!(stats["actual_write_hz"].as_f64().unwrap() > 100.0, "{stats}");
+
+        // Emergency stop must restore safe_value (0.0) without stalling.
+        let d = runtime::test_dispatcher();
+        let h = thread::spawn(move || d.call("ld_emergency_stop", &json!({})));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !h.is_finished() || read_f32(&r, ld_addr).to_bits() != 0.0f32.to_bits() {
+            if !gui_bridge_poll(&mut r).is_empty() {
+                gui_bridge_reply(&mut r, &ctx);
+            }
+            assert!(Instant::now() < deadline, "emergency stop did not restore safe_value");
+            sleep(2);
+        }
+        let estop = h.join().unwrap();
+        let after_stop = read_f32(&r, ld_addr);
+        assert_eq!(after_stop.to_bits(), 0.0f32.to_bits());
+        println!("[{probe_label}] Emergency stop restored livedebug={after_stop} ({estop})");
+
+        // 3. Real core Halt / Resume verified via uwTick freezing and resuming.
+        r.set_paused(true).expect("halt failed");
+        let h0 = read_u32(&r, tick_addr);
+        sleep(50);
+        let h1 = read_u32(&r, tick_addr);
+        println!("[{probe_label}] Halt check: uwTick {h0} -> {h1}");
+        assert_eq!(h0, h1, "MCU uwTick kept advancing while halted");
+
+        r.set_paused(false).expect("resume failed");
+        let r0 = read_u32(&r, tick_addr);
+        sleep(50);
+        let r1 = read_u32(&r, tick_addr);
+        let r_delta = r1.wrapping_sub(r0);
+        println!("[{probe_label}] Resume check: uwTick {r0} -> {r1} (delta={r_delta})");
+        assert!(r_delta >= 20, "MCU uwTick did not resume advancing: {r0} -> {r1}");
+
+        // 4. Real hardware Reset (run) verified via uwTick continuing after reset.
+        let before_rst = read_u32(&r, tick_addr);
+        r.reset_target(false).expect("reset failed");
+        sleep(150);
+        let rst0 = read_u32(&r, tick_addr);
+        sleep(50);
+        let rst1 = read_u32(&r, tick_addr);
+        let rst_delta = rst1.wrapping_sub(rst0);
+        println!("[{probe_label}] Reset(run) check: before={before_rst}, after={rst0} -> {rst1} (delta={rst_delta})");
+        assert!(rst_delta >= 20, "MCU uwTick stalled after reset: {rst0} -> {rst1}");
+        assert!(rst0 < before_rst || before_rst < 1000, "uwTick did not reset: before={before_rst}, after={rst0}");
+        write_f32(&r, ld_addr, 0.0);
+
+        // 5. RTT control block locate check (graceful error expected if firmware lacks _SEGGER_RTT).
+        let _ = r.rtt_request(
+            "hw",
+            &json!({"op":"locate","addr":0,"ranges":[[0x2000_0000u32, 0x20000u32]]}).to_string(),
+        );
+        let rtt_deadline = Instant::now() + Duration::from_secs(12);
+        let rtt_out = loop {
+            let res: Value = serde_json::from_str(&r.rtt_request("hw", r#"{"op":"take"}"#)).unwrap();
+            if res["pending"] != true {
+                break res;
+            }
+            assert!(Instant::now() < rtt_deadline, "RTT locate timed out");
+            sleep(20);
+        };
+        println!("[{probe_label}] RTT locate result: {rtt_out}");
+
+        // Clean disconnect (leaves MCU running).
+        r.disconnect_in_place();
+        println!("[{probe_label}] Disconnected cleanly");
+    }
+}

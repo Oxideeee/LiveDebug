@@ -80,7 +80,7 @@ Connect local tools over HTTP or MCP. Preview `expr`, LQR and MLP outputs in sha
 
 ![AI Debug Bridge showing HTTP and MCP interfaces](media/showcase_ai.png)
 
-The `write` injector runs on the probe thread at 1,000 Hz by default (maximum 2,000 Hz). **Offline simulation** during recording with a 120 ms Qt UI stall reached 999.89 Hz, with a 1.051 ms P95 interval, 1.067 ms maximum and zero late ticks. Hardware write rates remain unverified.
+The `write` injector runs on the probe thread at 1,000 Hz by default (maximum 2,000 Hz). **Offline simulation** during recording with a 120 ms Qt UI stall reached 999.89 Hz, with a 1.051 ms P95 interval, 1.067 ms maximum and zero late ticks. Real-hardware 1,000 Hz write results on all three probes are listed below.
 
 ## Read-only hardware benchmarks
 
@@ -110,7 +110,17 @@ Linux x86_64, in Hz per complete read of the indicated channel set. Each channel
 
 OpenOCD 0.12 with `stlink-dap.cfg` measured **2,649.6 Hz** for one 4-byte channel.
 
-Write, halt, reset and RTT regression tests on J-Link, DAPLink and ST-LINK are pending. Follow the [release notes](CHANGELOG.md) and [handover](HANDOVER.md) for updates.
+### Non-read-only hardware regression (`STM32F407IG`, `float livedebug`)
+
+500 ms sine injection at 1,000 Hz while sampling with zero GUI polling, followed by emergency-stop safe-value restore (`0.0`), core halt/resume, hardware reset (run), and SRAM RTT control-block scan:
+
+| Probe | Readback | 1,000 Hz write (500 ms) | P95 / Max dt | Late / Sat | Halt → Resume | Reset (run) |
+|:---|:---:|---:|---:|:---:|:---|:---|
+| SEGGER J-Link (`SAM-ICE #29734569`) | Exact | 1,000.37 Hz (502) | 1.247 / 1.410 ms | 0 / 0 | OK (`Δ=51`) | OK (`Δ=50`) |
+| Horco CMSIS-DAP (`faed:4873`, native v2 Bulk) | Exact | 1,000.01 Hz (502) | 1.056 / 1.382 ms | 0 / 0 | OK (`Δ=50`) | OK (`Δ=50`) |
+| ST-LINK/V2 (`0483:3748` `V2J46S7`, native Bulk) | Exact | 1,001.16 Hz (503) | 1.226 / 1.368 ms | 0 / 0 | OK (`Δ=51`) | OK (`Δ=51`) |
+
+All three probes returned gracefully when scanning SRAM without a `_SEGGER_RTT` control block; live bidirectional RTT data transfer awaits an RTT-enabled firmware target. See [release notes](CHANGELOG.md) and [handover](HANDOVER.md).
 
 ## Repository layout
 
