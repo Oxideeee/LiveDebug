@@ -710,6 +710,59 @@ fn real_hardware_readonly_smoke() {
     live_rec.disconnect_in_place();
 }
 
+#[test]
+#[ignore = "requires connected SEGGER J-Link + STM32F407IG target (pure read-only benchmark)"]
+fn live_jlink_readonly_benchmark() {
+    let probes: serde_json::Value = serde_json::from_str(&discover_probes()).unwrap();
+    let arr = probes.as_array().expect("probes array");
+    assert!(!arr.is_empty(), "expected at least one connected J-Link");
+    let serial_str = arr[0]["serial"].as_str().unwrap().to_owned();
+    let serial: u32 = serial_str.parse().expect("numeric serial");
+    println!("Discovered probe: {}", arr[0]);
+
+    let link = Link::open(serial, "STM32F407IG", 4000).expect("J-Link open 4000 kHz");
+    let mut id_buf = [0u8; 4];
+    link.read_exact(0xE004_2000, &mut id_buf).unwrap();
+    println!("DBGMCU_IDCODE = 0x{:08x}", u32::from_le_bytes(id_buf));
+    let mut tbuf = [0u8; 4];
+    link.read_exact(0x2000_0994, &mut tbuf).unwrap();
+    let tick0 = u32::from_le_bytes(tbuf);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    link.read_exact(0x2000_0994, &mut tbuf).unwrap();
+    let tick1 = u32::from_le_bytes(tbuf);
+    println!("uwTick: {tick0} -> {tick1} (delta={})", tick1.wrapping_sub(tick0));
+    assert!(tick1.wrapping_sub(tick0) >= 5, "uwTick did not advance");
+
+    let scenarios: Vec<(&str, Vec<(u32, usize)>)> = vec![
+        ("1ch (4B)", vec![(0x2000_0994, 4)]),
+        ("4ch contig (16B)", vec![(0x2000_0990, 16)]),
+        ("16ch contig (64B)", vec![(0x2000_0980, 64)]),
+        ("64ch contig (256B)", vec![(0x2000_0900, 256)]),
+        ("4ch dispersed", (0..4).map(|i| (0x2000_0900 + i * 0x40, 4)).collect()),
+        ("16ch dispersed", (0..16).map(|i| (0x2000_0900 + i * 0x40, 4)).collect()),
+    ];
+    for (label, blocks) in &scenarios {
+        let mut bufs: Vec<Vec<u8>> = blocks.iter().map(|&(_, len)| vec![0u8; len]).collect();
+        for (&(addr, _), buf) in blocks.iter().zip(bufs.iter_mut()) {
+            link.read_exact(addr, buf).unwrap();
+        }
+        let n = 400usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            for (&(addr, _), buf) in blocks.iter().zip(bufs.iter_mut()) {
+                link.read_exact(addr, buf).unwrap();
+            }
+        }
+        let dt = t0.elapsed().as_secs_f64();
+        println!(
+            "{label:<20} {:9.1} Hz  ({:.3} ms/poll)",
+            n as f64 / dt,
+            dt * 1000.0 / n as f64
+        );
+    }
+    drop(link);
+}
+
 const JLINK_HSS_FLAG_TIMESTAMP_US: i32 = 1;
 
 #[repr(C)]

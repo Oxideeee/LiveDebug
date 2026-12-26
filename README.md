@@ -103,7 +103,18 @@ Measured on **Linux x86_64** against a running **STM32F407IG** (`HeavyEngineer_G
 
 ## Read-Only Sampling Throughput (Hz)
 
-**SEGGER J-Link** (`SAM-ICE #29734569`) over SWD sustained approximately **2,279–2,348 Hz**.
+### SEGGER J-Link (`SAM-ICE #29734569`, 4 MHz `ReadMemEx`)
+
+| Channels | SWD `ReadMemEx` (Hz) | Poll Latency |
+| :--- | ---: | ---: |
+| 1 × 4 B | **4,622.9** | 0.216 ms |
+| 4 contiguous | **3,767.9** | 0.265 ms |
+| 16 contiguous | **1,920.4** | 0.521 ms |
+| 64 contiguous | **689.6** | 1.450 ms |
+| 4 dispersed | **1,152.3** | 0.868 ms |
+| 16 dispersed | **292.1** | 3.424 ms |
+
+End-to-end `Recording` sampling (`uwTick` + `CYCCNT_LAST` with full UI loop) sustained approximately **2,279–2,348 Hz**.
 
 ### Horco CMSIS-DAP (`faed:4873`)
 
