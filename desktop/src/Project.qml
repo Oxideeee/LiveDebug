@@ -6306,7 +6306,7 @@ ApplicationWindow {
                         ThemedMenuItem { text: "交换标尺 A / B"; enabled: menuHost.timeline.marks.length>=2; onTriggered: menuHost.timeline.swap(0,1) }
                         ThemedMenuItem { text: "清除全部标记"; enabled: menuHost.timeline.marks.length>0; onTriggered: menuHost.timeline.marks=[] }
                         ThemedMenuItem {
-                            text: menuHost.waveMouse.marker>=0 ? "⏱ 从此标记开始时光机回放" : "⏱ 从此时刻打开时光机回放"
+                            text: menuHost.waveMouse.marker>=0 ? "⏱ 从此标记开始回放" : "⏱ 从此时刻打开回放"
                             onTriggered: menuHost.timeline.seek(menuHost.waveMouse.marker>=0 ? menuHost.timeline.marks[menuHost.waveMouse.marker] : menuHost.waveMouse.menuTime)
                         }
                         ThemedMenuSeparator {}
@@ -7050,7 +7050,7 @@ ApplicationWindow {
                     compact: true
                     implicitHeight: 22
                     id: tmToggle
-                    text: "⏱ 时光机"
+                    text: "⏱ 回放"
                     visible: {
                         const tick = root.slowTick
                         return root.recording.duration() > 0.002 || root.browsing || root.tmBarVisible

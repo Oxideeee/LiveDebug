@@ -631,10 +631,15 @@ impl Recording {
         if let Some(n) = raw_names.iter().find(|n| self.ai_channel(n.trim_start_matches("[模拟] "))) {
             return Err(format!("AI channel already exists: {n}"));
         }
+        // Invalidate old indices before publishing the plan, even when sampling is stopped.
+        if let Some(s) = &self.stream {
+            s.injector_channels(&[]);
+        }
         slot.replace(new_plan);
         self.swd_block_count = swd_blocks;
         if let Some(s) = self.stream.as_mut() {
             s.swap_generation();
+            s.injector_channels(&raw_names);
         }
         let shared_len = self.shared_t.len();
         let shared_origin = self.shared_t_origin;
@@ -672,6 +677,9 @@ impl Recording {
     }
     pub fn clear_samples(&mut self) {
         self.ai_epoch = None;
+        if let Some(s) = &self.stream {
+            s.points.lock().unwrap().clear();
+        }
         self.rtt.clear();
         self.rtt_last = None;
         self.reset_shared_t();
@@ -1219,7 +1227,7 @@ impl Recording {
             let halted = if was_paused {
                 true
             } else {
-                stream.halt().is_ok()
+                stream.memory_port().control("pause").is_ok()
             };
             if halted {
                 if let Ok(regs) = stream.read_core_regs() {
@@ -1250,7 +1258,7 @@ impl Recording {
                     }
                 }
                 if !was_paused {
-                    let _ = stream.resume();
+                    let _ = stream.memory_port().control("resume");
                 }
             }
         }
@@ -1330,6 +1338,25 @@ impl Recording {
         Ok(())
     }
 
+    pub(crate) fn probe_index(&self, name: &str) -> Option<usize> {
+        self.channels[..self.probe_count()].iter()
+            .position(|c| c.name == name || c.name.strip_suffix("[0]") == Some(name))
+    }
+
+    pub(crate) fn injection_points(&mut self) -> Option<crate::stream::injection::Points> {
+        let s = self.stream.as_ref().filter(|s| s.hardware)?;
+        self.ai_epoch.get_or_insert_with(|| (std::time::Instant::now(), self.end));
+        Some(s.points.clone())
+    }
+
+    pub(crate) fn drain_injection_points(&mut self) {
+        let Some(s) = self.stream.as_ref().filter(|s| s.hardware) else { return };
+        let points = std::mem::take(&mut *s.points.lock().unwrap());
+        for (at, name, y) in points {
+            let _ = self.push_ai_at(&name, y, at);
+        }
+    }
+
     pub(crate) fn ai_port(&self) -> Option<crate::stream::MemoryPort> {
         self.stream
             .as_ref()
@@ -1362,10 +1389,17 @@ impl Recording {
     }
 
     pub(crate) fn push_ai(&mut self, name: &str, value: f64) -> Result<(), String> {
+        self.push_ai_at(name, value, std::time::Instant::now())
+    }
+    pub(crate) fn push_ai_at(
+        &mut self,
+        name: &str,
+        value: f64,
+        now: std::time::Instant,
+    ) -> Result<(), String> {
         self.ensure_ai(name)?;
-        let now = std::time::Instant::now();
         let (epoch, base) = *self.ai_epoch.get_or_insert((now, self.end));
-        let t = (base + now.duration_since(epoch).as_secs_f64()).max(self.end);
+        let t = base + now.saturating_duration_since(epoch).as_secs_f64();
         let start = self.probe_count();
         let c = self.channels[start..start + self.ai_count]
             .iter_mut()
@@ -1373,7 +1407,7 @@ impl Recording {
             .unwrap();
         let t = t.max(c.t_own.last().copied().unwrap_or(0.) + 1e-9);
         c.push_owned(t, value);
-        self.end = t;
+        self.end = self.end.max(t);
         Ok(())
     }
 

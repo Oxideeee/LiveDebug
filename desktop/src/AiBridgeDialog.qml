@@ -44,7 +44,7 @@ Popup {
         (allowWrite ? "已解锁实写" : "只读保护中（write_unlocked=False）") +
         "\n\n工作守则（务必遵守）：\n1. 优先使用 MCP 工具（或 POST http://127.0.0.1:" +
         bridgePort +
-        "/command）；不要凭空猜测变量名、地址或当前值，先调用 ld_get_state / ld_search_symbols / ld_read_snapshot 获取事实（含 decl_file/decl_line 定义行号）。\n2. 给变量绑定神经网络（PyTorch/ONNX）或 LQR/正弦信号时：\n   - 默认先用 mode='shadow' 在波形图产生 nn.* / ai.* 对比曲线，确认曲线合理且设置了 [min, max] 硬限幅，再由用户打开「允许 AI 写入目标内存」切换 mode='write'。\n   - 外部 Python/PyTorch 推理循环务必使用单次往返端点 POST http://127.0.0.1:" +
+        "/command）；不要凭空猜测变量名、地址或当前值，先调用 ld_get_state / ld_search_symbols / ld_read_snapshot 获取事实（含 decl_file/decl_line 定义行号）。\n2. 给变量绑定神经网络（PyTorch/ONNX）或 LQR/正弦信号时：\n   - 默认先用 mode='shadow' 在波形图产生 nn.* / ai.* 对比曲线，确认曲线合理且设置了 [min, max] 硬限幅，再由用户打开「允许 AI 写入目标内存」切换 mode='write'。\n   - 实机 write 由 Rust 探针线程直接写入（默认 1000 Hz，最高 2000 Hz），请查看 actual_write_hz / p95_dt_ms / max_dt_ms。极窄滤波或高 Kd 对象（如 TD h ≤ 1.5 ms）做连续扫频或正弦精度验收时，请关注 USB 探针约 1 ms 的帧粒度，必要时使用板端连续波形或放宽滤波步长。\n   - 外部 Python/PyTorch 推理循环务必使用单次往返端点 POST http://127.0.0.1:" +
         bridgePort +
         "/controller/step；简单正弦/方波/LQR/导出 MLP(.npz/.json) 直接调用 ld_inject_signal。\n3. 读外设寄存器优先保持 include_side_effect=false，避免误清中断标志或弹出 FIFO。\n4. 多步界面编排（开 3D 窗、绑四元数、展开结构体、分配波形子图）尽量用 ld_batch 一次完成；任何异常震荡立即调用 ld_emergency_stop。\n\n可用工具：" +
         toolNames

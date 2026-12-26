@@ -7,6 +7,7 @@ use crate::{
     ai_engine::{
         Binding, ClosedLoopControllerHub, ExternalPolicyBinding, InternalInjectorBinding, Output,
     },
+    stream::injection::{Job, Stats, Status},
     Recording,
 };
 use std::{
@@ -34,6 +35,7 @@ struct Runtime {
     tx: mpsc::Sender<Completion>,
     rx: mpsc::Receiver<Completion>,
     control_busy: bool,
+    stats: Arc<Stats>,
 }
 impl Default for Runtime {
     fn default() -> Self {
@@ -55,6 +57,7 @@ impl Default for Runtime {
             tx,
             rx,
             control_busy: false,
+            stats: Default::default(),
         }
     }
 }
@@ -103,7 +106,7 @@ impl Runtime {
         json!({"ok":true,"running":self.stop.is_some(),"port":self.port,"allow_write":self.allow,"injection_count":self.hub.injectors.len(),"external_count":self.hub.policies.len(),"watchdog_count":self.alarms,"logs":self.logs})
     }
     fn engine(&self) -> Value {
-        json!({"injectors":self.hub.injectors.values().map(InternalInjectorBinding::info).collect::<Vec<_>>(),"external_policies":self.hub.policies.values().map(ExternalPolicyBinding::info).collect::<Vec<_>>()})
+        json!({"write_stats":self.stats.info(),"injectors":self.hub.injectors.values().map(InternalInjectorBinding::info).collect::<Vec<_>>(),"external_policies":self.hub.policies.values().map(ExternalPolicyBinding::info).collect::<Vec<_>>()})
     }
     fn cancel(&mut self) {
         self.valid.store(false, Ordering::Release);
@@ -205,7 +208,7 @@ impl Runtime {
             if let Some((id, mut value)) = reply {
                 if res.is_ok() {
                     for (name, target) in reads {
-                        if let Ok(values) = target.read(&port) {
+                        if let Ok(values) = target.read(&mut &port) {
                             value["inputs"][name] = if values.len() == 1 {
                                 json!(values[0])
                             } else {
@@ -219,6 +222,7 @@ impl Runtime {
         });
     }
     fn tick(&mut self, r: &mut Recording) {
+        r.drain_injection_points();
         while let Ok(done) = self.rx.try_recv() {
             done(self, r)
         }
@@ -241,6 +245,9 @@ impl Runtime {
         let mut failures = vec![];
         let mut outputs = vec![];
         for (id, b) in &mut self.hub.injectors {
+            if b.worker.is_some() {
+                continue;
+            }
             if b.expired(t) {
                 expired.push(id.clone());
                 continue;
@@ -293,6 +300,41 @@ impl Runtime {
             self.fallback(r, b.binding.fallback());
         }
     }
+    fn finished(&mut self, id: String, status: Arc<Status>, error: Option<String>) {
+        // A replacement may already be running under the same user-provided id.
+        if self
+            .hub
+            .injectors
+            .get(&id)
+            .and_then(|i| i.worker.as_ref())
+            .is_some_and(|s| Arc::ptr_eq(s, &status))
+        {
+            self.hub.injectors.remove(&id);
+        }
+        let v = status.stats.info();
+        let level = if error.is_some() { "error" } else { "ok" };
+        let reason = error.map_or_else(|| "注入已结束".to_string(), |e| format!("注入失败 · {e}"));
+        let message = format!(
+            "{reason} · {id} · 写 {} 次 · {:.1} Hz · P95 {:.2} ms · Max {:.2} ms · 迟到 {} · 饱和 {}",
+            v["write_count"], v["actual_write_hz"].as_f64().unwrap_or_default(),
+            v["p95_dt_ms"].as_f64().unwrap_or_default(), v["max_dt_ms"].as_f64().unwrap_or_default(),
+            v["late_count"], v["saturation_count"]
+        );
+        self.events.push_back(json!({"log":message,"level":level}));
+        self.log(message);
+    }
+    fn remove_injector(&mut self, r: &Recording, id: &str) -> Option<Binding> {
+        let mut old = self.hub.injectors.remove(id)?;
+        if let Some(status) = old.worker {
+            status.valid.store(false, Ordering::Release);
+            if let Some(port) = r.ai_port() {
+                port.wake_injectors();
+            }
+            // The worker owns the fallback, including bitfield RMW.
+            old.binding.write = false;
+        }
+        Some(old.binding)
+    }
     fn bind(
         &mut self,
         r: &mut Recording,
@@ -306,15 +348,16 @@ impl Runtime {
             .unwrap_or(if external { "nn0" } else { "sig0" });
         match a["action"].as_str() {
             Some("list") => {
+                let engine = self.engine();
                 return Ok(
-                    json!({"ok":true,"injectors":self.engine()["injectors"],"policies":self.engine()["external_policies"]}),
-                )
+                    json!({"ok":true,"injectors":engine["injectors"],"policies":engine["external_policies"],"write_stats":engine["write_stats"]}),
+                );
             }
             Some("stop" | "remove") => {
                 let old = if external {
                     self.hub.policies.remove(id).map(|p| p.binding)
                 } else {
-                    self.hub.injectors.remove(id).map(|b| b.binding)
+                    self.remove_injector(r, id)
                 };
                 if let Some(b) = old.as_ref().filter(|b| b.write) {
                     self.cancel();
@@ -328,6 +371,7 @@ impl Runtime {
             return Err("write_locked".into());
         }
         let b = Binding::parse(a, external)?;
+        let mut destinations = Vec::new();
         let ns: Vec<_> = b.outputs.iter().map(|o| o.name.clone()).collect();
         for o in &b.outputs {
             if b.write && !virtual_name(&o.target) && !r.ai_channel(&o.target) {
@@ -335,8 +379,11 @@ impl Runtime {
                     return Err("not connected to hardware".into());
                 }
                 let target = Target::resolve(ctx, &o.target)?;
+                destinations.push(Some(target.clone()));
                 target.encode(&json!(o.safe))?;
                 self.targets.insert(o.target.clone(), target);
+            } else {
+                destinations.push(None);
             }
         }
         let inputs = b.inputs.clone();
@@ -356,6 +403,15 @@ impl Runtime {
         } else if !external {
             injector = Some(InternalInjectorBinding::new(b.clone(), a, start)?)
         }
+        let hardware = destinations.iter().any(Option::is_some);
+        let worker_inputs = if hardware && !external {
+            inputs
+                .iter()
+                .map(|n| Ok((r.probe_index(n), Target::resolve(ctx, n)?)))
+                .collect::<Result<Vec<_>, String>>()?
+        } else {
+            vec![]
+        };
         for n in &ns {
             r.ensure_ai(n)?
         }
@@ -363,13 +419,36 @@ impl Runtime {
         let old = if external {
             self.hub.policies.remove(&b.id).map(|p| p.binding)
         } else {
-            self.hub.injectors.remove(&b.id).map(|i| i.binding)
+            self.remove_injector(r, &b.id)
         };
         if let Some(old) = old.filter(|old| old.write) {
             self.cancel();
             self.fallback(r, old.fallback());
         }
-        if let Some(i) = injector {
+        if let Some(mut i) = injector {
+            if hardware {
+                let status = Arc::new(Status::default());
+                i.worker = Some(status.clone());
+                let tx = self.tx.clone();
+                let id = b.id.clone();
+                let finished = status.clone();
+                let done = Box::new(move |error: Option<String>| {
+                    let _ = tx.send(Box::new(move |rt, _| rt.finished(id, finished, error)));
+                });
+                self.dispatcher.install(
+                    r.ai_port().ok_or("disconnected")?,
+                    Job {
+                        program: i.clone(),
+                        inputs: worker_inputs,
+                        outputs: destinations,
+                        status,
+                        total: self.stats.clone(),
+                        points: r.injection_points().ok_or("disconnected")?,
+                        done,
+                        start: Instant::now(),
+                    },
+                )?;
+            }
             out["injector"] = i.info();
             self.hub.injectors.insert(b.id.clone(), i);
         } else {
@@ -606,7 +685,7 @@ impl Runtime {
         if req.deadline <= Instant::now() && req.command != "ld_emergency_stop" {
             return Err("expired request".into());
         }
-        if req.injector.is_some() && req.stop_generation != queue.stop_generation() {
+        if req.command == "ld_inject_signal" && req.stop_generation != queue.stop_generation() {
             return Err("injection cancelled by emergency stop".into());
         }
         if ctx["ok"] == false {
@@ -784,7 +863,7 @@ impl Runtime {
 
 pub fn gui_bridge_interval() -> i32 {
     RT.with_borrow(|rt| {
-        if !rt.hub.injectors.is_empty() {
+        if rt.hub.injectors.values().any(|i| i.worker.is_none()) {
             1
         } else if rt.stop.is_some() || rt.control_busy {
             4
@@ -800,7 +879,16 @@ pub fn gui_bridge_poll(r: &mut Recording) -> String {
             rt.calls += 1;
             rt.log("ld_emergency_stop");
             let out = rt.stop_all(r);
-            rt.dispatcher.finish(id, out);
+            // Acknowledge only after the worker has attempted every safety write.
+            // Qt never waits on USB, and the initial cancellation already ran on HTTP ingress.
+            let queue = rt.dispatcher.clone();
+            let reply = out.clone();
+            if !r
+                .ai_port()
+                .is_some_and(|port| port.clear_injectors(move || queue.finish(id, reply)))
+            {
+                rt.dispatcher.finish(id, out);
+            }
         }
         rt.tick(r);
         if let Some(event) = rt.events.pop_front() {
@@ -894,4 +982,9 @@ pub fn gui_bridge_inject_shadow(r: &mut Recording) -> String {
         rt.tick(r);
         rt.status().to_string()
     })
+}
+
+#[cfg(test)]
+pub(super) fn test_dispatcher() -> Arc<Dispatcher> {
+    RT.with_borrow(|rt| rt.dispatcher.clone())
 }

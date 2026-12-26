@@ -4,6 +4,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod injection;
+
 pub type Frame = Result<(u64, f64, Vec<f64>), String>;
 
 pub enum ProbeOp {
@@ -46,11 +48,16 @@ enum Command {
     StopAndConfirm,
     Pause,
     Unpause,
+    AddInjector(Box<injection::Job>),
+    InjectorChannels(Vec<String>),
+    WakeInjectors,
+    ClearInjectors(Option<Box<dyn FnOnce() + Send>>),
     Op(ProbeOp),
 }
 pub struct Stream {
     pub(crate) startup: Option<crate::probes::Startup>,
     pub frames: Receiver<Frame>,
+    pub(crate) points: injection::Points,
     hss: std::sync::Arc<std::sync::atomic::AtomicBool>,
     commands: std::sync::Arc<Sender<Command>>,
     worker: Option<JoinHandle<()>>,
@@ -66,6 +73,24 @@ pub(crate) struct MemoryPort {
     commands: std::sync::Weak<Sender<Command>>,
 }
 impl MemoryPort {
+    pub(crate) fn inject(&self, job: injection::Job) -> Result<(), String> {
+        self.commands
+            .upgrade()
+            .ok_or("probe disconnected")?
+            .send(Command::AddInjector(Box::new(job)))
+            .map_err(|_| "probe stopped".into())
+    }
+    pub(crate) fn clear_injectors(&self, done: impl FnOnce() + Send + 'static) -> bool {
+        self.commands.upgrade().is_some_and(|tx| {
+            tx.send(Command::ClearInjectors(Some(Box::new(done))))
+                .is_ok()
+        })
+    }
+    pub(crate) fn wake_injectors(&self) {
+        if let Some(tx) = self.commands.upgrade() {
+            let _ = tx.send(Command::WakeInjectors);
+        }
+    }
     // Queue core control on the existing sampler. Only a background worker waits for its reply.
     pub(crate) fn control(&self, action: &str) -> Result<bool, String> {
         let (tx, rx) = mpsc::channel();
@@ -275,7 +300,8 @@ impl Stream {
             let mut last: Option<f64> = None;
             // At most one read remains pending under UI backpressure.
             let mut pending = std::collections::VecDeque::<(f64, Vec<f64>)>::new();
-            let mut wait = Duration::ZERO;
+            let mut poll_due = Instant::now();
+            let mut writes = injection::Scheduler::default();
             let mut generation = if start_running { 1u64 } else { 0u64 };
             let mut paused = false;
             let mut paused_at: Option<Instant> = None;
@@ -283,14 +309,19 @@ impl Stream {
             let mut start = Instant::now();
             'outer: loop {
                 // A command also wakes long polling waits and empty HSS reads.
-                let next = if generation == 0 || paused {
-                    control
+                let poll_wait =
+                    (generation != 0).then(|| poll_due.saturating_duration_since(Instant::now()));
+                let wait = poll_wait
+                    .into_iter()
+                    .chain(writes.wait())
+                    .min()
+                    .filter(|_| !paused);
+                let next = match wait {
+                    Some(delay) => control.recv_timeout(delay),
+                    None => control
                         .recv()
-                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-                } else {
-                    control.recv_timeout(wait)
+                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
                 };
-                wait = Duration::ZERO;
                 let mut next = match next {
                     Ok(cmd) => Some(cmd),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -305,13 +336,32 @@ impl Stream {
                             | Command::StopAndConfirm
                     ) {
                         pending.clear();
+                        writes.invalidate();
+                    }
+                    if !matches!(
+                        cmd,
+                        Command::AddInjector(_)
+                            | Command::WakeInjectors
+                            | Command::ClearInjectors(_)
+                    ) {
+                        poll_due = Instant::now();
                     }
                     match cmd {
+                        Command::AddInjector(job) => writes.add(job),
+                        Command::InjectorChannels(names) => writes.reindex(&names),
+                        Command::WakeInjectors => {}
+                        Command::ClearInjectors(done) => {
+                            writes.clear(&mut sampler);
+                            if let Some(done) = done {
+                                done();
+                            }
+                        }
                         Command::Run(id) => {
                             sampler.interrupt(true);
                             last = None;
                             generation = id;
                             paused = false;
+                            writes.resume();
                             paused_at = None;
                             paused_total = Duration::ZERO;
                             start = Instant::now();
@@ -332,12 +382,14 @@ impl Stream {
                             sampler.interrupt(false);
                             generation = 0;
                             paused = false;
+                            writes.resume();
                             paused_at = None;
                         }
                         Command::StopAndConfirm => {
                             sampler.interrupt(false);
                             generation = 0;
                             paused = false;
+                            writes.resume();
                             paused_at = None;
                             if tx.send(Ok((0, 0., vec![]))).is_err() {
                                 break 'outer;
@@ -346,6 +398,7 @@ impl Stream {
                         Command::Pause => {
                             sampler.interrupt(false);
                             if !paused {
+                                writes.pause();
                                 paused = true;
                                 paused_at = Some(Instant::now());
                             }
@@ -355,15 +408,19 @@ impl Stream {
                                 if let Some(at) = paused_at.take() {
                                     paused_total += at.elapsed();
                                 }
+                                writes.resume();
                                 paused = false;
                             }
                         }
                         Command::Op(op) => {
+                            // Long bursts of unrelated reads must not starve a due write.
+                            writes.run(&mut sampler);
                             sampler.op(op);
                         }
                     }
                 }
-                if generation == 0 || paused {
+                writes.run(&mut sampler);
+                if generation == 0 || paused || Instant::now() < poll_due {
                     continue;
                 }
                 while let Some((ts, y)) = pending.pop_front() {
@@ -372,7 +429,7 @@ impl Stream {
                         Ok(()) => last = Some(ts),
                         Err(mpsc::TrySendError::Full(Ok((_, _, y)))) => {
                             pending.push_front((ts, y));
-                            wait = Duration::from_millis(1);
+                            poll_due = Instant::now() + Duration::from_millis(1);
                             continue 'outer;
                         }
                         Err(_) => break 'outer,
@@ -382,12 +439,19 @@ impl Stream {
                 let t = start.elapsed().saturating_sub(paused_total).as_secs_f64();
                 match sampler.poll(t, poll_ms, last.unwrap_or(0.0)) {
                     Err(e) => {
+                        writes.clear(&mut sampler);
                         let _ = tx.send(Err(e));
                         break;
                     }
-                    Ok(Samples::Wait(delay)) => wait = delay,
-                    Ok(Samples::Batch(batch)) => pending = batch.into(),
+                    Ok(Samples::Wait(delay)) => poll_due = Instant::now() + delay,
+                    Ok(Samples::Batch(batch)) => {
+                        if let Some((_, y)) = batch.last() {
+                            writes.capture(y);
+                        }
+                        pending = batch.into();
+                    }
                     Ok(Samples::Single(y)) => {
+                        writes.capture(&y);
                         let ts = if paced && !hardware {
                             t
                         } else {
@@ -402,15 +466,16 @@ impl Stream {
                             break;
                         }
                         if paced && poll_ms > 0.0 {
-                            wait = Duration::from_secs_f64(poll_ms / 1000.)
-                                .saturating_sub(iter_start.elapsed());
+                            poll_due = iter_start + Duration::from_secs_f64(poll_ms / 1000.);
                         }
                     }
                 }
             }
+            writes.clear(&mut sampler);
         });
         Self {
             startup: None,
+            points: Default::default(),
             frames,
             hss,
             commands: commands.into(),
@@ -470,6 +535,11 @@ impl Stream {
         });
         while self.frames.try_recv().is_ok() {}
     }
+    pub(crate) fn injector_channels(&self, names: &[String]) {
+        if self.hardware {
+            let _ = self.commands.send(Command::InjectorChannels(names.to_vec()));
+        }
+    }
     /// Bump generation without resetting the session timestamp clock (used when hot-swapping watches).
     pub fn swap_generation(&mut self) {
         if !self.error.is_empty() {
@@ -494,7 +564,10 @@ impl Stream {
         if self.hardware {
             if paused {
                 let _ = self.commands.send(Command::Pause);
-                self.halt()?;
+                if let Err(e) = self.halt() {
+                    let _ = self.commands.send(Command::Unpause);
+                    return Err(e);
+                }
             } else {
                 self.resume()?;
                 let _ = self.commands.send(Command::Unpause);
@@ -570,6 +643,7 @@ impl Stream {
 }
 impl Drop for Stream {
     fn drop(&mut self) {
+        let _ = self.commands.send(Command::ClearInjectors(None));
         self.startup.take(); // Cancel pending managed server launches before joining.
         // If MCU was halted by pause, resume cleanly before releasing probe (HANDOVER §2.3).
         if self.hardware && self.paused {

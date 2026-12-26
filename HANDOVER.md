@@ -919,7 +919,10 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
    - **P2 变量胶囊与 AI 隔离**：底层采样计划 `watches` 与用户变量胶囊 `hud_vars`、AI 变量胶囊 `ai_vars` 双向彻底解耦（兼容旧 `.livedebug`）；实现变量胶囊短拖排序与 260 ms 长按/水平拖出跨窗口拖拽（支持展开子成员，精准投放波形子图、FFT、XY 双轴及 3D 姿态智能识别 + 14 项模糊项共享选槽菜单）；新增独立悬浮「AI 变量」胶囊集中展示 AI 观测变量与 `ai.*`/`nn.*`/`shadow.*` 虚拟曲线。
    - **P3 视觉与动效升级**：新增 `AuraBackdrop.qml`（五组错位非对称椭圆柔光云团 + 暗角，替代同心圆背景）、`ThemedColorDialog.qml`（替换全应用 5 处系统原生取色器）、T3 Code 风格「主题与外观」页（双色圆球主题卡片、自定义主题创建/编辑/复制/JSON 导入导出、对比度 80–140%、毛玻璃不透明度 45–100%、面板动画时长 0–600 ms 与实时迷你面板动画预览）、`PopupMotion.qml` / `GlassPanel.qml` 统一补齐全部弹窗、菜单、4 窗口抽屉、时光机底栏与窗口贴靠平铺平滑动效及标题栏双击最大化/还原。
    - **P4 AI 闭环引擎补齐**：`desktop/src/ai_engine/{expr.rs,mlp.rs}` 1:1 复刻 Python `ai_engine.py` 的白名单安全数学表达式注入器（`kind: "expr"`，22 个数学函数、Python 优先级、链式比较、短路逻辑、条件表达式与变量名清洗）及外部 `.npz`（纯 Rust NPY v1/v2/v3，零 pickle）/ `.json` MLP 权重文件加载与 `gelu` 激活（1,152 组输出与 NumPy 最大误差 `4.44e-16`）。
+   - **方案 A · 探针线程直写注入与回放文案统一**：
+     - 界面用户可见「时光机」文案统一调整为「回放」（底栏 `⏱ 回放` 与波形右键菜单）。
+     - 针对实机云台调试发现的「Qt UI 线程调度 + 无界 FIFO 导致 `ld_inject_signal` 经 J-Link 写入出现 10–20 ms 离散台阶、在高带宽窄步长 TD（如 `h = 0.0015 s`）+ 高 `Kd` 下诱发锯齿力矩震荡」问题，新增 `desktop/src/stream/injection.rs` 将实机 `write` 注入彻底迁出 Qt 线程、直接由 Rust 探针工作线程 `stream.rs` 到期瞬间实时求值直写（`write` 默认 `1000 Hz`、上限 `2000 Hz`，未开采样也可独立运行，停核暂停、急停/到期/断连同线程写回安全值，零 FIFO 堆积），并暴露 `actual_write_hz / p95_dt_ms / max_dt_ms / late_count / write_count` 遥测至 `ld_get_state`、`ld_inject_signal(action:"list")`、日志与 AI 提示词；同时注明 USB Full-Speed 探针约 ~1 ms 物理帧粒度边界（极窄 TD 精度验收建议配合板端连续波形或放宽滤波步长）。
 4. **最新全量验证基线**：
-   - `cargo test --locked`：**127 通过，0 失败，4 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets` 与 `cargo build --release --locked` 全通过；
+   - `cargo test --locked`：**131 通过，0 失败，4 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets` 与 `cargo build --release --locked` 全通过；
    - 离屏 `--release` 烟测全绿（空白工程含 7 项真实鼠标长按拖放、4 窗口抽屉位置、日志/提示词/目录记忆、XY、Theme、AI 影子通道）；
    - 真机回归（J-Link `SAM-ICE #29734569` + `STM32F407IG` / `HeavyEngineer_Gimbal.elf`）：`real_hardware_readonly_smoke` 通过，SWD 采样率 **2347.6 Hz**，10 kHz 循环最大 UI 帧耗时 **0.039 ms**，退出后零残留探针进程。

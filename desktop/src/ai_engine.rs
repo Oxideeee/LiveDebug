@@ -333,10 +333,12 @@ impl Binding {
     }
 }
 
+#[derive(Clone)]
 pub struct InternalInjectorBinding {
+    pub worker: Option<std::sync::Arc<crate::stream::injection::Status>>,
     pub binding: Binding,
     spec: Value,
-    policy: Option<Policy>,
+    policy: Option<std::sync::Arc<Policy>>,
     saturation_count: u64,
     start: f64,
     next: f64,
@@ -350,9 +352,11 @@ impl InternalInjectorBinding {
             Some(mode @ ("expr" | "mlp")) => Some(Policy::prepare(mode, &spec, &binding.inputs)?),
             _ => None,
         };
-        let rate = spec["rate_hz"].as_f64().unwrap_or(100.);
+        let rate = spec["rate_hz"]
+            .as_f64()
+            .unwrap_or(if binding.write { 1000. } else { 100. });
         let duration = spec["duration_s"].as_f64();
-        if !(0.0..=1000.).contains(&rate) || rate == 0. || duration.is_some_and(|d| d <= 0.) {
+        if !(0.0..=2000.).contains(&rate) || rate == 0. || duration.is_some_and(|d| d <= 0.) {
             return Err("invalid rate_hz or duration_s".into());
         }
         let obj = spec.as_object_mut().ok_or("invalid signal")?;
@@ -399,7 +403,8 @@ impl InternalInjectorBinding {
         let b = Self {
             binding,
             spec,
-            policy,
+            policy: policy.map(Into::into),
+            worker: None,
             saturation_count: 0,
             start,
             next: start,
@@ -422,7 +427,17 @@ impl InternalInjectorBinding {
         v["kind"] = self.spec["kind"].clone();
         v["rate_hz"] = json!(1. / self.period);
         v["duration_s"] = json!(self.duration);
+        if let Some(status) = &self.worker {
+            status.stats.fill(&mut v);
+        }
         v
+    }
+    pub fn period(&self) -> f64 {
+        self.period
+    }
+    pub fn next_deadline(&self) -> f64 {
+        self.next
+            .min(self.duration.map_or(f64::INFINITY, |d| self.start + d))
     }
     pub fn expired(&self, now: f64) -> bool {
         self.duration.is_some_and(|d| now >= self.start + d)
@@ -495,6 +510,7 @@ impl ClosedLoopControllerHub {
         let safe = self
             .injectors
             .values()
+            .filter(|i| i.worker.is_none())
             .map(|i| &i.binding)
             .chain(self.policies.values().map(|p| &p.binding))
             .flat_map(Binding::fallback)
@@ -508,6 +524,19 @@ impl ClosedLoopControllerHub {
 #[cfg(test)]
 mod live_tests {
     use super::*;
+    #[test]
+    fn injection_rates() {
+        for (mode, default) in [("shadow", 100.), ("write", 1000.)] {
+            let mut a = json!({"mode":mode,"target":"motor"});
+            let compile =
+                |a: &Value| InternalInjectorBinding::new(Binding::parse(a, false).unwrap(), a, 0.);
+            assert_eq!(compile(&a).unwrap().info()["rate_hz"], default);
+            for rate in [-1., 0., 0.1, 1001., 2000., 2001.] {
+                a["rate_hz"] = json!(rate);
+                assert_eq!(compile(&a).is_ok(), rate > 0. && rate <= 2000.);
+            }
+        }
+    }
     #[test]
     fn generators_rate_saturation_and_duration() {
         for kind in ["sine", "square", "step", "ramp", "chirp", "lqr", "mlp"] {

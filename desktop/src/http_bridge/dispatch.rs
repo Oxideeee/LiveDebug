@@ -12,6 +12,10 @@ pub(super) struct Dispatcher {
 #[derive(Default)]
 struct Queue {
     closed: bool,
+    workers: Vec<(
+        std::sync::Weak<crate::stream::injection::Status>,
+        crate::stream::MemoryPort,
+    )>,
     next: u64,
     stop_generation: u64,
     requests: VecDeque<Request>,
@@ -48,9 +52,36 @@ fn canonical(name: &str) -> &str {
         .and_then(|s| s["name"].as_str())
         .unwrap_or(name)
 }
+impl Queue {
+    fn stop_workers(&mut self) {
+        for (weak, port) in self.workers.drain(..) {
+            if let Some(status) = weak.upgrade() {
+                status.valid.store(false, Ordering::Release);
+                port.wake_injectors();
+            }
+        }
+    }
+}
 impl Dispatcher {
+    pub fn install(
+        &self,
+        port: crate::stream::MemoryPort,
+        job: crate::stream::injection::Job,
+    ) -> Result<(), String> {
+        let mut q = self.queue.lock().unwrap();
+        if q.closed || q.requests.iter().any(|r| r.command == "ld_emergency_stop") {
+            return Err("injection cancelled by emergency stop".into());
+        }
+        q.workers.retain(|(weak, _)| weak.strong_count() > 0);
+        let weak = Arc::downgrade(&job.status);
+        port.inject(job)?;
+        q.workers.push((weak, port));
+        Ok(())
+    }
     pub fn cancel_injections(&self) {
-        self.queue.lock().unwrap().stop_generation += 1;
+        let mut q = self.queue.lock().unwrap();
+        q.stop_generation += 1;
+        q.stop_workers();
     }
     pub fn stop_generation(&self) -> u64 {
         self.queue.lock().unwrap().stop_generation
@@ -200,6 +231,7 @@ impl Dispatcher {
                 deadline: Instant::now() + timeout,
             };
             if name == "ld_emergency_stop" {
+                q.stop_workers();
                 q.requests.push_front(req)
             } else {
                 q.requests.push_back(req)

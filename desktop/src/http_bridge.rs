@@ -161,7 +161,7 @@ pub fn serve_http(port: u16, state: BridgeState) -> std::io::Result<()> {
 // In-GUI stoppable HTTP / MCP bridge controller (1:1 Python AiBridgeDialog)
 // ---------------------------------------------------------------------------
 mod dispatch;
-mod io;
+pub(crate) mod io;
 mod runtime;
 use dispatch::{error, Dispatcher};
 pub use runtime::*;
@@ -631,5 +631,217 @@ mod tests {
         gui_bridge_stop(&mut r);
         client.join().unwrap();
         assert_eq!(cell.load(Ordering::Acquire), 2);
+    }
+}
+
+#[cfg(test)]
+mod periodic_tests {
+    use super::*;
+    use crate::{
+        stream::{ProbeOp, Stream},
+        Recording,
+    };
+    use std::{
+        sync::{atomic::AtomicU32, Mutex},
+        thread,
+        time::Instant,
+    };
+    const CTX: &str = r#"{"targets":[{"name":"motor","addr":4,"dtype":"f32"},{"name":"x","addr":8,"dtype":"f32"},{"name":"bits","addr":12,"dtype":"u8","bit_offset":2,"bit_size":3}]}"#;
+    type Trace = Arc<Mutex<Vec<(Instant, f32)>>>;
+    fn probe(running: bool) -> (Recording, Trace, Arc<AtomicU32>) {
+        let trace = Trace::default();
+        let log = trace.clone();
+        let reads = Arc::new(AtomicU32::new(0));
+        let count = reads.clone();
+        let s = Stream::hardware_paced_with_start(
+            |_| Ok(vec![2.]),
+            move |op| match op {
+                ProbeOp::ReadMem { addr, len, reply } => {
+                    assert_eq!((addr, len), (8, 4));
+                    count.fetch_add(1, Ordering::Relaxed);
+                    reply.send(Ok(3f32.to_le_bytes().to_vec())).unwrap();
+                }
+                ProbeOp::WriteMem { addr, data, reply } => {
+                    assert_eq!(addr, 4);
+                    log.lock()
+                        .unwrap()
+                        .push((Instant::now(), f32::from_le_bytes(data.try_into().unwrap())));
+                    reply.send(Ok(())).unwrap();
+                }
+                ProbeOp::Halt { reply } | ProbeOp::Resume { reply } => reply.send(Ok(())).unwrap(),
+                _ => panic!("unexpected op"),
+            },
+            1.,
+            running,
+        );
+        let mut r = Recording::streaming(vec!["x".into()], s);
+        gui_bridge_set_write(&mut r, true);
+        (r, trace, reads)
+    }
+    fn cmd(r: &mut Recording, name: &'static str, args: Value) -> Value {
+        let d = runtime::test_dispatcher();
+        let h = thread::spawn(move || d.call(name, &args));
+        while !h.is_finished() {
+            if !gui_bridge_poll(r).is_empty() {
+                gui_bridge_reply(r, CTX);
+            }
+            thread::sleep(Duration::from_micros(100));
+        }
+        let v = h.join().unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        v
+    }
+    fn sleep(ms: u64) {
+        thread::sleep(Duration::from_millis(ms))
+    }
+    #[test]
+    fn periodic_write_without_gui_or_sampling() {
+        for running in [false, true] {
+            let (mut r, trace, _) = probe(running);
+            let res = cmd(
+                &mut r,
+                "ld_inject_signal",
+                json!({"mode":"write","target":"motor","freq_hz":6.,"safe_value":-2.}),
+            );
+            assert_eq!(res["injector"]["rate_hz"], 1000.);
+            let before = trace.lock().unwrap().len();
+            sleep(120); // No GUI poll or runtime tick throughout the measurement.
+            let samples = trace.lock().unwrap().clone();
+            assert!(samples.len() >= before + 80, "{}", samples.len());
+            let (start, y0) = samples[0];
+            for (at, y) in &samples {
+                let expected =
+                    (6. * std::f64::consts::TAU * at.duration_since(start).as_secs_f64()
+                        + f64::from(y0).asin())
+                    .sin();
+                assert!((expected - f64::from(*y)).abs() < 0.08, "{expected} vs {y}");
+            }
+            r.set_paused(true).unwrap();
+            let n = trace.lock().unwrap().len();
+            sleep(25);
+            assert_eq!(trace.lock().unwrap().len(), n);
+            let state = cmd(&mut r, "ld_get_state", json!({}));
+            let list = cmd(&mut r, "ld_inject_signal", json!({"action":"list"}));
+            let stats = &list["injectors"][0];
+            eprintln!(
+                "sampling={running}, writes in 120ms={}, stats={stats}",
+                samples.len() - before
+            );
+            assert_eq!(stats, &state["ai_engine"]["injectors"][0]);
+            assert_eq!(stats["write_count"], n);
+            assert!(stats["actual_write_hz"].as_f64().unwrap() > 700.);
+            assert!(stats["p95_dt_ms"].as_f64().unwrap() < 2.5);
+            assert!(stats["max_dt_ms"].as_f64().unwrap() >= stats["p95_dt_ms"].as_f64().unwrap());
+            assert!(list["write_stats"]["write_count"].as_u64().unwrap() >= n as u64);
+            let (times, _) = r.ai_samples("ai.sig0.out0", f64::INFINITY).unwrap();
+            assert!(times.last().unwrap() - times[0] > 0.09);
+            r.set_paused(false).unwrap();
+            sleep(20);
+            assert!(trace.lock().unwrap().len() > n);
+            let d = runtime::test_dispatcher();
+            let h = thread::spawn(move || d.call("ld_emergency_stop", &json!({})));
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while trace.lock().unwrap().last().unwrap().1 != -2. {
+                assert!(Instant::now() < deadline, "fallback waited for GUI");
+                sleep(1);
+            }
+            let n = trace.lock().unwrap().len();
+            gui_bridge_poll(&mut r);
+            assert_eq!(h.join().unwrap()["stopped"], 1);
+            sleep(15);
+            assert_eq!(trace.lock().unwrap().len(), n);
+            assert!(gui_bridge_status().contains("P95"));
+        }
+    }
+    #[test]
+    fn periodic_bitfield_failure_remove_and_disconnect() {
+        for action in ["fail", "remove", "disconnect"] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let s = Stream::hardware_paced_with_start(
+                |_| Ok(vec![]),
+                move |op| match op {
+                    ProbeOp::ReadMem {
+                        addr: 12,
+                        len: 1,
+                        reply,
+                    } => reply.send(Ok(vec![0xe3])).unwrap(),
+                    ProbeOp::WriteMem {
+                        addr: 12,
+                        data,
+                        reply,
+                    } => {
+                        tx.send(data[0]).unwrap();
+                        let result = if action == "fail" && data[0] == 0xf7 {
+                            Err("mock failure".into())
+                        } else {
+                            Ok(())
+                        };
+                        reply.send(result).unwrap();
+                    }
+                    _ => panic!("unexpected op"),
+                },
+                1.,
+                false,
+            );
+            let mut r = Recording::streaming(vec![], s);
+            gui_bridge_set_write(&mut r, true);
+            cmd(
+                &mut r,
+                "ld_inject_signal",
+                json!({"mode":"write","kind":"const","target":"bits","value":5,"safe_value":1,"rate_hz":1}),
+            );
+            let next = || rx.recv_timeout(Duration::from_millis(500)).unwrap();
+            assert_eq!(next(), 0xf7);
+            match action {
+                "remove" => {
+                    cmd(&mut r, "ld_inject_signal", json!({"action":"remove"}));
+                }
+                "disconnect" => r.disconnect_in_place(),
+                _ => {}
+            }
+            assert_eq!(next(), 0xe7);
+            assert!(rx.recv_timeout(Duration::from_millis(10)).is_err());
+            gui_bridge_poll(&mut r);
+            if action == "fail" {
+                assert!(gui_bridge_status().contains("mock failure"));
+            }
+        }
+    }
+    #[test]
+    fn periodic_feedback_and_expiry() {
+        let model = ai_engine::policy_tests::http_model();
+        for running in [true, false] {
+            let (mut r, trace, reads) = probe(running);
+            for mut args in [
+                json!({"kind":"expr","expr":"2*x0"}),
+                json!({"kind":"lqr","K":[-2.]}),
+                json!({"kind":"mlp","model_path":model.0}),
+            ] {
+                args.as_object_mut().unwrap().extend(json!({"mode":"write","inputs":["x"],"target":"motor","max":5.,"safe_value":-1.,"duration_s":0.04}).as_object().unwrap().clone());
+                cmd(&mut r, "ld_inject_signal", args);
+                sleep(70);
+                let points = std::mem::take(&mut *trace.lock().unwrap());
+                assert!(points.len() > 5, "{points:?}");
+                assert_eq!(points.last().unwrap().1, -1.);
+                assert!(
+                    points[2..points.len() - 1]
+                        .iter()
+                        .all(|(_, v)| *v == if running { 4. } else { 5. }),
+                    "{points:?}"
+                );
+                assert!(
+                    cmd(&mut r, "ld_inject_signal", json!({"action":"list"}))["injectors"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+            let n = reads.load(Ordering::Relaxed);
+            if running {
+                assert!(n <= 3)
+            } else {
+                assert!(n > 15)
+            }
+        }
     }
 }

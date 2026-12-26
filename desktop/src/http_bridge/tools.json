@@ -590,7 +590,9 @@
         },
         "rate_hz": {
           "type": "number",
-          "maximum": 1000
+          "exclusiveMinimum": 0,
+          "maximum": 2000,
+          "description": "write 默认 1000 Hz，实机由独立 Rust 探针线程直接调度。shadow 默认 100 Hz。"
         },
         "duration_s": {
           "type": "number"

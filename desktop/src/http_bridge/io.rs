@@ -1,4 +1,4 @@
-// Probe access runs off Qt. A single FIFO orders writes and safety fallbacks;
+// One-shot and external policy operations use this FIFO. Periodic writes run on the sampler;
 // a weak MemoryPort prevents jobs from crossing a reconnect.
 use super::*;
 use crate::{
@@ -23,8 +23,21 @@ pub(super) fn submit(job: impl FnOnce() + Send + 'static) {
     let _ = tx.send(Box::new(job));
 }
 
+pub(crate) trait Memory {
+    fn read_mem(&mut self, addr: u32, len: usize) -> Result<Vec<u8>, String>;
+    fn write_mem(&mut self, addr: u32, data: Vec<u8>) -> Result<(), String>;
+}
+impl Memory for &MemoryPort {
+    fn read_mem(&mut self, addr: u32, len: usize) -> Result<Vec<u8>, String> {
+        MemoryPort::read_mem(self, addr, len)
+    }
+    fn write_mem(&mut self, addr: u32, data: Vec<u8>) -> Result<(), String> {
+        MemoryPort::write_mem(self, addr, data)
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct Target {
+pub(crate) struct Target {
     addr: u32,
     dtype: String,
     offset: u8,
@@ -113,7 +126,7 @@ impl Target {
     }
     pub fn write(
         &self,
-        port: &MemoryPort,
+        port: &mut impl Memory,
         mut bytes: Vec<u8>,
         valid: &AtomicBool,
     ) -> Result<(), String> {
@@ -131,7 +144,7 @@ impl Target {
         }
         port.write_mem(self.addr, bytes)
     }
-    pub fn read(&self, port: &MemoryPort) -> Result<Vec<f64>, String> {
+    pub fn read(&self, port: &mut impl Memory) -> Result<Vec<f64>, String> {
         let w = dtype_width(&self.dtype)?;
         let raw = port.read_mem(self.addr, w * self.count)?;
         if raw.len() != w * self.count {
@@ -172,7 +185,7 @@ impl Writes {
             if Instant::now() > self.deadline || !self.valid.load(Ordering::Acquire) {
                 return Err("write expired".into());
             }
-            if let Err(e) = target.write(port, bytes, &self.valid) {
+            if let Err(e) = target.write(&mut &*port, bytes, &self.valid) {
                 // A failed target must not prevent the other safety outputs being applied.
                 failure = Some(e);
             }
@@ -189,7 +202,7 @@ pub(super) fn fresh(ctx: &Value, port: &MemoryPort, names: &[String], mut out: V
         }) {
             continue;
         }
-        match Target::resolve(ctx, name).and_then(|t| t.read(port)) {
+        match Target::resolve(ctx, name).and_then(|t| t.read(&mut &*port)) {
             Ok(v) => {
                 let row = ctx["targets"]
                     .as_array()
