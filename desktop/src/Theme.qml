@@ -26,6 +26,7 @@ QtObject {
         adaptive_poll_pace: true,
         auto_reload_elf: true,
         wave_max_hz: 1000,
+        wave_quality_marks: false,
         exact_cache_s: 300,
         archive_compress: false,
         csv_mode: "等间隔重采样 (Ozone)",

@@ -240,7 +240,8 @@ Item {
     // Drop the clock dependency while hidden. Rebinding on show reads the latest archive.
     readonly property bool showingCurves: body.wave && visible && body.bound.length > 0
     readonly property int displayTick: showingCurves ? root.tick : -1
-    readonly property var qualityEvents: showingCurves ? (root.samplingQuality?.events || []) : []
+    readonly property var qualityEvents: showingCurves && Theme.config.wave_quality_marks === true
+        ? (root.samplingQuality?.events || []) : []
     readonly property var scales: {
         const frame=displayTick
         const axes=Array.from({length:body.panes},()=>({lo:Infinity,hi:-Infinity,all:true}))
@@ -1377,6 +1378,21 @@ Item {
                         text: "全通道 0–1 归一化"
                         checked: view.normalizeAll
                         onToggled: view.editAxis({force_normalize: checked})
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 6
+                    Label { Layout.preferredWidth: 48; text: "标记"; color: Theme.muted; font.pixelSize: 12 }
+                    ThemedCheckBox {
+                        objectName: "waveQualityMarks"
+                        text: "采样异常标记"
+                        checked: Theme.config.wave_quality_marks === true
+                        onToggled: {
+                            const patch = {wave_quality_marks: checked}
+                            Theme.applyConfig(patch)
+                            const saved = JSON.parse(root.recording.saveUiConfig(JSON.stringify(patch)))
+                            if (!saved.ok) root.notify("标记设置仅本次生效 · " + saved.error, "warn")
+                        }
                     }
                 }
                 // 刷新率

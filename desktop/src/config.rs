@@ -190,6 +190,7 @@ pub fn default_config() -> Map<String, Value> {
     m.insert("adaptive_poll_pace".into(), json!(true));
     m.insert("auto_reload_elf".into(), json!(true));
     m.insert("wave_max_hz".into(), json!(1000));
+    m.insert("wave_quality_marks".into(), json!(false));
     m.insert("exact_cache_s".into(), json!(300));
     m.insert("archive_compress".into(), json!(false));
     m.insert("session_enabled".into(), json!(true));
@@ -662,6 +663,8 @@ mod tests {
         let initial = load_from(&path);
         assert_eq!(initial["config"]["theme_id"], "dark");
         assert_eq!(initial["config"]["skipped_update_version"], "");
+        assert_eq!(initial["config"]["wave_quality_marks"], false);
+        save_to(&path, r#"{"wave_quality_marks":true}"#).unwrap();
         save_to(&path, r#"{"skipped_update_version":"v2.0.0"}"#).unwrap();
         let saved = save_to(
             &path,
@@ -676,6 +679,7 @@ mod tests {
         assert_eq!(reloaded["config"]["theme_id"], "cyber");
         assert_eq!(reloaded["config"]["skipped_update_version"], "v2.0.0");
         assert_eq!(reloaded["config"]["default_speed_khz"], 4000);
+        assert_eq!(reloaded["config"]["wave_quality_marks"], true);
 
         // Verify directory listing and text export helper used by ThemedFileDialog / FaultDialog
         let txt_path = dir.join("report.txt");

@@ -51,6 +51,11 @@ Item {
         // Plain JS fields keep instrumentation out of QML binding dependencies.
         property var calls: ({pump:0, bounds:0, duration:0})
         property string error: ""
+        property var savedPatch: null
+        function saveUiConfig(patch) {
+            savedPatch = JSON.parse(patch)
+            return JSON.stringify({ok:true,config:savedPatch})
+        }
         function pump() { ++calls.pump; return error }
         function intersection() { return 0.5 }
         function bounds() { ++calls.bounds; return [0,1] }
@@ -118,15 +123,36 @@ Item {
         }
         function test_qualityBands() {
             const span=view.menuTimeline.duration
-            session.samplingQuality={events:[{kind:"overflow",from:span/4,to:span/2}]}
+            session.samplingQuality={late_intervals:454, events:[
+                {kind:"late",from:span/4,to:span/2},
+                {kind:"overflow",from:span/3,to:span/2},
+                {kind:"index_gap",from:span/2,to:span*0.75}]}
+            const toggle=findChild(view,"waveQualityMarks")
+            verify(!toggle.checked)
+            compare(view.qualityEvents.length,0)
+            verify(!findChild(view,"qualityBand0"))
+            view.waveDrawerOpen=true
+            tryCompare(view.drawer,"drawerProgress",1)
+            mouseClick(toggle)
+            compare(backend.savedPatch.wave_quality_marks,true)
+            compare(view.qualityEvents.length,3)
             const band=findChild(view,"qualityBand0")
             verify(!!band && band.visible)
             fuzzyCompare(band.x,view.width/4,0.1)
             fuzzyCompare(band.width,view.width/4,0.1)
+            mouseClick(toggle)
+            compare(backend.savedPatch.wave_quality_marks,false)
+            compare(view.qualityEvents.length,0)
+            compare(session.samplingQuality.late_intervals,454)
+            compare(session.samplingQuality.events.length,3)
+            mouseClick(toggle)
             session.samplingQuality={events:[{kind:"late",from:span*2,to:span*3}]}
-            verify(!band.visible)
+            verify(!findChild(view,"qualityBand0").visible)
             panel.bound=[]
             compare(view.qualityEvents.length,0)
+            mouseClick(toggle)
+            view.waveDrawerOpen=false
+            tryCompare(view.drawer,"drawerProgress",0)
         }
         function test_fastWave() {
             clock.waveHz=1000
