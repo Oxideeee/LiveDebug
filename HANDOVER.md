@@ -900,3 +900,26 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
    - `cargo test --locked real_hardware_readonly_smoke -- --ignored --nocapture` 通过：自动发现 `SAM-ICE (#29734569)`，SWD 实测采样率 **2249–2318 Hz**（`uwTick` 单调递增），实机 `RCC.CR=0x03037F83` / `RCC.CFGR=0x0000940A`，实机 SRAM `0x20000000` 256B 读取与无侵入 SCB Fault 体检全部通过。
    - 实机 GUI + 真实 `STM32F407IG.svd`（46 外设）+ 实时 CSV 录制（~1670 帧）+ Python `import_watch_csv` 回读一致；实机 `--mcp --monitor=jlink:29734569` 14 项工具端到端通过；全量 Python `unittest` **164/164** 通过；退出后零残留探针进程。
    - 启动方式：`./desktop/run.sh [工程.livedebug|固件.elf|数据.csv]`；当前保持在 `feature/rust-qml`，待用户确认后再决定是否合并 `main` 与发布打包。
+
+## Rust 迁移进度补充 · 1:1 功能齐平（T1–T7）与体验/视觉深度打磨（P1–P4）
+
+在 `feature/rust-qml` 上已完成相对 Python 原版的全面 1:1 功能对齐及多轮实机与视觉体验升级：
+
+1. **无损长时存储与性能架构（`82fdb3f`）**：默认无损原始采样保留（1.5 GiB 内存上限）+ L1(64)/L2(1024) 两级 Min/Max 金字塔 + 百万倍缩放上限，500 万点 × 10 通道全视口渲染约 `0.34 ms`。
+2. **T1–T7 全量功能对齐（`176e698`–`88a30a3`）**：
+   - **T1 设置/导出/交互**：Ozone 等间隔重采样与 3–15 位精度 CSV 导出、HUD 直接导出防覆盖、`MultiEffect` 背景模糊与窗体透明度、`Ctrl+L` 日志切换、HUD 拖拽排序、`recent_svds`；
+   - **T2 异步在线更新**：`updater.rs` + `UpdateDialog.qml`（Git 远程检查 + GitHub Releases 回退 + 脏工作区拒绝 + `--ff-only`）；
+   - **T3 完整 RTT**：SRAM 自动扫描 `_SEGGER_RTT`、多路环形读写回写 `rd_off`/`wr_off`、UTF-8 日志导出、JustFloat/Fixed/FireWater 状态化解码直通 `rtt.ch*` 虚拟波形；
+   - **T4 J-Link HSS**：原生 FFI 硬件高速采样、跨包残余拼接、32 位微秒回绕与自动回退 SWD；
+   - **T5 实时双向 AI 闭环**：18 个工具实时派发、闭环注入器、外部策略 `/controller/step` 看门狗安全降级与一键急停；
+   - **T6 GPU 3D 渲染**：原生 C++ `PoseGeometry`（`QSGGeometryNode` + `QSGVertexColorMaterial`）零 JSON 渲染、3MF 多色材质、二进制磁盘缓存与标准球体；
+   - **T7 多探针后端**：`probes/` 模块支持 ST-Link、CMSIS-DAP、OpenOCD TCL RPC、PyOCD、TCP GDB Server RSP、`multi:` 顺序回退与地址段路由及统一 USB 发现。
+3. **P1–P4 实测问题修复与视觉/交互升级（`9ed07bb`–P4）**：
+   - **P1 核心修复**：`mesh.rs` 重构为流式 XML 快速扫描 + 扁平子采样网格抽稀（上限 512 MiB ZIP / 2 GiB XML / 1500 万面，支持跨文件组件、URL 解码与 Bambu `paint_color`，实测用户 56 个真实 3MF 100% 解析成功，686 MiB XML 模型 3.58s 完成并写入缓存）；波形近最新处滚轮缩放自动对齐最新时间、双击复位全景、`Space` 切换时光机回放；修复底部日志抽屉空白问题并升级为彩色分级 `ListView` + 全模块/AI 操作日志；底栏新增「⏱ 时光机」重开按钮；AI 接口弹窗补齐第 4 张滚动「给 AI 的提示词」实时上下文卡片；全应用文件弹窗按类别持久化目录记忆并增加桌面/下载快捷入口；彻底清除原生黄色 `ToolTip.` 提示。
+   - **P2 变量胶囊与 AI 隔离**：底层采样计划 `watches` 与用户变量胶囊 `hud_vars`、AI 变量胶囊 `ai_vars` 双向彻底解耦（兼容旧 `.livedebug`）；实现变量胶囊短拖排序与 260 ms 长按/水平拖出跨窗口拖拽（支持展开子成员，精准投放波形子图、FFT、XY 双轴及 3D 姿态智能识别 + 14 项模糊项共享选槽菜单）；新增独立悬浮「AI 变量」胶囊集中展示 AI 观测变量与 `ai.*`/`nn.*`/`shadow.*` 虚拟曲线。
+   - **P3 视觉与动效升级**：新增 `AuraBackdrop.qml`（五组错位非对称椭圆柔光云团 + 暗角，替代同心圆背景）、`ThemedColorDialog.qml`（替换全应用 5 处系统原生取色器）、T3 Code 风格「主题与外观」页（双色圆球主题卡片、自定义主题创建/编辑/复制/JSON 导入导出、对比度 80–140%、毛玻璃不透明度 45–100%、面板动画时长 0–600 ms 与实时迷你面板动画预览）、`PopupMotion.qml` / `GlassPanel.qml` 统一补齐全部弹窗、菜单、4 窗口抽屉、时光机底栏与窗口贴靠平铺平滑动效及标题栏双击最大化/还原。
+   - **P4 AI 闭环引擎补齐**：`desktop/src/ai_engine/{expr.rs,mlp.rs}` 1:1 复刻 Python `ai_engine.py` 的白名单安全数学表达式注入器（`kind: "expr"`，22 个数学函数、Python 优先级、链式比较、短路逻辑、条件表达式与变量名清洗）及外部 `.npz`（纯 Rust NPY v1/v2/v3，零 pickle）/ `.json` MLP 权重文件加载与 `gelu` 激活（1,152 组输出与 NumPy 最大误差 `4.44e-16`）。
+4. **最新全量验证基线**：
+   - `cargo test --locked`：**127 通过，0 失败，4 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets` 与 `cargo build --release --locked` 全通过；
+   - 离屏 `--release` 烟测全绿（空白工程含 7 项真实鼠标长按拖放、4 窗口抽屉位置、日志/提示词/目录记忆、XY、Theme、AI 影子通道）；
+   - 真机回归（J-Link `SAM-ICE #29734569` + `STM32F407IG` / `HeavyEngineer_Gimbal.elf`）：`real_hardware_readonly_smoke` 通过，SWD 采样率 **2347.6 Hz**，10 kHz 循环最大 UI 帧耗时 **0.039 ms**，退出后零残留探针进程。
