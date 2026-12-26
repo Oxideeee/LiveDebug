@@ -357,6 +357,29 @@ Rectangle {
             }
         }
         PillButton {
+            visible: body.wave
+            text: "ƒx"
+            compact: true; implicitHeight: 23
+            variant: "ghost"
+            ToolTip.visible: hovered
+            ToolTip.text: "数学通道"
+            onClicked: {
+                workspaceStage.activate(panel.index)
+                projectWindow.showMath(projectWindow.mathRows[0]?.name || "",[])
+            }
+        }
+        PillButton {
+            visible: body.wave
+            text: projectWindow.triggerLabel
+            compact: true; implicitHeight: 23
+            variant: projectWindow.triggering ? "tonal" : "ghost"
+            onClicked: {
+                workspaceStage.activate(panel.index)
+                if (projectWindow.triggering) projectWindow.triggerActions(this)
+                else projectWindow.showTrigger("")
+            }
+        }
+        PillButton {
             text: "—"
             compact: true; implicitHeight: 22
             Layout.preferredWidth: 24

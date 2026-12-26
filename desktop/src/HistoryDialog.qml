@@ -25,7 +25,7 @@ Dialog {
 
     property var quality: ({})
     signal locate(real t)
-    signal replaySession(string path)
+    signal replaySession(string path, string analysis)
     signal sessionSettingsChanged()
     function openSessions() { sessions.open() }
     // Pin the selected event while new samples arrive, even if the live ring wraps.
@@ -369,7 +369,7 @@ Dialog {
                 } else {
                     sessions.close()
                     dlg.close()
-                    dlg.replaySession(result.path)
+                    dlg.replaySession(result.path, JSON.stringify(result.analysis || {}))
                 }
             })
         }

@@ -33,6 +33,7 @@ fn main() {
         "src/ThemedFileDialog.qml",
         "src/TargetPopover.qml",
         "src/HistoryDialog.qml",
+        "src/AnalysisDialog.qml",
         "src/TopSnapBar.qml",
         "src/SettingsDialog.qml",
         "src/UpdateDialog.qml",

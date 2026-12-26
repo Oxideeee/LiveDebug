@@ -1,0 +1,319 @@
+//! Host-only, sample-clock analysis. The expression parser has no access to an
+//! injector, file system or probe. All signal state belongs to one engine.
+mod signal;
+mod trigger;
+use crate::ai_engine::expr::{parse_signal, Expr};
+use serde_json::Value;
+use signal::Signal;
+use trigger::Trigger;
+
+pub(crate) fn signal_function(name: &str) -> bool {
+    matches!(
+        name,
+        "wrap180"
+            | "wrap360"
+            | "rad"
+            | "deg"
+            | "unwrap"
+            | "diff"
+            | "integral"
+            | "lowpass"
+            | "highpass"
+            | "mean"
+            | "rms"
+            | "std"
+            | "peak_to_peak"
+            | "delay"
+    )
+}
+
+struct Formula {
+    inputs: Vec<usize>,
+    slots: Vec<f64>,
+    stages: Vec<(Expr, Signal)>,
+    expression: Expr,
+}
+impl Formula {
+    fn new(def: &Value, names: &[String]) -> Result<Self, String> {
+        let mut inputs = vec![];
+        for input in def["inputs"].as_array().into_iter().flatten() {
+            let name = input.as_str().ok_or("输入名称无效")?;
+            inputs.push(
+                names
+                    .iter()
+                    .position(|n| n == name)
+                    .ok_or_else(|| format!("缺少输入 · {name}"))?,
+            );
+        }
+        if inputs.len() > 26 {
+            return Err("每条公式最多 26 个输入".into());
+        }
+        let mut aliases: Vec<_> = (0..inputs.len())
+            .map(|i| ((b'A' + i as u8) as char).to_string())
+            .collect();
+        aliases.push("dt".into());
+        let mut expression = parse_signal(def["expr"].as_str().ok_or("未填写公式")?, &aliases)?;
+        let mut stages = vec![];
+        lower(&mut expression, aliases.len(), &mut stages)?;
+        let slots = vec![0.; aliases.len() + stages.len()];
+        Ok(Self {
+            inputs,
+            slots,
+            stages,
+            expression,
+        })
+    }
+    fn step(&mut self, t: f64, dt: f64, frame: &[f64]) -> f64 {
+        let n = self.inputs.len();
+        for (x, &i) in self.slots.iter_mut().zip(&self.inputs) {
+            *x = frame[i]
+        }
+        self.slots[n] = dt;
+        for (i, (expr, state)) in self.stages.iter_mut().enumerate() {
+            let x = expr.eval(t, &self.slots).unwrap_or(f64::NAN);
+            self.slots[n + 1 + i] = state.step(t, dt, x);
+        }
+        self.expression.eval(t, &self.slots).unwrap_or(f64::NAN)
+    }
+}
+
+// Evaluate stateful subexpressions once per frame, even inside conditional
+// expressions. Postorder keeps nested filters on the same sample clock.
+fn lower(e: &mut Expr, base: usize, stages: &mut Vec<(Expr, Signal)>) -> Result<(), String> {
+    match e {
+        Expr::Index(_) => return Err("请使用 A 至 Z 的变量别名".into()),
+        Expr::Input(i) if *i >= base => return Err("变量序号越界".into()),
+        Expr::Unary(_, a) => lower(a, base, stages)?,
+        Expr::Binary(_, a, b) => {
+            lower(a, base, stages)?;
+            lower(b, base, stages)?
+        }
+        Expr::Compare(a, rest) => {
+            lower(a, base, stages)?;
+            for (_, b) in rest {
+                lower(b, base, stages)?
+            }
+        }
+        Expr::If(a, b, c) => {
+            for v in [a, b, c] {
+                lower(v, base, stages)?
+            }
+        }
+        Expr::Call(name, args) => {
+            for a in &mut *args {
+                lower(a, base, stages)?
+            }
+            if signal_function(name) {
+                let op = Signal::new(name, args)?;
+                if stages.len() >= 12 {
+                    return Err("单条公式最多 12 个信号运算".into());
+                }
+                let arg = args.remove(0);
+                *e = Expr::Input(base + stages.len());
+                stages.push((arg, op));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+pub(crate) struct Engine {
+    raw: usize,
+    frame: Vec<f64>,
+    plan: Vec<(usize, Formula)>,
+    trigger: Option<Trigger>,
+    last: Option<f64>,
+}
+impl Engine {
+    pub fn new(config: &Value, raw: &[String]) -> Result<Self, String> {
+        let mut names = raw.to_vec();
+        let defs = config["math"].as_array().map_or(&[][..], Vec::as_slice);
+        for d in defs {
+            let n = d["name"].as_str().ok_or("缺少通道名称")?;
+            if names.iter().any(|s| s == n) {
+                return Err(format!("通道重名 · {n}"));
+            }
+            names.push(n.to_owned());
+        }
+        let mut pending = defs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                Formula::new(d, &names)
+                    .map(|f| (i + raw.len(), f))
+                    .map_err(|e| format!("{} · {e}", names[i + raw.len()]))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut plan = Vec::new();
+        let mut ready = vec![false; names.len()];
+        ready[..raw.len()].fill(true);
+        while !pending.is_empty() {
+            let i = pending
+                .iter()
+                .position(|(_, f)| f.inputs.iter().all(|&j| ready[j]))
+                .ok_or("数学通道循环引用")?;
+            let op = pending.swap_remove(i);
+            ready[op.0] = true;
+            plan.push(op);
+        }
+        let trigger = Trigger::new(&config["trigger"], &names)?;
+        Ok(Self {
+            raw: raw.len(),
+            frame: vec![0.; names.len()],
+            plan,
+            trigger,
+            last: None,
+        })
+    }
+    pub fn step(&mut self, t: f64, raw: &[f64], boundary: bool) -> Option<f64> {
+        let dt = self
+            .last
+            .replace(t)
+            .filter(|&p| !boundary && t > p)
+            .map_or(0., |p| t - p);
+        if raw.len() != self.raw {
+            self.frame.fill(f64::NAN);
+            self.last = None;
+            return None;
+        }
+        self.frame[..self.raw].copy_from_slice(raw);
+        for (i, f) in &mut self.plan {
+            self.frame[*i] = f.step(t, dt, &self.frame)
+        }
+        self.trigger.as_mut()?.step(t, dt, &self.frame)
+    }
+    pub fn values(&self) -> &[f64] {
+        &self.frame[self.raw..]
+    }
+    pub fn force(&mut self) {
+        if let Some(tr) = &mut self.trigger {
+            tr.force = true
+        }
+    }
+    pub fn status(&self) -> &'static str {
+        self.trigger.as_ref().map_or("free", |tr| tr.status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn engine(formulas: &[&str]) -> Engine {
+        let math: Vec<_> = formulas
+            .iter()
+            .enumerate()
+            .map(|(i, e)| json!({"name":format!("M{i}"),"expr":e,"inputs":["raw"]}))
+            .collect();
+        Engine::new(&json!({"math":math}), &["raw".into()]).unwrap()
+    }
+    #[test]
+    fn actual_dt_and_discontinuities() {
+        let mut e = engine(&[
+            "diff(A)",
+            "integral(A)",
+            "unwrap(A)",
+            "wrap360(A)",
+            "wrap180(A)",
+            "deg(rad(A))",
+            "dt",
+            "diff(unwrap(A))",
+        ]);
+        e.step(0., &[179.], false);
+        assert!(e.values()[0].is_nan());
+        e.step(0.5, &[-179.], false);
+        assert_eq!(e.values(), &[-716., 0., 181., 181., -179., -179., 0.5, 4.]);
+        e.step(0.75, &[-177.], false);
+        assert_eq!(e.values()[1], -44.5);
+        e.step(3., &[40.], true);
+        assert!(e.values()[0].is_nan());
+        assert_eq!(&e.values()[1..3], &[0., 40.]);
+    }
+    #[test]
+    fn rolling_windows_delay_and_complementary_filters() {
+        let mut e = engine(&[
+            "mean(A,1)",
+            "rms(A,1)",
+            "std(A,1)",
+            "peak_to_peak(A,1)",
+            "delay(A,1)",
+            "lowpass(A,2)+highpass(A,2)",
+        ]);
+        e.step(0., &[10.], false);
+        assert!(e.values()[4].is_nan());
+        e.step(0.5, &[3.], false);
+        e.step(1., &[5.], false);
+        let x = e.values();
+        assert_eq!(&x[..5], &[4., 17f64.sqrt(), 1., 2., 10.]);
+        assert!((x[5] - 5.).abs() < 1e-10);
+        e.step(2.5, &[6.], false);
+        assert_eq!(e.values()[4], 5.);
+        assert_eq!(e.values()[3], 0.);
+    }
+    #[test]
+    fn dependencies_and_errors_are_isolated() {
+        let mut defs = json!({"math":[{"name":"b","inputs":["a"],"expr":"A*2"},{"name":"a","inputs":["raw"],"expr":"1/A"}]});
+        let names = ["raw".into()];
+        let mut e = Engine::new(&defs, &names).unwrap();
+        e.step(0., &[0.], false);
+        assert!(e.values().iter().all(|x| x.is_nan()));
+        e.step(1., &[0.5], false);
+        assert_eq!(e.values(), &[4., 2.]);
+        defs["math"][1]["inputs"] = json!(["b"]);
+        assert!(Engine::new(&defs, &names).is_err());
+        for formula in ["A", "x[0]", "lowpass(1,0)", "exec(0)", "unknown(1)"] {
+            assert!(Engine::new(
+                &json!({"math":[{"name":"bad","expr":formula,"inputs":[]}]}),
+                &names
+            )
+            .is_err());
+        }
+    }
+    fn trace(tr: Value, ys: &[f64]) -> Vec<f64> {
+        let mut e = Engine::new(&json!({"trigger":tr}), &["v".into()]).unwrap();
+        ys.iter()
+            .enumerate()
+            .filter_map(|(i, &y)| e.step(i as f64, &[y], false))
+            .collect()
+    }
+    #[test]
+    fn trigger_modes_edges_window_and_slope() {
+        let q = json!({"source":"v","level":2,"low":0,"mode":"normal","post":0,"holdoff":0});
+        for (kind, expected) in [
+            ("rise", vec![1., 5.]),
+            ("fall", vec![2.]),
+            ("either", vec![1., 2., 5.]),
+            ("enter", vec![2., 4.]),
+            ("exit", vec![3., 5.]),
+            ("rate", vec![1., 3.]),
+        ] {
+            let mut tr = q.clone();
+            tr["kind"] = json!(kind);
+            assert_eq!(trace(tr, &[-1., 3., 1.5, -1., 1., 3.]), expected, "{kind}");
+        }
+        let mut tr = q;
+        tr["kind"] = json!("expr");
+        tr["expr"] = json!("abs(A)>2 and A<10");
+        tr["inputs"] = json!(["v"]);
+        assert_eq!(trace(tr, &[0., 3., 11., -3.]), vec![1., 3.]);
+    }
+    #[test]
+    fn dwell_uses_first_crossing_and_holdoff_rejects_chatter() {
+        let q = json!({"source":"v","kind":"rise","level":2,"hysteresis":0.5,"dwell":1,"mode":"normal","post":2,"holdoff":3});
+        assert_eq!(
+            trace(q, &[0., 3., 0., 3., 1.8, 3., 0., 3., 0., 3., 3., 3.]),
+            vec![3., 9.]
+        );
+        let mut e = Engine::new(
+            &json!({"trigger":{"mode":"auto","source":"v","level":2,"post":0}}),
+            &["v".into()],
+        )
+        .unwrap();
+        e.step(0., &[0.], false);
+        e.step(1.1, &[0.], false);
+        assert_eq!(e.status(), "auto");
+        assert_eq!(e.step(2., &[3.], true), None);
+        e.force();
+        assert_eq!(e.step(3., &[3.], false), Some(3.));
+    }
+}

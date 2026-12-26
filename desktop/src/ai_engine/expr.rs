@@ -2,7 +2,7 @@
 use serde_json::Value;
 use std::f64::consts::{E, PI};
 
-pub(super) enum Expr {
+pub(crate) enum Expr {
     Number(f64),
     Time,
     Input(usize),
@@ -53,7 +53,7 @@ fn function(name: &str, a: &[f64]) -> Result<f64, String> {
     Ok(v)
 }
 impl Expr {
-    pub(super) fn eval(&self, t: f64, x: &[f64]) -> Result<f64, String> {
+    pub(crate) fn eval(&self, t: f64, x: &[f64]) -> Result<f64, String> {
         let ev = |e: &Expr| e.eval(t, x);
         let input = |i: usize| x.get(i).copied().ok_or("input index out of bounds");
         finite(match self {
@@ -74,9 +74,12 @@ impl Expr {
                 _ => ev(e)?,
             },
             Self::If(cond, a, b) => ev(if ev(cond)? != 0. { a } else { b })?,
-            Self::Call(name, args) => {
-                function(name, &args.iter().map(ev).collect::<Result<Vec<_>, _>>()?)?
-            }
+            Self::Call(name, args) => match args.as_slice() {
+                [a] => function(name, &[ev(a)?])?,
+                [a, b] => function(name, &[ev(a)?, ev(b)?])?,
+                [a, b, c] => function(name, &[ev(a)?, ev(b)?, ev(c)?])?,
+                _ => function(name, &args.iter().map(ev).collect::<Result<Vec<_>, _>>()?)?,
+            },
             Self::Compare(first, rest) => {
                 let mut a = ev(first)?;
                 for (op, e) in rest {
@@ -135,6 +138,7 @@ impl Expr {
 struct Parser<'a> {
     tokens: &'a [&'a str],
     inputs: &'a [String],
+    analysis: bool,
 }
 fn tokenize(mut s: &str) -> Result<Vec<&str>, String> {
     if !s.is_ascii() || s.len() > 4096 {
@@ -238,7 +242,9 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(")")?;
                 // Validate the allowlist and arity even in branches that never run.
-                function(name, &vec![2.; args.len()])?;
+                if !self.analysis || !crate::analysis::signal_function(name) {
+                    function(name, &vec![2.; args.len()])?;
+                }
                 Expr::Call(name.into(), args)
             }
             name if name.starts_with(|c: char| c.is_ascii_digit() || c == '.') => {
@@ -325,6 +331,7 @@ pub(super) fn compile(spec: &Value, inputs: &[String]) -> Result<Vec<Expr>, Stri
             let mut p = Parser {
                 tokens: &tokens,
                 inputs: &names,
+                analysis: false,
             };
             let e = p.parse(0, 0)?;
             if !p.tokens.is_empty() {
@@ -333,4 +340,18 @@ pub(super) fn compile(spec: &Value, inputs: &[String]) -> Result<Vec<Expr>, Stri
             Ok(e)
         })
         .collect()
+}
+
+pub(crate) fn parse_signal(expr: &str, inputs: &[String]) -> Result<Expr, String> {
+    let tokens = tokenize(expr)?;
+    let mut p = Parser {
+        tokens: &tokens,
+        inputs,
+        analysis: true,
+    };
+    let result = p.parse(0, 0)?;
+    if !p.tokens.is_empty() {
+        return Err(format!("unexpected token: {}", p.peek()));
+    }
+    Ok(result)
 }

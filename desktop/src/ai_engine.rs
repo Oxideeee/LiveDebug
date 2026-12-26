@@ -100,7 +100,7 @@ fn eval_lqr(spec: &Value, state: &[f64]) -> Result<Vec<f64>, String> {
     Ok(out)
 }
 
-mod expr;
+pub(crate) mod expr;
 mod mlp;
 
 fn merged(a: &Value) -> Value {

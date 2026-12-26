@@ -99,13 +99,14 @@ impl Quality {
         missing
     }
 
-    pub(super) fn replay(&mut self, t: f64, index: Option<u64>) {
+    pub(super) fn replay(&mut self, t: f64, index: Option<u64>) -> u64 {
         let gap = self
             .last_index
             .zip(index)
             .map_or(0, |(last, now)| now.saturating_sub(last).saturating_sub(1));
         self.last_index = index;
         self.observe(t, Clock::Csv, 0., false, gap);
+        gap
     }
 
     fn observe(&mut self, t: f64, clock: Clock, period_ms: f64, boundary: bool, gap: u64) {

@@ -4,6 +4,7 @@ mod interval;
 mod inspection;
 mod mipmap;
 mod quality;
+mod scope;
 pub(crate) mod spectrum;
 mod xy;
 use crate::ffi::Point;
@@ -228,6 +229,8 @@ pub struct Recording {
     pub keep_history: bool,
     pub archive_compress: bool,
     pub exact_cache_secs: f64,
+    scope: scope::Scope,
+    breaks: std::collections::VecDeque<(f64, u64)>,
     magnitudes: Vec<Magnitude>,
     capture: Option<Capture>,
     trail_history: f64,
@@ -271,6 +274,9 @@ fn csv_num(v: f64, precision: usize) -> String {
 }
 
 struct Capture {
+    raw_names: Vec<String>,
+    indices: Vec<Option<usize>>,
+    math_count: usize,
     path: String,
     writer: csv::Writer<std::fs::File>,
     rows: u64,
@@ -280,18 +286,32 @@ struct Capture {
 }
 
 impl Capture {
-    fn append(&mut self, t: f64, values: &[f64]) -> csv::Result<()> {
+    fn append(&mut self, t: f64, values: &[f64], math: &[f64]) -> csv::Result<()> {
         self.last = self.offset + t;
         self.writer.write_record(
-            [(self.rows + self.skipped).to_string(), self.last.to_string()]
-                .into_iter()
-                .chain(values.iter().map(|v| {
-                    if v.is_finite() {
-                        v.to_string()
-                    } else {
-                        String::new()
-                    }
-                })),
+            [
+                (self.rows + self.skipped).to_string(),
+                self.last.to_string(),
+            ]
+            .into_iter()
+            .chain(
+                self.indices
+                    .iter()
+                    .map(|index| {
+                        index
+                            .and_then(|i| values.get(i))
+                            .copied()
+                            .unwrap_or(f64::NAN)
+                    })
+                    .chain((0..self.math_count).map(|i| math.get(i).copied().unwrap_or(f64::NAN)))
+                    .map(|v| {
+                        if v.is_finite() {
+                            v.to_string()
+                        } else {
+                            String::new()
+                        }
+                    }),
+            ),
         )?;
         self.rows += 1;
         Ok(())
@@ -332,6 +352,7 @@ impl Recording {
         let min_offset = self
             .channels
             .iter()
+            .chain(self.scope.columns.iter())
             .chain(self.magnitudes.iter().map(|m| &m.data))
             .filter(|c| c.synced && !c.y.is_empty())
             .map(|c| c.t_offset)
@@ -341,6 +362,7 @@ impl Recording {
             for c in self
                 .channels
                 .iter_mut()
+                .chain(self.scope.columns.iter_mut())
                 .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
             {
                 if c.synced {
@@ -371,6 +393,7 @@ impl Recording {
         for c in self
             .channels
             .iter_mut()
+            .chain(self.scope.columns.iter_mut())
             .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
         {
             if c.synced {
@@ -399,6 +422,7 @@ impl Recording {
         for c in self
             .channels
             .iter()
+            .chain(self.scope.columns.iter())
             .chain(self.magnitudes.iter().map(|m| &m.data))
         {
             bytes += (c.y.len() + c.t_own.len()) * std::mem::size_of::<f64>();
@@ -422,9 +446,12 @@ impl Recording {
     }
     fn channel(&self, index: usize) -> Option<&Channel> {
         self.channels.get(index).or_else(|| {
-            self.magnitudes
-                .get(index.checked_sub(self.channels.len())?)
-                .map(|m| &m.data)
+            let i = index.checked_sub(self.channels.len())?;
+            self.scope.columns.get(i).or_else(|| {
+                self.magnitudes
+                    .get(i.checked_sub(self.scope.columns.len())?)
+                    .map(|m| &m.data)
+            })
         })
     }
 
@@ -455,14 +482,21 @@ impl Recording {
         }
         let mut writer = csv::Writer::from_writer(std::fs::File::create_new(path)?);
         writer.write_record(
-            ["Index", "Time"].into_iter().chain(
+            ["Index".to_string(), "Time".to_string()].into_iter().chain(
                 self.channels[..self.probe_count()]
                     .iter()
-                    .map(|c| c.name.as_str()),
+                    .map(|c| c.name.clone())
+                    .chain(self.scope.columns.iter().map(|c| format!("ƒx {}", c.name))),
             ),
         )?;
         writer.flush()?;
         self.capture = Some(Capture {
+            raw_names: self.channels[..self.probe_count()]
+                .iter()
+                .map(|c| c.name.clone())
+                .collect(),
+            indices: (0..self.probe_count()).map(Some).collect(),
+            math_count: self.scope.columns.len(),
             path: path.to_owned(),
             writer,
             rows: 0,
@@ -480,6 +514,8 @@ impl Recording {
                 .into_iter()
                 .map(|name| Channel::new_synced(name, 0, 0))
                 .collect(),
+            scope: Default::default(),
+            breaks: Default::default(),
             magnitudes: vec![],
             keep_history: false,
             archive_compress: false,
@@ -633,6 +669,9 @@ impl Recording {
         self.hex_cache = Default::default();
         self.demo_stream = false;
         self.reset_shared_t();
+        self.scope = Default::default();
+        self.cache.set_analysis(&serde_json::Value::Null);
+        self.breaks.clear();
         self.channels.clear();
         self.magnitudes.clear();
         self.start = 0.;
@@ -672,6 +711,14 @@ impl Recording {
         if let Some(n) = raw_names.iter().find(|n| self.ai_channel(n.trim_start_matches("[模拟] "))) {
             return Err(format!("AI channel already exists: {n}"));
         }
+        // Direct CSV columns keep their original identities across watch edits.
+        if let Some(file) = &mut self.capture {
+            file.indices = file
+                .raw_names
+                .iter()
+                .map(|name| raw_names.iter().position(|n| n == name))
+                .collect();
+        }
         // Invalidate old indices before publishing the plan, even when sampling is stopped.
         if let Some(s) = &self.stream {
             s.injector_channels(&[]);
@@ -700,6 +747,7 @@ impl Recording {
             })
             .collect();
         self.channels.extend(virtual_channels);
+        self.rebind_scope();
         // Rebind array indices without dropping history for untouched watches.
         let mut old_magnitudes = std::mem::take(&mut self.magnitudes);
         if let Ok(doc) = serde_json::from_str::<serde_json::Value>(project_json) {
@@ -718,6 +766,8 @@ impl Recording {
         Ok(self.names())
     }
     pub fn clear_samples(&mut self) {
+        self.breaks.clear();
+        self.reset_scope();
         self.cache.finish();
         self.quality =
             quality::Quality::from_baseline(self.stream.as_ref().map_or(0, |s| s.overflows()));
@@ -731,6 +781,7 @@ impl Recording {
         for c in self
             .channels
             .iter_mut()
+            .chain(self.scope.columns.iter_mut())
             .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
         {
             c.clear_data();
@@ -822,7 +873,12 @@ impl Recording {
             !c.y.is_empty() || !c.archive.range(f64::NEG_INFINITY, f64::INFINITY).is_empty()
         });
         let rows = self.channels.first().map_or(0, |c| c.y.len());
-        let cols: Vec<&str> = self.channels.iter().map(|c| c.name.as_str()).collect();
+        let cols: Vec<&str> = self
+            .channels
+            .iter()
+            .chain(&self.scope.columns)
+            .map(|c| c.name.as_str())
+            .collect();
         serde_json::json!({
             "exportable": exportable,
             "rows": rows,
@@ -845,6 +901,7 @@ impl Recording {
             let vals: Vec<serde_json::Value> = self
                 .channels
                 .iter()
+                .chain(&self.scope.columns)
                 .map(|c| {
                     let v = if first.synced && c.synced {
                         (first.t_offset + i)
@@ -866,11 +923,18 @@ impl Recording {
     pub fn history_snapshot(&self) -> Box<Recording> {
         Box::new(Self {
             shared_t: self.shared_t.clone(),
+            breaks: self.breaks.clone(),
             channels: self
                 .channels
                 .iter()
-                .map(|c| Channel {
-                    name: c.name.clone(),
+                .chain(&self.scope.columns)
+                .enumerate()
+                .map(|(i, c)| Channel {
+                    name: if i < self.channels.len() {
+                        c.name.clone()
+                    } else {
+                        format!("ƒx {}", c.name)
+                    },
                     synced: c.synced,
                     t_offset: c.t_offset,
                     t_own: c.t_own.clone(),
@@ -893,6 +957,11 @@ impl Recording {
         mode: &str,
         decimals: u32,
     ) -> Result<u64, String> {
+        if !self.scope.columns.is_empty() {
+            return self
+                .history_snapshot()
+                .export_history_csv_with_options(path, mode, decimals);
+        }
         let precision = decimals.clamp(3, 15) as usize;
         let times: Vec<_> = self
             .channels
@@ -938,8 +1007,18 @@ impl Recording {
             )
             .map_err(|e| e.to_string())?;
         let mut rows = 0;
+        let mut gaps = self.breaks.iter().peekable();
+        let mut skipped = 0u64;
         let mut write = |t: f64, digits: usize, cells: &[String]| -> Result<(), String> {
-            let index = rows.to_string();
+            if mode == "raw" {
+                while gaps.peek().is_some_and(|(time, _)| *time <= t) {
+                    let gap = gaps.next().unwrap().1;
+                    if rows > 0 {
+                        skipped = skipped.saturating_add(gap)
+                    }
+                }
+            }
+            let index = skipped.saturating_add(rows).to_string();
             let time = format!("{t:.digits$}");
             writer
                 .write_record([&index, &time].into_iter().chain(cells))
@@ -1419,7 +1498,11 @@ impl Recording {
         if self.ai_channel(name) {
             return Ok(());
         }
-        if name.is_empty() || name.starts_with("rtt.") || self.ai_samples(name, 0.).is_some() {
+        if name.is_empty()
+            || name.starts_with("rtt.")
+            || self.scope.columns.iter().any(|c| c.name == name)
+            || self.ai_samples(name, 0.).is_some()
+        {
             return Err(format!("channel conflict: {name}"));
         }
         self.channels.insert(
@@ -1514,12 +1597,29 @@ impl Recording {
         };
         let drain_start = std::time::Instant::now();
         let mut drained = 0usize;
+        let budget_mask = if self.scope.columns.is_empty() && self.scope.span == 0. {
+            255
+        } else {
+            15
+        };
         for frame in stream.frames.try_iter().take(16384) {
             drained += 1;
             match frame {
                 Ok((id, t, y, timing)) if stream.running && id == stream.generation => {
                     let missing = self.quality.live(t, timing, stream.hardware);
                     let count = self.probe_count();
+                    let clock_changed = self.scope.changed_clock(timing);
+                    let boundary = clock_changed || missing > 0;
+                    if clock_changed
+                        && !self.shared_t.is_empty()
+                        && (!self.scope.columns.is_empty() || self.scope.span > 0.)
+                    {
+                        self.cache.finish();
+                    }
+                    if boundary {
+                        self.breaks.push_back((t, missing))
+                    }
+                    self.scope.step(t, &y, boundary);
                     self.cache.push(t, &y, missing, || {
                         self.channels[..count].iter().map(|c| c.name.clone()).collect()
                     });
@@ -1527,7 +1627,7 @@ impl Recording {
                         if file.rows > 0 {
                             file.skipped += missing;
                         }
-                        file.append(t, &y)
+                        file.append(t, &y, self.scope.values())
                     }) {
                         stream.set_running(false);
                         self.capture = None;
@@ -1540,6 +1640,7 @@ impl Recording {
                     }
                     if self.probe_count() > 0 {
                         let shared_idx = self.push_shared_t(t);
+                        self.scope.append(shared_idx, self.shared_t_origin);
                         let shared_origin = self.shared_t_origin;
                         for m in &mut self.magnitudes {
                             m.append(t, &self.shared_t, shared_origin, shared_idx, &y);
@@ -1557,7 +1658,8 @@ impl Recording {
                 _ => {}
             }
             // Cap wall-clock drain time per UI frame so bursts never stall Qt input events.
-            if (drained & 255) == 0 && drain_start.elapsed() >= std::time::Duration::from_millis(8)
+            if (drained & budget_mask) == 0
+                && drain_start.elapsed() >= std::time::Duration::from_millis(8)
             {
                 break;
             }
@@ -1566,7 +1668,9 @@ impl Recording {
         // keep 100% lossless raw samples (accelerated by L1/L2 mipmap pyramids) up to the 1.5 GiB
         // safety ceiling instead of compressing samples older than 10s into lossy archive buckets.
         let keep = self.keep_history;
-        let mem_overflow = keep && !self.archive_compress && self.raw_sample_bytes() > MAX_LOSSLESS_RAW_BYTES;
+        let mem_overflow = keep
+            && (!self.archive_compress || self.scope.span > 0.)
+            && self.raw_sample_bytes() > MAX_LOSSLESS_RAW_BYTES;
         let should_trim = !keep || self.archive_compress || mem_overflow;
         if should_trim {
             let retain_s = if keep {
@@ -1579,7 +1683,11 @@ impl Recording {
             } else {
                 10.0
             };
-            let mut cutoff = self.end - retain_s - self.trail_history;
+            // Keep a rolling, full-resolution pre/post window even with history compression.
+            let mut cutoff = self.end - retain_s.max(self.scope.span + 0.1) - self.trail_history;
+            if let Some(pin) = self.scope.pin {
+                cutoff = cutoff.min(pin)
+            }
             if mem_overflow {
                 // Guarantee the 1.5 GiB ceiling frees at least the oldest 20% even if exact_cache_secs is huge.
                 if let Some(c0) = self.channels.first() {
@@ -1592,11 +1700,15 @@ impl Recording {
             for c in self
                 .channels
                 .iter_mut()
+                .chain(self.scope.columns.iter_mut())
                 .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
             {
                 c.trim(&self.shared_t, cutoff, keep);
             }
             self.compact_shared_t();
+            while self.breaks.front().is_some_and(|(t, _)| *t < cutoff) {
+                self.breaks.pop_front();
+            }
         }
         if let Some(Err(e)) = self.capture.as_mut().map(|file| file.writer.flush()) {
             stream.set_running(false);
@@ -1646,6 +1758,8 @@ impl Recording {
             })
             .collect();
         Self {
+            scope: Default::default(),
+            breaks: Default::default(),
             magnitudes: vec![],
             keep_history: false,
             archive_compress: false,
@@ -1714,7 +1828,10 @@ impl Recording {
             }
             start = start.min(t);
             end = t;
-            rec.quality.replay(t, row[0].trim().parse().ok());
+            let gap = rec.quality.replay(t, row[0].trim().parse().ok());
+            if gap > 0 {
+                rec.breaks.push_back((t, gap))
+            }
             let shared_idx = rec.push_shared_t(t);
             values.fill(f64::NAN);
             for ((c, slot), cell) in rec

@@ -24,6 +24,8 @@ Rectangle {
     signal openSymbolPalette()
     signal openManualWatch()
     signal openHistoryRequested()
+    signal setTrigger(var watch)
+    signal mathRequested(var watch)
     signal writeRequested(var watch, string newValueText)
     signal watchColorPicked(var watch, string hexColor)
     signal visibilityToggled(var watch)
@@ -351,7 +353,17 @@ Rectangle {
         readonly property bool targetIsRoot: !!(hud.menuTargetRow && hud.menuTargetRow.isRoot)
         readonly property int targetRootIdx: hud.menuTargetRow ? Number(hud.menuTargetRow.rootIdx) : -1
         ThemedMenuItem {
-            visible: hud.hardwareConnected && !rowMenu.targetW.is_struct && Number(rowMenu.targetW.count || 1) <= 1
+            visible: !hud.aiMode && !rowMenu.targetW.is_struct && Number(rowMenu.targetW.count || 1) === 1
+            text: "设为触发源…"
+            onTriggered: hud.setTrigger(rowMenu.targetW)
+        }
+        ThemedMenuItem {
+            visible: !hud.aiMode && !rowMenu.targetW.is_struct && Number(rowMenu.targetW.count || 1) === 1
+            text: rowMenu.targetW.math ? "编辑数学通道…" : "创建数学通道…"
+            onTriggered: hud.mathRequested(rowMenu.targetW)
+        }
+        ThemedMenuItem {
+            visible: !rowMenu.targetW.virtual && hud.hardwareConnected && !rowMenu.targetW.is_struct && Number(rowMenu.targetW.count || 1) <= 1
             text: "在线修改变量值…"
             onTriggered: {
                 if (hud.menuTargetItem) hud.menuTargetItem.beginInlineEdit()
@@ -359,7 +371,7 @@ Rectangle {
         }
         ThemedMenu {
             id: fmtSubMenu
-            enabled: rowMenu.targetIsRoot
+            enabled: rowMenu.targetIsRoot && !rowMenu.targetW.math
             title: "显示格式"
             Instantiator {
                 model: hud.formats
@@ -420,16 +432,17 @@ Rectangle {
             onTriggered: hud.childWatchAdded(rowMenu.targetW)
         }
         ThemedMenuItem {
-            visible: rowMenu.targetIsRoot && rowMenu.targetRootIdx > 0
+            visible: rowMenu.targetIsRoot && !rowMenu.targetW.math && rowMenu.targetRootIdx > 0
             text: "上移一项"
             onTriggered: if (rowMenu.targetRootIdx > 0) hud.watchReordered(rowMenu.targetRootIdx, rowMenu.targetRootIdx - 1)
         }
         ThemedMenuItem {
-            visible: rowMenu.targetIsRoot && rowMenu.targetRootIdx >= 0 && rowMenu.targetRootIdx + 1 < (hud.watches || []).length
+            visible: rowMenu.targetIsRoot && !rowMenu.targetW.math && rowMenu.targetRootIdx >= 0 && rowMenu.targetRootIdx + 1 < (hud.watches || []).length
             text: "下移一项"
             onTriggered: if (rowMenu.targetRootIdx >= 0) hud.watchReordered(rowMenu.targetRootIdx, rowMenu.targetRootIdx + 1)
         }
         ThemedMenuItem {
+            visible: !rowMenu.targetW.virtual
             text: "在内存视图中查看地址"
             onTriggered: if (hud.menuTargetRow) hud.jumpMemoryRequested(rowMenu.targetW)
         }
@@ -440,7 +453,7 @@ Rectangle {
         }
         ThemedMenuItem {
             visible: rowMenu.targetIsRoot
-            text: "移除监视项"
+            text: rowMenu.targetW.math ? "管理数学通道…" : "移除监视项"
             onTriggered: if (hud.menuTargetRow) hud.removeRequested(rowMenu.targetW)
         }
     }
@@ -770,7 +783,7 @@ Rectangle {
                         }
 
                         Label {
-                            text: hud.shortLeaf(modelData.key, modelData.depth)
+                            text: (w.math ? "ƒx  " : "") + hud.shortLeaf(modelData.key, modelData.depth)
                             color: w.visible === false ? Theme.muted : Theme.fg
                             font.pixelSize: modelData.depth === 0 ? 12 : 11
                             font.weight: modelData.depth === 0 ? Font.DemiBold : Font.Normal
@@ -820,9 +833,9 @@ Rectangle {
                             RowMouseArea {
                                 row: rowItem
                                 anchors.fill: parent
-                                cursorShape: hud.hardwareConnected && !w.is_struct ? Qt.IBeamCursor : Qt.ArrowCursor
+                                cursorShape: hud.hardwareConnected && !w.virtual && !w.is_struct ? Qt.IBeamCursor : Qt.ArrowCursor
                                 onDoubleClicked: {
-                                    if (hud.hardwareConnected && !w.is_struct && Number(w.count || 1) <= 1) {
+                                    if (hud.hardwareConnected && !w.virtual && !w.is_struct && Number(w.count || 1) <= 1) {
                                         inlineEdit.text = rowItem.valText
                                         rowItem.editingInline = true
                                         inlineEdit.forceActiveFocus()

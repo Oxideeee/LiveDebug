@@ -15,6 +15,7 @@ ApplicationWindow {
     property bool cliDisconnected: false
     property int channelEpoch: 0
     readonly property var names: activeChannels.map(n => n.replace(/^\[模拟\] /,""))
+        .concat(analysisReady ? mathRows.map(m=>m.name) : [])
     readonly property var magnitudes: { const _e = channelEpoch; const _c = activeChannels.length; return Array.from(recording.magnitudeNames()) }
     readonly property var waveNames: names.concat(magnitudes)
     readonly property real archiveEnd: { const frame = slowTick; return recording.archiveEnd() }
@@ -66,6 +67,7 @@ ApplicationWindow {
         seekTime(cur+dir*step)
     }
     function followLatest() {
+        triggerZero=null
         playing=false
         reviewTime=-1
         fraction=1
@@ -172,6 +174,129 @@ ApplicationWindow {
     readonly property var data: docOverride !== null ? docOverride : JSON.parse(snapshot)
     readonly property string projectSource: data.source || ""
     readonly property var profile: data.profile
+    function readAnalysis(value) {
+        if (!value || !Array.isArray(value.math)) return ({})
+        if (!value.math.every(m=>m && typeof m.name==="string" && Array.isArray(m.inputs))) return ({})
+        return {math:value.math,trigger:Object.assign({},analysisDialog.defaults,value.trigger)}
+    }
+    property var analysisConfig: ({})
+    property bool analysisReady: false
+    readonly property var analysisSources: {
+        const epoch = channelEpoch
+        if (connected || replay) return Array.from(recording.scopeSources())
+        return watches.filter(w=>!w.is_struct).reduce((names,w)=>names.concat(w.count>1
+            ? Array.from({length:w.count},(_,i)=>watchName(w)+"["+i+"]") : [watchName(w)]),[])
+    }
+    readonly property var mathRows: (analysisConfig.math || []).map(m =>
+        Object.assign({},m,{virtual:true,math:true,dtype:"f64",count:1}))
+    readonly property var trigger: analysisConfig.trigger || ({mode:"free"})
+    property var triggerState: ({})
+    property var triggerZero: null
+    readonly property bool triggering: analysisReady && trigger.mode !== "free"
+    readonly property string triggerLabel: !analysisReady ? "触发" :
+        ({busy:"重算中",free:"触发",armed:replay?(triggerState.serial?"已捕获":"未命中"):"等待触发",post:"采集后窗",auto:"自动",held:"已捕获",error:"重算失败"})[triggerState.status] || "触发"
+    function showMath(name,seeds) { analysisDialog.editMath(name,seeds) }
+    function showTrigger(source) {
+        analysisDialog.editTrigger(source)
+        if (source && analysisDialog.trigger.mode==="free") analysisDialog.update("mode","single")
+    }
+    function clearTrigger() {
+        triggerState = {}
+        triggerZero = null
+    }
+    function previewAnalysis(config,name) {
+        return connected || replay ? recording.previewScope(JSON.stringify(config),name) : "连接后预览"
+    }
+    function applyAnalysis(config,restore=false) {
+        const next=Object.assign({},config,{version:1})
+        const err=recording.configureScope(JSON.stringify(next),JSON.stringify(analysisSources))
+        if (err) return err
+        const wasTriggering=triggering
+        const previous=mathRows.map(m=>m.name)
+        analysisConfig=next
+        analysisReady=connected || replay
+        clearTrigger()
+        if (!restore) {
+            stage.dirty=true
+            const added=mathRows.filter(m=>!previous.includes(m.name)).map(m=>m.name)
+            if (added.length) {
+                const i=stage.focused>=0 && allWindows[stage.focused]?.kind==="wave" && !stage.closed.includes(stage.focused)
+                    ? stage.focused : allWindows.findIndex((w,j)=>w.kind==="wave"&&!stage.closed.includes(j))
+                if (i<0) stage.addWave(added,1)
+                else added.forEach(n=>panels.itemAt(i).autoIncludeVar(n))
+            }
+        }
+        if (connected && (triggering || wasTriggering)) followLatest()
+        bumpAllTicks()
+        if (analysisReady) refreshTrigger()
+        return ""
+    }
+    function restoreAnalysis() {
+        clearTrigger()
+        analysisReady=false
+        if (!analysisConfig.math?.length && (!trigger.mode || trigger.mode==="free")) return
+        const err=applyAnalysis(analysisConfig,true)
+        if (err) notify("分析配置未启用 · "+err,"warn")
+    }
+    function editMathStyle(w,change) {
+        analysisConfig=Object.assign({},analysisConfig,{math:analysisConfig.math.map(m=>m.name===w.name?Object.assign({},m,change):m)})
+        stage.dirty=true
+    }
+    function setLevel(key,value) {
+        const tr=Object.assign({},trigger)
+        tr[key]=value
+        const err=applyAnalysis(Object.assign({},analysisConfig,{trigger:tr}))
+        if (err) notify(err,"warn")
+    }
+    function locateTrigger(t) {
+        if (t===undefined || t===null) return
+        triggerZero=t
+        seekTime(t)
+        if (t-trigger.pre < (triggerState.first ?? recording.start())) notify("触发前数据不足，显示已有样本","warn")
+    }
+    function refreshTrigger() {
+        const state=JSON.parse(recording.scopeState(""))
+        const before=triggerState
+        triggerState=state
+        if (before.status==="busy" && state.status!=="busy") bumpAllTicks()
+        if (state.serial && state.serial!==before.serial) locateTrigger(replay ? state.hits[0] : state.hits[state.hits.length-1])
+        if (state.first!==undefined && state.first!==null && triggerZero!==null && state.first>triggerZero+1e-10) {
+            followLatest()
+            notify("捕获已超出精确缓存，请从历史会话回放","warn")
+        }
+        if (state.status==="auto" && triggerZero!==null && !replay) followLatest()
+    }
+    Timer {
+        interval:50; repeat:true
+        running: (root.triggering && root.collecting) || root.triggerState.status==="busy"
+        onTriggered: root.refreshTrigger()
+    }
+    AnalysisDialog { id: analysisDialog; project: root }
+    ThemedMenu {
+        id: triggerMenu
+        readonly property var hits: root.triggerState.hits || []
+        readonly property int hitIndex: hits.indexOf(root.triggerZero)
+        ThemedMenuItem {text:"触发设置…"; onTriggered:root.showTrigger("")}
+        ThemedMenuItem {text:root.replay?"重新搜索":"重新等待"; enabled:root.triggering; onTriggered:root.restoreAnalysis()}
+        ThemedMenuItem {
+            text:"强制触发"
+            enabled:root.collecting && root.triggering && ["armed","auto"].includes(root.triggerState.status)
+            onTriggered:root.recording.scopeState("force")
+        }
+        ThemedMenuItem {text:"上一次";enabled:triggerMenu.hitIndex>0;onTriggered:root.locateTrigger(triggerMenu.hits[triggerMenu.hitIndex-1])}
+        ThemedMenuItem {text:"下一次";enabled:triggerMenu.hitIndex+1<triggerMenu.hits.length;onTriggered:root.locateTrigger(triggerMenu.hits[triggerMenu.hitIndex+1])}
+        ThemedMenuItem {text:"导出捕获 CSV…";enabled:triggerMenu.hitIndex>=0;onTriggered:{triggerExport.zero=root.triggerZero;triggerExport.open()}}
+        ThemedMenuItem {text:root.replay?"退出触发":"返回实时";enabled:root.triggering;onTriggered:root.setLevel("mode","free")}
+    }
+    function triggerActions(button) { triggerMenu.popup(button,0,button.height) }
+    ThemedFileDialog {
+        id:triggerExport
+        property real zero
+        rememberKey:"csv"; backend:root.recording
+        title:"导出捕获"; saveMode:true; defaultName:"Trigger.csv"; defaultSuffix:"csv"
+        filterItems:[{label:"CSV (*.csv)",exts:"csv"}]
+        onFileAccepted:p=>root.recording.exportTrigger(root.recording.localFile(p),zero)
+    }
     required property QtObject writer
     property var liveSymbols: data.symbols
     property string targetElf: profile.target?.elf || ""
@@ -218,6 +343,7 @@ ApplicationWindow {
         if (res.ok) {
             root.dynamicChannels = Array.from(res.channels || [])
             ++root.channelEpoch
+            root.restoreAnalysis()
             root.bumpAllTicks()
         } else if (res.error) {
             root.notify("更新监视列表失败 · " + res.error)
@@ -259,6 +385,7 @@ ApplicationWindow {
         root.failure = ""
         root.followLatest()
         ++root.channelEpoch
+        root.restoreAnalysis()
         root.bumpAllTicks()
         connectionCheck.mode = mode
         connectionCheck.resetAfter = resetAfter
@@ -321,6 +448,8 @@ ApplicationWindow {
         stopAiControl()
         aiHasChannels=false
         aiVisible=false
+        root.analysisReady=false
+        root.clearTrigger()
         root.recording.disconnectInPlace()
         topbarRow.hardwarePaused = false
         root.collecting = false
@@ -346,6 +475,10 @@ ApplicationWindow {
         stopAiControl()
         const nextElf = parsed.profile?.target?.elf || path
         if (nextElf !== root.targetElf) {
+            analysisConfig={}
+            analysisReady=false
+            clearTrigger()
+            recording.configureScope("{}","[]")
             hudVarNames = []
             aiVarNames = []
             pruneWatches(false)
@@ -386,6 +519,9 @@ ApplicationWindow {
         }
         if (root.connected || aiHasChannels) disconnectInPlaceNow()
         root.docOverride = parsed
+        analysisConfig=readAnalysis(parsed.profile.analysis)
+        analysisReady=false
+        clearTrigger()
         root.liveSymbols = parsed.symbols || []
         root.targetElf = parsed.profile?.target?.elf || ""
         root.targetDevice = parsed.profile?.target?.device || "STM32F407IG"
@@ -487,6 +623,11 @@ ApplicationWindow {
     readonly property var poseKeys: ["q","qw","qx","qy","qz","e","roll","yaw","pitch","r9","m4","px","py","pz"]
     function pruneWatches(sync = true, restore = false) {
         const used = new Set(hudVarNames.concat(aiVarNames))
+        for (const m of mathRows) for (const input of m.inputs) used.add(input)
+        if (trigger.mode!=="free") {
+            if (trigger.kind==="expr") for (const input of (trigger.inputs||[])) used.add(input)
+            else used.add(trigger.source)
+        }
         for (let i=0; i<panels.count; ++i) {
             if (!stage.closed.includes(i)) panels.itemAt(i)?.bindingsList().forEach(n => used.add(n))
         }
@@ -668,6 +809,8 @@ ApplicationWindow {
     }
     onFailureChanged: if (failure) appendLog(failure, "error")
     Component.onCompleted: {
+        analysisConfig=readAnalysis(profile.analysis)
+        if (connected || replay) Qt.callLater(root.restoreAnalysis)
         appendLog("LiveDebug 就绪", "ok")
         appendLog("工程 · " + (projectSource || "空白工程"))
         appendLog("ELF · " + (targetElf || "尚未加载") + " (" + liveSymbols.length + " 符号)")
@@ -762,8 +905,8 @@ ApplicationWindow {
             }
             root.seekTime(t)
         }
-        onReplaySession: path => {
-            if (!root.recording.replayCache(path)) root.notify("打开缓存回放失败")
+        onReplaySession: (path,analysis) => {
+            if (!root.recording.replayCache(path,analysis)) root.notify("打开缓存回放失败")
         }
         onSessionSettingsChanged: root.syncSessionCache()
         onExportStatus: message => root.notify(message, message.includes("正在") ? "info" : undefined)
@@ -1672,6 +1815,8 @@ ApplicationWindow {
         onFileAccepted: p => root.saveCopy(root.recording.localFile(p))
     }
     readonly property var waveOwners: root.waveNames.map(name => {
+        const math=root.mathRows.find(m=>m.name===name)
+        if (math) return math
         const exact = root.watches.find(w => (w.watch_name || w.name) === name)
         if (exact) return exact
         if (virtualName(name)) return virtualRows.find(w => w.name === name) || {name:name}
@@ -2110,7 +2255,7 @@ ApplicationWindow {
         })
     }
     function currentEdits() {
-        return JSON.stringify({hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+        return JSON.stringify({analysis:analysisConfig,hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
     }
     function saveCopy(url) {
         const edits = currentEdits()
@@ -2288,6 +2433,20 @@ ApplicationWindow {
         if (!row) return ""
         showSource(row)
         return sourceText.text
+    }
+    function exerciseScope() {
+        if (!smokeMode || failure || !live || (!replay && !collecting)) return false
+        if (!mathRows.length) return recording.rate()>0
+        const i=names.indexOf(mathRows[0].name)
+        const panel=panels.itemAt(0)
+        if (i<0 || !isFinite(recording.at(i,1)) || !panel?.dropCanvas.bound.includes(i)) return false
+        if (triggering) {
+            if (triggerZero===null || !triggerState.hits?.length) return false
+            const tm=panel.timeline
+            console.info("Trigger",triggerZero,"window",tm.viewStart,tm.span,"status",triggerState.status)
+            if (Math.abs(tm.viewStart-Math.max(tm.start,triggerZero-trigger.pre))>0.002) return false
+        }
+        return true
     }
     function exercise() {
         if (root.live && (root.failure || (!root.replay && !root.tick) || !isFinite(recording.at(0,1)))) return ""
@@ -2628,6 +2787,7 @@ ApplicationWindow {
                     enabled: root.connected && !root.failure && !root.collecting
                     text: "▶ 运行"
                     onClicked: {
+                        root.clearTrigger()
                         root.recording.run(true)
                         topbarRow.hardwarePaused = false
                         root.collecting = true
@@ -3245,6 +3405,7 @@ ApplicationWindow {
                     dropTarget = null
                 }
                 function variableDrag(w,pos,release) {
+                    if (analysisDialog.handleDrag(stage,pos,root.watchName(w),release)) { cancelDrop(); return }
                     if (!dragRow) root.appendLog("开始拖拽 "+root.watchName(w))
                     dragRow = w
                     dragPos = pos
@@ -3355,7 +3516,9 @@ ApplicationWindow {
                     visible: root.showHudCapsule && stage.width > 340
                     z: 50
                     backend: root.recording
-                    watches: root.hudRows
+                    watches: root.hudRows.concat(root.mathRows)
+                    onSetTrigger: w => root.showTrigger(root.watchName(w))
+                    onMathRequested: w => root.showMath(w.math?w.name:"",w.math?[]:[root.watchName(w)])
                     symbols: root.liveSymbols
                     live: root.live
                     hardwareConnected: (root.inPlaceConnected && root.targetProbe !== "mock") || (!root.inPlaceConnected && root.recording.isHardware())
@@ -3376,10 +3539,11 @@ ApplicationWindow {
                     valueFormatter: w => {
                         const ids = root.channelIds(w)
                         const samples = ids.map(i => i < 0 ? NaN : root.recording.at(i, root.fraction))
-                        return root.valueText(w, samples, true)
+                        return root.valueText(w, samples, true) + (w.math && w.unit ? " "+w.unit : "")
                     }
                     onChildWatchRemoved: fullName => root.removeWatchEntry({name:fullName})
                     onWatchReordered: (fromIdx, toIdx) => {
+                        if (fromIdx>=root.hudVarNames.length || toIdx>=root.hudVarNames.length) return
                         const copy = root.hudVarNames.slice()
                         copy.splice(toIdx,0,copy.splice(fromIdx,1)[0])
                         root.hudVarNames = copy
@@ -3388,15 +3552,18 @@ ApplicationWindow {
                     onOpenManualWatch: manualWatchDialog.open()
                     onOpenHistoryRequested: historyDialog.open()
                     onWriteRequested: (w, newText) => {
+                        if (w.virtual) return
                         const addr = typeof w.addr === "number" ? w.addr : parseInt(String(w.addr || "0"), 16)
                         const err = root.recording.writeVariable(addr, String(w.dtype || "u32"), Number(w.bit_offset || 0), Number(w.bit_size || 0), newText)
                         root.notify(err ? ("写入失败 · " + err) : ("已写入 " + (w.watch_name || w.name) + " = " + newText))
                     }
                     onWatchColorPicked: (w, hex) => {
+                        if (w.math) { root.editMathStyle(w,{color:hex}); return }
                         root.watches = root.watches.map(x => (x.watch_name || x.name) === (w.watch_name || w.name)
                             ? Object.assign({}, x, {color: hex}) : x)
                     }
                     onVisibilityToggled: w => {
+                        if (w.math) { root.editMathStyle(w,{visible:w.visible===false}); return }
                         root.watches = root.watches.map(x => (x.watch_name || x.name) === (w.watch_name || w.name)
                             ? Object.assign({}, x, {visible: x.visible === false}) : x)
                     }
@@ -3468,8 +3635,9 @@ ApplicationWindow {
                         if (isFinite(addr)) stage.addMem(addr)
                     }
                     onSourceRequested: w => root.showSource(w)
-                    onRemoveRequested: w => root.removeWatchEntry(w)
+                    onRemoveRequested: w => w.math ? root.showMath(w.name,[]) : root.removeWatchEntry(w)
                     onClearPlotsRequested: {
+                        root.clearTrigger()
                         root.recording.clearSamples()
                         root.bumpAllTicks()
                         root.notify("已清空采样历史")

@@ -121,8 +121,14 @@ public:
             return text(session_request(request.toStdString()));
         }));
     }
-    Q_INVOKABLE bool replayCache(const QString &path) {
-        return QProcess::startDetached(QCoreApplication::applicationFilePath(), {"--cache-view", path});
+    Q_INVOKABLE bool replayCache(const QString &path, const QString &analysis) {
+        QProcess replay;
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("LIVEDEBUG_CACHE_ANALYSIS", analysis);
+        replay.setProcessEnvironment(env);
+        replay.setProgram(QCoreApplication::applicationFilePath());
+        replay.setArguments({"--cache-view",path});
+        return replay.startDetached();
     }
     Q_INVOKABLE void discoverProbes(QJSValue callback) {
         auto *watcher = new QFutureWatcher<QString>(this);
@@ -292,12 +298,19 @@ public:
     }
     Q_SIGNAL void historyCsvFinished(const QString &message);
     Q_INVOKABLE void exportHistoryCsvOpts(const QUrl &url, const QString &mode, int decimals) {
+        exportSnapshot(data.history_snapshot(),url,mode,decimals);
+    }
+    Q_INVOKABLE void exportTrigger(const QUrl &url, double zero) {
+        try { exportSnapshot(data.trigger_snapshot(zero),url,"raw",15); }
+        catch (const std::exception &e) { emit historyCsvFinished(QString::fromUtf8(e.what())); }
+    }
+    void exportSnapshot(rust::Box<Recording> samples, const QUrl &url, const QString &mode, int decimals) {
         auto *watcher = new QFutureWatcher<QString>(this);
         connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
             emit historyCsvFinished(watcher->result());
             watcher->deleteLater();
         });
-        watcher->setFuture(QtConcurrent::run([snapshot = data.history_snapshot(), path = url.toLocalFile(), mode, decimals] {
+        watcher->setFuture(QtConcurrent::run([snapshot = std::move(samples), path = url.toLocalFile(), mode, decimals] {
             try {
                 const auto rows = snapshot->export_history_csv_with_options(
                     path.toStdString(), mode.toStdString(), quint32(qBound(3, decimals, 15)));
@@ -407,6 +420,20 @@ public:
         } catch (const std::exception &e) {
             return QStringLiteral("写入失败 · ") + QString::fromUtf8(e.what());
         }
+    }
+    Q_INVOKABLE QString configureScope(const QString &config, const QString &sources) {
+        try { data.configure_scope(config.toStdString(),sources.toStdString()); return {}; }
+        catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
+    }
+    Q_INVOKABLE QStringList scopeSources() const {
+        QStringList names;
+        for (const auto &n : data.scope_sources()) names << text(n);
+        return names;
+    }
+    Q_INVOKABLE QString scopeState(const QString &command) { return text(data.scope_state(command.toStdString())); }
+    Q_INVOKABLE QString previewScope(const QString &config, const QString &name) const {
+        try { return text(data.preview_scope(config.toStdString(),name.toStdString())); }
+        catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
     }
     Q_INVOKABLE QString pump() { return text(data.pump()); }
     Q_INVOKABLE void run(bool enabled) { data.run(enabled); }
@@ -690,6 +717,7 @@ public:
         line.clear();
         line.reserve(step ? int(samples.size()) * 2 : int(samples.size()));
         for (auto p : samples) {
+            if (!std::isfinite(p.y) || !std::isfinite(p.x)) continue;
             if (step && !line.isEmpty()) line << QPointF(p.x * w, line.last().y());
             line << QPointF(p.x * w, p.y * h);
         }
@@ -796,6 +824,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedFileDialog.qml")), "LiveDebug", 1, 0, "ThemedFileDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TargetPopover.qml")), "LiveDebug", 1, 0, "TargetPopover");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AnalysisDialog.qml")), "LiveDebug", 1, 0, "AnalysisDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TopSnapBar.qml")), "LiveDebug", 1, 0, "TopSnapBar");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SettingsDialog.qml")), "LiveDebug", 1, 0, "SettingsDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/UpdateDialog.qml")), "LiveDebug", 1, 0, "UpdateDialog");
@@ -1000,7 +1029,17 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     if (smoke) {
         const bool history = qEnvironmentVariableIntValue("LIVEDEBUG_SMOKE_HISTORY") == 1;
         if (history) recording.setRetention(10.0, true);
-        QTimer::singleShot(history ? 13000 : 700, window, [window, &recording, history] {
+        const bool scopeSmoke = qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_SCOPE");
+        QTimer::singleShot(history ? 13000 : scopeSmoke ? 3500 : 700, window, [window, &recording, history, scopeSmoke] {
+            if (scopeSmoke) {
+                QVariant ok;
+                QMetaObject::invokeMethod(window, "exerciseScope", Q_RETURN_ARG(QVariant, ok));
+                qInfo() << "Scope" << ok << "Hz" << recording.rate() << "UI FPS" << window->property("uiFps")
+                        << recording.samplingQuality();
+                const auto path = qEnvironmentVariable("LIVEDEBUG_SMOKE_SCREENSHOT");
+                if (!path.isEmpty()) window->grabWindow().save(path);
+                return QCoreApplication::exit(ok.toBool() ? 0 : 1);
+            }
             if (history) {
                 qInfo() << "Archived through" << recording.archiveEnd() << "of" << recording.duration();
                 if (recording.archiveEnd() <= 0 || recording.start() != 0) return QCoreApplication::exit(1);

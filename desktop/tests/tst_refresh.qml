@@ -26,6 +26,12 @@ Item {
         property bool live: true
         property bool replay: false
         property bool browsing: false
+        property bool reviewing: false
+        property bool triggering: false
+        property var triggerZero: null
+        property var trigger: ({kind:"rise",source:"sensor",level:0.5,pre:0.2,post:0.3})
+        property real dragged: -1
+        function setLevel(key,value) { dragged=value }
         property real fraction: 1
         property var names: ["sensor"]
         property int tick: 0
@@ -36,6 +42,8 @@ Item {
         property QtObject recording: backend
         function syncReview() {}
         function bumpAllTicks() { ++tick; ++slowTick; ++statusTick }
+        function drawRoundRect(c,x,y,w,h,r) { c.rect(x,y,w,h) }
+        function numberText(v) { return String(v) }
         function fmtAxisTick(v, span) { return String(v) }
     }
     QtObject {
@@ -44,6 +52,7 @@ Item {
         property var calls: ({pump:0, bounds:0, duration:0})
         property string error: ""
         function pump() { ++calls.pump; return error }
+        function intersection() { return 0.5 }
         function bounds() { ++calls.bounds; return [0,1] }
         function duration() { ++calls.duration; return calls.pump + 1 }
         function start() { return 0 }
@@ -89,6 +98,23 @@ Item {
             const stopped=backend.calls.pump
             wait(120)
             compare(backend.calls.pump,stopped)
+        }
+        function test_triggerGripAndAbsoluteWindow() {
+            const tm=view.menuTimeline
+            session.triggering=true
+            session.triggerZero=0.4
+            fuzzyCompare(tm.viewStart,0.2,1e-8)
+            fuzzyCompare(tm.span,0.5,1e-8)
+            backend.pump()
+            ++session.tick
+            fuzzyCompare(tm.viewStart,0.2,1e-8)
+            const grip=findChild(view,"triggerGrip_level")
+            verify(!!grip)
+            mouseDrag(grip,10,10,0,-30,Qt.LeftButton)
+            verify(session.dragged>0.5)
+            session.triggerZero=null
+            session.triggering=false
+            verify(!tm.locked)
         }
         function test_qualityBands() {
             const span=view.menuTimeline.duration

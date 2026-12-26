@@ -33,6 +33,7 @@ struct Policy {
     days: u64,
 }
 struct Block {
+    analysis: Value,
     label: String,
     names: Vec<String>,
     policy: Policy,
@@ -82,6 +83,7 @@ fn spawn(dir: PathBuf, error: mpsc::Sender<String>) -> std::io::Result<Worker> {
 
 #[derive(Default)]
 pub(crate) struct Cache {
+    analysis: Value,
     worker: Option<Worker>,
     errors: Option<mpsc::Receiver<String>>,
     policy: Option<Policy>,
@@ -93,6 +95,14 @@ pub(crate) struct Cache {
     label: String,
 }
 impl Cache {
+    pub(crate) fn set_analysis(&mut self, analysis: &Value) {
+        if self.analysis != *analysis {
+            if self.next > 0 {
+                self.finish();
+            }
+            self.analysis = analysis.clone();
+        }
+    }
     fn start(&mut self, dir: PathBuf, policy: Policy) -> Result<()> {
         self.finish();
         self.policy = Some(policy);
@@ -163,6 +173,7 @@ impl Cache {
                 return;
             }
             self.block = Some(Block {
+                analysis: self.analysis.clone(),
                 label: self.label.clone(),
                 names,
                 policy,
@@ -225,5 +236,40 @@ impl crate::Recording {
     pub fn session_warning(&mut self) -> String {
         self.cache.check();
         std::mem::take(&mut self.cache.warning)
+    }
+}
+
+#[cfg(test)]
+mod analysis_tests {
+    use super::*;
+    #[test]
+    fn cache_replay_restores_formula_without_materializing_columns() {
+        let dir = std::env::temp_dir().join(format!(
+            "ld-analysis-{}-{}",
+            std::process::id(),
+            store::now()
+        ));
+        let mut cache = Cache::default();
+        let policy = Policy {
+            limit: 100_000_000,
+            days: 30,
+        };
+        cache.start(dir.clone(), policy).unwrap();
+        let analysis = json!({"version":1,"math":[{"name":"double","expr":"2*A","inputs":["x"]}]});
+        cache.set_analysis(&analysis);
+        cache.push(0., &[1.], 0, || vec!["x".into()]);
+        cache.push(0.1, &[2.], 2, || vec!["x".into()]);
+        drop(cache);
+        let list = store::request(&dir, &json!({"op":"list"})).unwrap();
+        let item = &list["sessions"][0];
+        assert_eq!(item["names"], json!(["x"]));
+        let result = store::request(&dir, &json!({"op":"replay","id":item["id"]})).unwrap();
+        assert_eq!(result["analysis"], analysis);
+        let bytes = fs::read(result["path"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            "Index,Time,x\n0,0,1\n3,0.1,2\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

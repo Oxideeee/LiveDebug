@@ -135,7 +135,9 @@ impl Writer {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let name = format!("{ns}-{}.ld65", std::process::id());
-        let header = serde_json::to_vec(&json!({"created":now(),"label":b.label,"names":b.names}))?;
+        let header = serde_json::to_vec(
+            &json!({"created":now(),"label":b.label,"names":b.names,"analysis":b.analysis}),
+        )?;
         if header.len() > MAX_BLOCK {
             return Err("会话变量表过大".into());
         }
@@ -178,7 +180,10 @@ pub(super) fn append(dir: &Path, out: &mut Option<Writer>, b: Block) -> Result<(
         out.take().unwrap().finish()?;
     }
     let extra = if out.is_none() {
-        serde_json::to_vec(&json!({"created":now(),"label":b.label,"names":b.names}))?.len() as u64
+        serde_json::to_vec(
+            &json!({"created":now(),"label":b.label,"names":b.names,"analysis":b.analysis}),
+        )?
+        .len() as u64
             + 12
             + HEADER as u64
     } else {
@@ -432,7 +437,7 @@ pub(super) fn request(dir: &Path, q: &Value) -> Result<Value> {
             if result.is_err() {
                 let _ = fs::remove_file(&path);
             }
-            Ok(json!({"ok":true,"rows":result?,"path":path}))
+            Ok(json!({"ok":true,"rows":result?,"path":path,"analysis":session.meta["analysis"]}))
         }
         _ => Err("未知缓存操作".into()),
     }

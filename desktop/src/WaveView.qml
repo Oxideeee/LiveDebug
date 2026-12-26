@@ -426,6 +426,78 @@ Item {
             Rectangle { width: parent.width; height: 3; color: band.tint }
         }
     }
+    readonly property bool hasTrigger: body.wave && !!root.triggering
+    readonly property var zero: hasTrigger ? root.triggerZero : null
+    readonly property int triggerIndex: hasTrigger ? root.names.indexOf(root.trigger.source) : -1
+    readonly property bool showLevel: hasTrigger && body.bound.includes(triggerIndex)
+        && !["expr","rate"].includes(root.trigger.kind)
+    Repeater {
+        model: !view.showLevel ? [] : ["enter","exit"].includes(root.trigger.kind) ? ["level","low"] : ["level"]
+        delegate: Item {
+            id: levelLine
+            required property string modelData
+            readonly property int channel: view.triggerIndex
+            readonly property var owner: body.owners[channel]
+            readonly property int pane: owner ? view.paneFor(owner.watch_name || owner.name) : 0
+            readonly property var axis: view.scales.axes[pane]
+            readonly property var raw: view.scales.raw[channel]
+            readonly property real factor: raw ? 1/Math.max(1e-12,raw[1]-raw[0]) : body.multiplier(channel)
+            readonly property real offset: raw ? raw[0] : 0
+            readonly property real level: grip.pressed ? grip.draft : root.trigger[modelData]
+            readonly property real fraction: axis ? (axis.hi-(level-offset)*factor)/(axis.hi-axis.lo) : 0
+            y: (pane+timeline.clamp(fraction))*body.paneHeight
+            width: view.width
+            z: 8
+            Canvas {
+                width: parent.width; height: 2
+                visible: levelLine.fraction>=0 && levelLine.fraction<=1
+                property color ink: Theme.warn
+                onInkChanged: requestPaint()
+                onWidthChanged: requestPaint()
+                onPaint: {
+                    const c=getContext("2d")
+                    c.clearRect(0,0,width,height)
+                    c.fillStyle=ink
+                    for (let x=0; x<width; x+=10) c.fillRect(x,0,6,1)
+                }
+            }
+            Rectangle {
+                anchors.right: parent.right
+                width: levelText.implicitWidth+16; height: 21; radius: 10
+                y: Math.max(-parent.y,Math.min(-10,view.height-parent.y-height))
+                color: Theme.winBg; border.color: Theme.warn
+                Label {
+                    id: levelText
+                    anchors.centerIn: parent
+                    text: "◀  "+Number(levelLine.level.toPrecision(5))
+                    color: Theme.warn; font.pixelSize: 11
+                }
+                MouseArea {
+                    id: grip
+                    objectName: "triggerGrip_"+levelLine.modelData
+                    anchors.fill: parent
+                    cursorShape: Qt.SizeVerCursor
+                    property real draft: 0
+                    onPressed: draft=root.trigger[levelLine.modelData]
+                    onPositionChanged: e=>{
+                        if (!pressed) return
+                        const a=levelLine.axis
+                        const f=timeline.clamp(mapToItem(view,e.x,e.y).y/body.paneHeight-levelLine.pane)
+                        draft=levelLine.offset+(a.hi-f*(a.hi-a.lo))/levelLine.factor
+                    }
+                    onReleased: root.setLevel(levelLine.modelData,Number(draft.toPrecision(7)))
+                }
+            }
+        }
+    }
+    Item {
+        visible: view.zero!==null && x>=0 && x<=view.width
+        z:4
+        x: view.zero===null ? 0 : (view.zero-timeline.viewStart)/timeline.span*view.width
+        height: body.paneHeight*body.panes
+        Rectangle { width:2; height:parent.height; color:Theme.warn }
+        Label { x:4; anchors.bottom:parent.bottom; text:"T"; font.bold:true; color:Theme.warn }
+    }
     // Left Y-axis ticks + subplot headers + A/B cursors (shaded band, caliper Δt, pills, curve callouts) + Time Machine ⏱ + hover crosshair
     Canvas {
         id: waveOverlay
@@ -445,20 +517,20 @@ Item {
         function requestSmartPaint(force) {
             if (!waveOverlay.visible) return
             const sig = axisSignature()
-            if (force || sig !== lastPaintedAxisSig || root.browsing) {
+            if (force || sig !== lastPaintedAxisSig || (root.browsing && !timeline.locked)) {
                 lastPaintedAxisSig = sig
                 waveOverlay.requestPaint()
             }
         }
         Connections {
             target: root
-            function onFractionChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
+            function onFractionChanged() { if (!timeline.locked && waveOverlay.visible) waveOverlay.requestPaint() }
             function onBrowsingChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
         }
         Connections {
             target: view
             function onDisplayTickChanged() {
-                if (!view.showingCurves) return
+                if (!view.showingCurves || timeline.locked) return
                 if (timeline.marks.length > 0 || waveMouse.containsMouse || root.browsing)
                     waveOverlay.requestPaint()
             }
@@ -470,8 +542,11 @@ Item {
         }
         Connections {
             target: timeline
-            function onZoomChanged() { waveOverlay.requestSmartPaint(true) }
-            function onPanChanged() { waveOverlay.requestSmartPaint(true) }
+            function onZoomChanged() { if (!timeline.locked) waveOverlay.requestSmartPaint(true) }
+            function onPanChanged() { if (!timeline.locked) waveOverlay.requestSmartPaint(true) }
+            function onCursorTimeChanged() { if (timeline.locked) waveOverlay.requestSmartPaint(true) }
+            function onAnchorChanged() { waveOverlay.requestSmartPaint(true) }
+            function onLockedChanged() { waveOverlay.requestSmartPaint(true) }
             function onMarksChanged() { waveOverlay.requestSmartPaint(true) }
         }
         onWidthChanged: if (visible) requestSmartPaint(true)
@@ -545,7 +620,7 @@ Item {
                 // Top time pill using exact Canvas measureText
                 c.font = pinned ? "bold 10px monospace" : "10px monospace"
                 const isClock = pinned && roleLabel === "TM"
-                const tText = (pinned && roleLabel && !isClock ? (roleLabel + "  ") : "") + "t = " + curT.toFixed(4) + "s"
+                const tText = (pinned && roleLabel && !isClock ? (roleLabel + "  ") : "") + "t = " + (curT-(view.zero ?? 0)).toFixed(4) + "s"
                 const measured = c.measureText(tText).width
                 const iconW = isClock ? 14 : 0
                 const tw = Math.ceil(measured + iconW + 16)
@@ -688,7 +763,7 @@ Item {
             if (root.browsing && timeline.pointer >= 0 && timeline.pointer <= 1) {
                 const rx = timeline.pointer * width
                 tmHitX = rx
-                const rt = timeline.start + timeline.duration * root.fraction
+                const rt = timeline.cursorTime
                 const rRect = drawProbe(rx, rt, true, "TM", colTm, 2)
                 timeline.replayBadge = rRect
             } else {
@@ -810,9 +885,19 @@ Item {
                 target: body
                 function onStyleChanged() { curve.setStyle(body.style) }
             }
+            property string lastCapture: ""
             function refreshView() {
-                if (visible) selectAxis(modelData,timeline.zoom,timeline.pan,view.rangeFor(modelData))
+                if (!visible) return
+                const range=view.rangeFor(modelData)
+                // Pan and zoom ratios change as the recording grows, even while
+                // a captured absolute interval stays fixed.
+                const key=timeline.locked ? [view.zero,modelData,width,height,timeline.anchor,timeline.seconds,range].join("/") : ""
+                if (key && key===lastCapture) return
+                lastCapture=key
+                selectAxis(modelData,timeline.zoom,timeline.pan,range)
             }
+            onWidthChanged: if (timeline.locked) Qt.callLater(refreshView)
+            onHeightChanged: if (timeline.locked) Qt.callLater(refreshView)
             onVisibleChanged: if (visible) refreshView()
             Connections {
                 target: timeline
@@ -834,6 +919,30 @@ Item {
         property real seconds: initialSeconds
         readonly property real initialSeconds: body.stateData.fit_width ? 0 : Number(body.stateData.win_secs || (root.replay ? 0 : 10))
         property real pan: 1
+        property real priorSpan: 0
+        property bool locked: false
+        property real anchor: 0
+        Connections {
+            target: view
+            function onZeroChanged() { timeline.showCapture() }
+        }
+        Component.onCompleted: if (view.zero!==null) showCapture()
+        function showCapture() {
+            if (view.zero===null) {
+                if (timeline.locked) { timeline.seconds=timeline.priorSpan; timeline.pan=1 }
+                timeline.locked=false
+                return
+            }
+            if (!timeline.locked) timeline.priorSpan=timeline.seconds
+            timeline.locked=true
+            timeline.anchor=Math.max(timeline.start,view.zero-root.trigger.pre)
+            timeline.seconds=Math.max(1e-9,view.zero+root.trigger.post-timeline.anchor)
+            timeline.alignCapture()
+        }
+        function alignCapture() {
+            if (locked) pan=duration>span ? clamp((anchor-start)/(duration-span)) : 1
+        }
+        onDurationChanged: alignCapture()
         property var marks: []
         property var markerBadges: []
         property var replayBadge: null
@@ -861,14 +970,16 @@ Item {
         readonly property real zoom: seconds > 0 ? Math.min(1e6,Math.max(1,duration/seconds)) : 1
         readonly property real span: duration/zoom
         readonly property real viewStart: start+(duration-span)*pan
-        readonly property real pointer: (start+duration*root.fraction-viewStart)/span
+        readonly property real cursorTime: root.reviewing ? root.reviewTime : start+duration*root.fraction
+        readonly property real pointer: (cursorTime-viewStart)/span
         function clamp(v) { return Math.max(0,Math.min(1,v)) }
         function timeAt(x) { return viewStart+span*clamp(x) }
         function seek(t) {
             root.seekTime(t)
         }
-        function reset() { syncForInput(); seconds = 0; pan = 1 }
+        function reset() { locked=false; syncForInput(); seconds = 0; pan = 1 }
         function resizeAt(x, factor) {
+            locked=false
             syncForInput()
             const t = timeAt(x)
             const atEnd = (duration-span)*(1-pan) <= span*0.02
@@ -943,7 +1054,8 @@ Item {
                 font.family: "monospace"
                 font.pixelSize: 10
                 color: Theme.muted
-                text: timeline.timeAt(Math.min(1, (visW / Math.max(1, parent.width)) * (index / 3.0))).toFixed(2)
+                readonly property real sampleTime: timeline.timeAt(Math.min(1, (visW / Math.max(1, parent.width)) * (index / 3.0)))
+                text: view.zero===null ? sampleTime.toFixed(2) : ((sampleTime-view.zero)*1000).toFixed(2)+" ms"
             }
         }
         MouseArea {
@@ -1017,6 +1129,7 @@ Item {
                     if (seeking) timeline.seek(t)
                     else if (marker >= 0) timeline.moveMarker(marker, t)
                     else if (panning && timeline.zoom > 1)
+                        timeline.locked=false
                         timeline.pan = timeline.clamp(initialPan + (origin - mouse.x) / width / (timeline.zoom - 1))
                 } else {
                     cursorShape = (timeline.hitReplayHandle(mouse.x, mouse.y) || timeline.hitMarkerBadge(mouse.x, mouse.y) >= 0)

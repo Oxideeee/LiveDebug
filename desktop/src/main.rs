@@ -1,4 +1,5 @@
 mod ai_engine;
+mod analysis;
 mod config;
 use config::{
     create_directory, cwd_dir, home_dir, import_theme, list_directory_json, load_ui_config, reset_ui_config,
@@ -198,6 +199,11 @@ mod ffi {
         fn capture_rows(&self) -> u64;
         fn inspect_target(&mut self, source: &str, elf: &str) -> Result<()>;
         fn take_inspection(&mut self) -> String;
+        fn configure_scope(&mut self, request: &str, sources: &str) -> Result<()>;
+        fn scope_sources(&self) -> Vec<String>;
+        fn scope_state(&mut self, command: &str) -> String;
+        fn preview_scope(&self, request: &str, name: &str) -> Result<String>;
+        fn trigger_snapshot(&self, zero: f64) -> Result<Box<Recording>>;
         fn pump(&mut self) -> String;
         fn run(&mut self, enabled: bool);
         fn archive_end(&self) -> f64;
@@ -358,7 +364,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cache_view {
         let p = path.ok_or("usage: livedebug-quick --cache-view [--smoke] view.csv")?;
         let data = Recording::read(std::fs::File::open(&p)?)?;
-        let status = ffi::run_view(Box::new(data), include_str!("Main.qml"), smoke);
+        let analysis = std::env::var("LIVEDEBUG_CACHE_ANALYSIS")
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .unwrap_or_default();
+        let mut vars = data.scope_sources();
+        vars.extend(
+            analysis["math"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["name"].as_str().map(str::to_owned)),
+        );
+        let doc = serde_json::json!({"source":"","symbols":[],"replayFile":p,"profile":{
+            "name":"历史会话","watch":[],"windows":[{"kind":"wave","win_id":"wave-1",
+            "short_tag":"波1","title":"波形 1","snap_zone":"full","active":true,"state":{"vars":vars}}],
+            "analysis":analysis}});
+        let status = ffi::run_project(
+            Box::new(data),
+            &doc.to_string(),
+            include_str!("Project.qml"),
+            smoke,
+        );
         let _ = std::fs::remove_file(&p);
         if status != 0 {
             return Err("Qt Quick startup or render failed".into());
@@ -429,6 +456,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 };
+                if recording.live() && input["profile"]["analysis"].is_object() {
+                    recording.configure_scope(&input["profile"]["analysis"].to_string(), "[]")?;
+                }
                 if let Some(file) = record {
                     recording.record(&file)?;
                 }

@@ -826,6 +826,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
             profile[key] = json!(serde_json::from_value::<Vec<String>>(names.clone())?);
         }
     }
+    if let Some(analysis) = patch.get("analysis") {
+        profile["analysis"] = analysis.clone();
+    }
     profile["watch"] = json!(watches);
     profile["format"] = json!("live-debug-project");
     if profile["version"].is_null() {
@@ -1497,4 +1500,17 @@ fn capsule_order_empty_and_legacy_membership() {
         assert_eq!(reopened["profile"]["watch"][0]["name"], "a");
     }
     assert!(edited(&snapshot, r#"{"watch":[],"hud_vars":[42]}"#).is_err());
+}
+
+#[test]
+fn scope_settings_round_trip_without_creating_a_probe_watch() {
+    let project = json!({"watch":[{"name":"sensor"}],"windows":[]});
+    let snapshot = load_profile(Path::new("scope.livedebug"), project, None).unwrap();
+    let analysis = json!({"version":1, "math":[{"name":"d","inputs":["sensor"],"expr":"diff(A)"}],
+                          "trigger":{"mode":"single","kind":"fall","source":"d","level":-1.25}});
+    let patch = json!({"watch":[[0,""]],"analysis":analysis});
+    let (path, saved) = edited(&snapshot, &patch.to_string()).unwrap();
+    let reopened: Value = serde_json::from_str(&load_profile(&path, saved, None).unwrap()).unwrap();
+    assert_eq!(reopened["profile"]["analysis"], analysis);
+    assert_eq!(reopened["profile"]["watch"].as_array().unwrap().len(), 1);
 }

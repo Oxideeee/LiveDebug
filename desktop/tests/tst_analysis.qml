@@ -1,0 +1,149 @@
+import QtQuick
+import QtTest
+import LiveDebug 1.0
+
+Item {
+    id: stage
+    width: 700
+    height: 680
+    QtObject {
+        id: backend
+        property var analysisSources: ["x","y","z"]
+        property var analysisConfig: ({math:[{name:"sum", unit:"V", color:"#abcdef",
+            expr:"A+B", inputs:["x","y"], visible:true}], trigger:{source:"x", mode:"auto"}})
+        property var applied
+        property string failure
+        function applyAnalysis(config) { applied = config; return failure }
+        function previewAnalysis(config, name) { return name + " = " + config.math[1].expr }
+    }
+    AnalysisDialog { id: panel; project: backend }
+
+    TestCase {
+        name: "Analysis"
+        when: windowShown
+        function control(name) {
+            const item = findChild(panel.contentItem, name)
+            verify(!!item, name)
+            return item
+        }
+        function edit(name, value) {
+            const field = control(name)
+            field.forceActiveFocus()
+            field.selectAll()
+            for (const ch of value) keyClick(ch)
+            compare(field.text, value)
+        }
+        function cleanup() {
+            panel.close()
+            tryCompare(panel, "visible", false)
+            backend.failure = ""
+            backend.applied = null
+        }
+        function test_math() {
+            panel.editMath("", ["x","y"])
+            tryCompare(panel, "opened", true)
+            compare(panel.channel.inputs, ["x","y"])
+            edit("name", "delta")
+            control("template").activated(0)
+            mouseClick(control("preview"))
+            compare(panel.preview, "delta = wrap180(A-B)")
+            verify(!backend.applied)
+            verify(panel.sources.includes("sum"))
+            verify(!panel.sources.includes("delta"))
+            mouseClick(control("inputs"))
+            const popup = control("choices")
+            tryCompare(popup, "opened", true)
+            const list = popup.contentItem
+            tryVerify(() => !!list.itemAtIndex(3))
+            mouseClick(list.itemAtIndex(3))
+            keyClick(Qt.Key_Escape)
+            compare(panel.channel.inputs, ["x","y","sum"])
+            verify(!panel.preview)
+            backend.failure = "公式无效"
+            mouseClick(control("apply"))
+            compare(panel.error, backend.failure)
+            verify(panel.opened)
+            backend.failure = ""
+            mouseClick(control("apply"))
+            compare(backend.applied.math[1].name, "delta")
+            tryCompare(panel, "visible", false)
+        }
+        function test_cancel() {
+            panel.editMath("sum", [])
+            tryCompare(panel, "opened", true)
+            edit("unit", "mv")
+            mouseClick(control("remove"))
+            compare(panel.channels.length, 0)
+            mouseClick(control("cancel"))
+            tryCompare(panel, "visible", false)
+            verify(!backend.applied)
+            panel.open()
+            tryCompare(panel, "opened", true)
+            compare(panel.channel.unit, "V")
+            compare(panel.channel.name, "sum")
+        }
+        function test_trigger() {
+            panel.editTrigger("")
+            tryCompare(panel, "opened", true)
+            compare(panel.trigger.source, "x")
+            verify(!panel.handleDrag(stage, Qt.point(0,0), "sum", true))
+            verify(panel.handleDrag(stage, Qt.point(300,300), "sum", true))
+            control("mode").activated(3)
+            control("kind").activated(3)
+            edit("low", "-2")
+            edit("holdoff", "0.025")
+            mouseClick(control("apply"))
+            const t = backend.applied.trigger
+            compare(t.source, "sum")
+            compare(t.mode, "single")
+            compare(t.kind, "enter")
+            compare(t.low, -2)
+            compare(t.level, 5)
+            compare(t.holdoff, 0.025)
+            compare(backend.analysisConfig.trigger.source, "x")
+        }
+        function test_rename() {
+            panel.editMath("", ["sum"])
+            tryCompare(panel, "opened", true)
+            control("channel").activated(0)
+            edit("name", "total")
+            mouseClick(control("apply"))
+            compare(backend.applied.math[1].inputs, ["total"])
+        }
+        function test_smallWindow() {
+            panel.height = 320
+            panel.width = 360
+            const inputs = Array.from({length:16}, (_, i) => "sensor" + i)
+            panel.editMath("", inputs)
+            tryCompare(panel, "opened", true)
+            const scroll = control("scroll")
+            tryVerify(() => scroll.contentHeight > scroll.height)
+            verify(control("apply").visible)
+            mouseClick(control("cancel"))
+            tryCompare(panel, "visible", false)
+            panel.width = 600
+            panel.height = 610
+        }
+        function test_invalidNumber() {
+            panel.editTrigger("x")
+            tryCompare(panel, "opened", true)
+            edit("dwell", "-")
+            mouseClick(control("apply"))
+            verify(!backend.applied)
+            verify(!!panel.error)
+            edit("dwell", "0.01")
+            mouseClick(control("apply"))
+            compare(backend.applied.trigger.dwell, 0.01)
+        }
+        function test_expression() {
+            panel.editTrigger("y")
+            tryCompare(panel, "opened", true)
+            compare(panel.trigger.source, "y")
+            control("kind").activated(8)
+            for (const s of ["x","sum","x"]) panel.handleDrag(stage, Qt.point(300,300), s, true)
+            mouseClick(control("apply"))
+            compare(backend.applied.trigger.inputs, ["x","sum"])
+            compare(backend.applied.trigger.expr, "abs(A)>5")
+        }
+    }
+}

@@ -1,0 +1,387 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import LiveDebug 1.0
+
+Popup {
+    id: dlg
+    required property var project
+    parent: Overlay.overlay
+    width: Math.min(600, (parent?.width || 640) - 24)
+    height: Math.min(610, (parent?.height || 650) - 24)
+    x: ((parent?.width || width) - width) / 2
+    y: ((parent?.height || height) - height) / 2
+    padding: 18
+    focus: true
+    closePolicy: Popup.CloseOnEscape
+    enter: PopupMotion {}
+    exit: PopupMotion { closing: true }
+    background: GlassPanel { underlay: true }
+
+    readonly property var defaults: ({mode:"free", kind:"rise", source:"", level:5, low:-5,
+        expr:"abs(A)>5", inputs:[], hysteresis:0, dwell:0, holdoff:0.1, pre:0.5, post:1.5})
+    readonly property var modes: ["free","auto","normal","single"]
+    readonly property var kinds: ["rise","fall","either","enter","exit","above","below","rate","expr"]
+    readonly property var templates: [
+        ["角度误差","wrap180(A-B)"], ["差值","A-B"], ["功率","A*B"],
+        ["三轴合量","sqrt(A*A+B*B+C*C)"], ["角度展开","unwrap(A)"],
+        ["微分","diff(A)"], ["积分","integral(A)"], ["低通","lowpass(A,10)"],
+        ["高通","highpass(A,10)"], ["均值","mean(A,0.1)"], ["有效值","rms(A,0.1)"],
+        ["标准差","std(A,0.1)"], ["峰峰值","peak_to_peak(A,0.1)"], ["延迟","delay(A,0.1)"]
+    ]
+    property var channels: []
+    property var trigger: defaults
+    property int selected: -1
+    property bool triggering: false
+    property string error: ""
+    property string preview: ""
+    readonly property var channel: channels[selected] || null
+    readonly property var editor: triggering ? trigger : channel
+    readonly property bool formula: triggering ? trigger.kind === "expr" : !!channel
+    readonly property var sources: (project?.analysisSources || []).concat(
+        channels.filter((c,i) => c.name && (triggering || i !== selected)).map(c => c.name))
+
+    function reset() {
+        const config = JSON.parse(JSON.stringify(project.analysisConfig || {}))
+        channels = config.math || []
+        trigger = Object.assign({}, defaults, config.trigger)
+        selected = channels.length ? 0 : -1
+        triggering = false
+        clearStatus()
+    }
+    onAboutToShow: reset()
+    function clearStatus() { error = ""; preview = "" }
+    function select(index, isTrigger) {
+        selected = index
+        triggering = isTrigger
+        clearStatus()
+        scroll.contentItem.contentY = 0
+    }
+    function addChannel(seeds) {
+        let n = 1
+        while (channels.some(c => c.name === "M" + n) || project.analysisSources.includes("M" + n)) ++n
+        channels = channels.concat([{name:"M" + n, unit:"", color:Theme.primary.toString(),
+            expr:"A", inputs:(seeds || []).slice(), visible:true}])
+        select(channels.length - 1, false)
+    }
+    function editMath(name, seeds) {
+        open()
+        if (!name) addChannel(seeds)
+        else {
+            select(channels.findIndex(c => c.name === name), false)
+            if (!channel) error = "找不到数学通道 " + name
+        }
+    }
+    function editTrigger(source) {
+        open()
+        select(selected, true)
+        if (source) {
+            update("source", source)
+            if (formula) update("inputs", [source].concat(trigger.inputs.slice(1)))
+        }
+    }
+    function update(key, value) {
+        clearStatus()
+        const next = Object.assign({}, editor)
+        next[key] = value
+        if (triggering) trigger = next
+        else channels = channels.map((c,i) => i === selected ? next : c)
+    }
+    function renameReferences(before, after) {
+        if (!before || !after || before === after || sources.includes(before) || sources.includes(after)) return
+        const rename = name => name === before ? after : name
+        channels = channels.map(c => Object.assign({}, c, {inputs:c.inputs.map(rename)}))
+        trigger = Object.assign({}, trigger, {source:rename(trigger.source), inputs:trigger.inputs.map(rename)})
+    }
+    function toggleInput(name) {
+        const inputs = editor.inputs
+        update("inputs", inputs.includes(name) ? inputs.filter(v => v !== name) : inputs.concat(name))
+    }
+    // The HUD delivers positions in stage coordinates, including the release.
+    function handleDrag(stage, pos, name, release) {
+        if (!visible || !contentItem.contains(contentItem.mapFromItem(stage, pos.x, pos.y))) return false
+        if (release) {
+            if (!editor) addChannel([name])
+            else if (!formula) update("source", name)
+            else if (!editor.inputs.includes(name)) toggleInput(name)
+        }
+        return true
+    }
+    function submit(isPreview) {
+        clearStatus()
+        const t = Object.assign({}, trigger)
+        for (const key of ["level","low","hysteresis","dwell","holdoff","pre","post"]) {
+            if (!String(t[key]).trim() || !Number.isFinite(Number(t[key]))) {
+                error = "请检查触发参数中的数值（" + key + "）"
+                return
+            }
+            t[key] = Number(t[key])
+        }
+        const config = {math:channels, trigger:t}
+        if (isPreview) preview = project.previewAnalysis(config, channel.name)
+        else {
+            error = project.applyAnalysis(config)
+            if (!error) close()
+        }
+    }
+
+    component Caption: Label {
+        color: Theme.muted
+        font.pixelSize: 12
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+    }
+    component Field: ThemedTextField {
+        required property string key
+        objectName: key
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        text: String(dlg.editor?.[key] ?? "")
+        onTextEdited: dlg.update(key, text)
+    }
+    component Parameter: ColumnLayout {
+        required property string key
+        required property string title
+        Layout.fillWidth: true
+        spacing: 4
+        Caption { text: parent.title }
+        Field { key: parent.key; inputMethodHints: Qt.ImhFormattedNumbersOnly }
+    }
+    ThemedColorDialog {
+        id: picker
+        onAccepted: dlg.update("color", selectedColor.toString())
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 14
+        RowLayout {
+            PillButton {
+                text: "数学通道"
+                highlighted: !dlg.triggering
+                onClicked: dlg.select(dlg.selected, false)
+            }
+            PillButton {
+                text: "触发"
+                highlighted: dlg.triggering
+                onClicked: dlg.select(dlg.selected, true)
+            }
+            Item { Layout.fillWidth: true }
+            PillButton {
+                objectName: "add"
+                visible: !dlg.triggering
+                text: "＋ 新建"
+                onClicked: dlg.addChannel([])
+            }
+        }
+        ScrollView {
+            id: scroll
+            objectName: "scroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            clip: true
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ColumnLayout {
+                width: scroll.availableWidth - 14
+                spacing: 12
+                Caption {
+                    visible: !dlg.editor
+                    text: "新建数学通道，或拖入变量作为输入。"
+                    Layout.fillWidth: true
+                }
+                RowLayout {
+                    visible: !dlg.triggering && !!dlg.channel
+                    ThemedComboBox {
+                        objectName: "channel"
+                        Layout.fillWidth: true
+                        model: dlg.channels.map(c => c.name)
+                        currentIndex: dlg.selected
+                        onActivated: i => dlg.select(i, false)
+                    }
+                    ThemedCheckBox {
+                        text: "显示"
+                        checked: !!dlg.channel?.visible
+                        onToggled: dlg.update("visible", checked)
+                    }
+                    PillButton {
+                        objectName: "remove"
+                        text: "删除"; variant: "danger"; compact: true
+                        onClicked: {
+                            dlg.channels = dlg.channels.filter((c,i) => i !== dlg.selected)
+                            dlg.select(Math.min(dlg.selected, dlg.channels.length - 1), false)
+                        }
+                    }
+                }
+                RowLayout {
+                    visible: !dlg.triggering && !!dlg.channel
+                    Field {
+                        key: "name"; placeholderText: "名称"; Layout.preferredWidth: 220
+                        property string previous
+                        onActiveFocusChanged: {
+                            if (activeFocus) previous = text
+                            else if (!dlg.triggering) dlg.renameReferences(previous, text)
+                        }
+                    }
+                    Field { key: "unit"; placeholderText: "单位"; Layout.preferredWidth: 100 }
+                    PillButton {
+                        text: "颜色"
+                        leftPadding: 34
+                        Rectangle {
+                            x: 12; anchors.verticalCenter: parent.verticalCenter
+                            width: 14; height: 14; radius: 7
+                            color: dlg.channel?.color || Theme.primary
+                            border.color: Theme.glassBorder
+                        }
+                        onClicked: { picker.selectedColor = dlg.channel.color; picker.open() }
+                    }
+                }
+                RowLayout {
+                    visible: dlg.triggering
+                    ThemedComboBox {
+                        objectName: "mode"
+                        Layout.fillWidth: true
+                        model: ["自由运行","自动","正常","单次"]
+                        currentIndex: dlg.modes.indexOf(dlg.trigger.mode)
+                        onActivated: i => dlg.update("mode", dlg.modes[i])
+                    }
+                    ThemedComboBox {
+                        objectName: "kind"
+                        Layout.fillWidth: true
+                        model: ["上升沿","下降沿","双边沿","进入窗口","离开窗口","高于","低于","绝对斜率","表达式"]
+                        currentIndex: dlg.kinds.indexOf(dlg.trigger.kind)
+                        onActivated: i => dlg.update("kind", dlg.kinds[i])
+                    }
+                }
+                RowLayout {
+                    visible: dlg.triggering && !dlg.formula
+                    Caption { text: "触发源" }
+                    ThemedComboBox {
+                        objectName: "source"
+                        Layout.fillWidth: true
+                        model: dlg.sources
+                        currentIndex: dlg.sources.indexOf(dlg.trigger.source)
+                        displayText: dlg.trigger.source || "选择或拖入变量"
+                        onActivated: i => dlg.update("source", dlg.sources[i])
+                    }
+                }
+                RowLayout {
+                    visible: dlg.triggering && !dlg.formula
+                    readonly property bool windowed: ["enter","exit"].includes(dlg.trigger.kind)
+                    Parameter { visible: parent.windowed; title: "下限"; key: "low" }
+                    Parameter {
+                        title: parent.windowed ? "上限" : dlg.trigger.kind === "rate" ? "绝对斜率阈值（单位/s）" : "阈值"
+                        key: "level"
+                    }
+                    Parameter { title: "迟滞"; key: "hysteresis" }
+                }
+                ColumnLayout {
+                    visible: dlg.formula
+                    spacing: 8
+                    RowLayout {
+                        Caption { text: "输入 · 按选择顺序分配别名" }
+                        Item { Layout.fillWidth: true }
+                        PillButton {
+                            objectName: "inputs"
+                            text: "选择变量"; compact: true
+                            onClicked: choices.open()
+                            Popup {
+                                id: choices
+                                objectName: "choices"
+                                width: Math.min(340, dlg.availableWidth)
+                                x: parent.width - width
+                                y: parent.height + 4
+                                margins: 8
+                                padding: 8
+                                focus: true
+                                enter: PopupMotion { compact: true }
+                                exit: PopupMotion { compact: true; closing: true }
+                                background: GlassPanel { underlay: true }
+                                contentItem: ListView {
+                                    clip: true
+                                    implicitHeight: Math.min(220, Math.max(32, contentHeight))
+                                    model: dlg.sources
+                                    ScrollIndicator.vertical: ScrollIndicator {}
+                                    Caption { visible: !dlg.sources.length; text: "无可用变量" }
+                                    delegate: ItemDelegate {
+                                        required property string modelData
+                                        width: ListView.view.width
+                                        height: 32
+                                        highlighted: !!dlg.editor?.inputs.includes(modelData)
+                                        onClicked: dlg.toggleInput(modelData)
+                                        contentItem: Caption {
+                                            text: (parent.highlighted ? "✓  " : "    ") + parent.modelData
+                                            color: Theme.fg; elide: Text.ElideRight; wrapMode: Text.NoWrap
+                                        }
+                                        background: Rectangle {
+                                            radius: Theme.radiusMd
+                                            color: parent.highlighted ? Theme.primaryContainer : parent.hovered ? Theme.hover : "transparent"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: dlg.editor?.inputs || []
+                        RowLayout {
+                            required property int index
+                            required property string modelData
+                            Caption { text: String.fromCharCode(65 + parent.index); color: Theme.primary; font.bold: true }
+                            Caption { text: parent.modelData; Layout.fillWidth: true; color: Theme.fg }
+                            PillButton {
+                                text: "移除"; variant: "ghost"; compact: true
+                                onClicked: dlg.update("inputs", dlg.editor.inputs.filter((v,i) => i !== parent.index))
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Caption { text: dlg.triggering ? "触发条件" : "公式" }
+                        Item { Layout.fillWidth: true }
+                        ThemedComboBox {
+                            objectName: "template"
+                            visible: !dlg.triggering
+                            Layout.preferredWidth: 138
+                            model: dlg.templates.map(t => t[0])
+                            displayText: "插入模板"
+                            onActivated: i => dlg.update("expr", dlg.templates[i][1])
+                        }
+                    }
+                    Field { key: "expr"; placeholderText: dlg.triggering ? "abs(A)>5" : "wrap180(A-B)" }
+                    Caption {
+                        Layout.fillWidth: true
+                        text: "t、dt（秒） · 算术、比较、条件运算 · deg、rad、wrap180、wrap360、unwrap（度）\n滤波截止频率用 Hz，窗口与延迟用秒。"
+                    }
+                    RowLayout {
+                        visible: !dlg.triggering
+                        PillButton { objectName: "preview"; text: "预览"; onClicked: dlg.submit(true) }
+                        Caption { Layout.fillWidth: true; text: dlg.preview; color: Theme.fg }
+                    }
+                }
+                GridLayout {
+                    visible: dlg.triggering
+                    columns: width < 320 ? 1 : 2
+                    columnSpacing: 14
+                    rowSpacing: 10
+                    Parameter { key: "dwell"; title: "持续时间（s）" }
+                    Parameter { key: "holdoff"; title: "抑制时间（s）" }
+                    Parameter { key: "pre"; title: "触发前（s）" }
+                    Parameter { key: "post"; title: "触发后（s）" }
+                }
+            }
+        }
+        Caption {
+            visible: !!dlg.error
+            Layout.fillWidth: true
+            maximumLineCount: 3
+            elide: Text.ElideRight
+            color: Theme.danger
+            text: dlg.error
+        }
+        RowLayout {
+            Item { Layout.fillWidth: true }
+            PillButton { objectName: "cancel"; text: "取消"; onClicked: dlg.close() }
+            PillButton { objectName: "apply"; text: "应用"; variant: "primary"; onClicked: dlg.submit(false) }
+        }
+    }
+}
