@@ -100,7 +100,7 @@ Popup {
         fileNameEdit.forceActiveFocus()
     }
 
-    background: GlassPanel {}
+    background: GlassPanel { underlay: true }
 
     ColumnLayout {
         anchors.fill: parent

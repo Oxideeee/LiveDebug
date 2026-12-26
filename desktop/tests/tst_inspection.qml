@@ -5,6 +5,12 @@ import LiveDebug 1.0
 Item {
     width: 760
     height: 800
+    Item {
+        id: stacked
+        width: 120; height: 80
+        Rectangle { id: backdrop; anchors.fill: parent; color: "red" }
+        GlassPanel { anchors.fill: parent; underlay: true }
+    }
     TargetPopover {
         id: popup
         backend: QtObject {
@@ -26,6 +32,16 @@ Item {
     TestCase {
         name: "TargetCheck"
         when: windowShown
+        function test_maskPixels() {
+            waitForRendering(stacked)
+            const first = grabImage(stacked)
+            backdrop.color = "lime"
+            waitForRendering(backdrop)
+            const second = grabImage(stacked)
+            verify(first.red(0, 0) > second.red(0, 0))
+            for (const y of [4, 40, 75])
+                compare(first.pixel(60, y), second.pixel(60, y))
+        }
         function test_inspect() {
             popup.open()
             tryCompare(popup, "opened", true)
@@ -37,6 +53,15 @@ Item {
             verify(button.enabled)
             button.clicked()
             tryCompare(details, "opened", true)
+            const original = Theme.config
+            try {
+                Theme.config = Object.assign({}, original, {glass_opacity: 45})
+                fuzzyCompare(popup.background.fillAlpha, 0.45, 0.005)
+                for (const stop of details.background.gradient.stops)
+                    compare(stop.color.a, 1)
+            } finally {
+                Theme.config = original
+            }
             verify(!button.enabled)
             compare(popup.backend.requested, "firmware.elf")
             for (const status of ["mismatch", "unknown", "match"]) {

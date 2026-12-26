@@ -122,7 +122,7 @@ Popup {
         focus: true
         enter: PopupMotion {}
         exit: PopupMotion { closing: true }
-        background: GlassPanel {}
+        background: GlassPanel { underlay: true }
         property var info: ({})
         property string checkedFile: ""
         readonly property var check: info.check || ({})
@@ -235,7 +235,7 @@ Popup {
         anchors.centerIn: parent
         title: "保存工作区预设"
         modal: true
-        background: GlassPanel {}
+        background: GlassPanel { underlay: true }
         header: Rectangle {
             implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }

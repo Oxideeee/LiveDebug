@@ -269,6 +269,7 @@
 
 ## 5. 修改时容易回归的行为
 
+- **弹窗叠加**。二级弹窗使用 `GlassPanel { underlay: true }`，两个渐变端点均不透明，防止下层文字穿透。一级配置面板保留主题透明度。
 - **变量树**。替换 ListView 的数组模型会重置滚动位置。用根项、层级、成员键和相对偏移保持点击行，收起时限制底部边界。菜单由列表外共享，避免 Qt 6.9 析构崩溃。
 - **实时采样**。采集线程持有驱动，UI 读取缓存。断开时不得在界面线程等待 USB 或线程退出。旧回调只能写旧缓存，UI 和 AI 网桥都要遵守重连保护。
 - **精度与速率**。绘制抽稀、历史压缩、CSV 重采样与原始帧需分开验证。区分 SWD 只读吞吐、端到端采样率、注入频率与界面 FPS。
@@ -278,7 +279,7 @@
 
 ## 6. 验证基线与待补项
 
-- [12 月 27 日基线](开发日志/2026-12-27.md)含 #52、#66、#69 和 #98、#99 首批能力，Rust 默认测试 155 项通过、11 项忽略。Qt Quick 22 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
+- [12 月 27 日基线](开发日志/2026-12-27.md)含 #52、#66、#69 和 #98、#99 首批能力，Rust 默认测试 155 项通过、11 项忽略。Qt Quick 23 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
 - [发布实测](开发日志/2026-12-26.md#release)覆盖 STM32F407IG 与 J-Link、Horco CMSIS-DAP、ST-LINK/V2 的读写、注入、急停、停核、恢复和复位。历史操作记录不授予后续真机写入权限。
 - **待补测**。高性能 J-Link HSS、ST-LINK/V3、probe-rs 直连和 pyOCD 高速长采。既有 Gimbal 固件缺少 RTT 控制块，扫描未找到的处理已验证，真实双向 RTT 数据流仍缺验证。
 - **分发**。Linux x86_64 发行包已验证。Windows、macOS 实体机打包与安装、托管 CI 仍待验证。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。
