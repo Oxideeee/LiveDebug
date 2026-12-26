@@ -32,8 +32,8 @@
   - 若需要新增依赖，优先复用 `desktop/Cargo.toml` 现有依赖以保持 `--locked` 离线可编译；确需引入新 crate 须先在汇报中说明并由协调者批准。
 
 ### 3.2 并行隔离与波次调度
-- 所有写代码的子智能体必须使用独立 `worktree`（`isolation: "worktree"`），且协调者须在干净已提交的基线 commit 上派发。
-- 同波并行数量不超过 **2 个**，且应尽量拆分为互不重叠的文件边界；避免多个并行子智能体同时大幅修改共享枢纽文件（`desktop/src/Project.qml`、`desktop/src/main.rs`、`desktop/src/view.cpp`、`desktop/src/recording.rs`）。
+- 单仓库工作区下并行写任务应使用独立 `worktree`（`isolation: "worktree"`），同波不超过 **2 个** 且文件边界互不重叠，且须在已提交的干净基线上派发。
+- 在多仓库聚合工作区下，若 `worktree` 会从默认分支（`main`）切出而非当前开发分支（如 `feature/rust-qml`），则改用 `isolation: "shared"` **严格单写者串行推进**（同一时刻仅运行 1 个写代码子智能体，复用 `desktop/target` 增量编译缓存；待协调者审查、全量验证并提交推送后再派发下一任务），严禁多个写子智能体并发改动同一工作区。
 - 涉及多探针驱动、底层协议栈或跨模块架构改造的重型任务应单独成波、串行推进并单独测试。
 
 ### 3.3 硬件独占与安全红线
