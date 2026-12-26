@@ -2044,6 +2044,109 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_disconnect_finished(rec: &mut Recording) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while rec.disconnect_pending() {
+            assert!(std::time::Instant::now() < deadline, "驱动释放超时");
+            std::thread::yield_now();
+        }
+        assert_eq!(rec.finish_disconnect(), "");
+    }
+
+    #[test]
+    fn ui_disconnect_does_not_wait_for_poll_and_guards_reconnect() {
+        use crate::stream::Stream;
+        use std::{sync::mpsc, time::Duration};
+
+        let limit = Duration::from_secs(3);
+        let (entered, polling) = mpsc::sync_channel(1);
+        let (release, gate) = mpsc::sync_channel(1);
+        let stream = Stream::hardware_paced_with_start(
+            move |_| {
+                entered.send(()).unwrap();
+                gate.recv_timeout(limit).unwrap();
+                Ok(vec![42.])
+            },
+            |_| unreachable!(),
+            1.,
+            true,
+        );
+        let mut rec = Recording::streaming(vec!["x".into()], stream);
+        let project = r#"{"profile":{"watch":[]},"symbols":[]}"#;
+        polling.recv_timeout(limit).unwrap();
+        assert!(rec.live() && rec.is_hardware());
+        assert_eq!(rec.swd_blocks(), 1);
+
+        rec.disconnect_from_ui();
+        assert!(!rec.live() && !rec.is_hardware() && !rec.paused());
+        assert!(rec.names().is_empty());
+        assert_eq!(rec.swd_blocks(), 0);
+        assert!(rec.disconnect_pending());
+        assert_eq!(rec.finish_disconnect(), "pending");
+
+        rec.disconnect_from_ui();
+        assert!(rec.disconnect_pending());
+        assert!(rec
+            .connect_in_place("demo", project, 4000, 1., true, false)
+            .is_err());
+        assert!(!rec.live());
+        assert_eq!(rec.finish_disconnect(), "pending");
+
+        release.send(()).unwrap();
+        assert_eq!(
+            polling.recv_timeout(limit),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert_disconnect_finished(&mut rec);
+        rec.connect_in_place("demo", project, 4000, 1., true, false)
+            .unwrap();
+        assert!(rec.live() && !rec.is_hardware());
+    }
+
+    #[test]
+    fn ui_disconnect_resumes_paused_mcu_before_worker_exit() {
+        use crate::stream::{ProbeOp, Stream};
+        use std::{sync::mpsc, time::Duration};
+
+        let limit = Duration::from_secs(3);
+        let (events, observed) = mpsc::sync_channel(2);
+        let (release, gate) = mpsc::sync_channel(1);
+        let stream = Stream::hardware_paced_with_start(
+            |_| unreachable!(),
+            move |op| match op {
+                ProbeOp::Halt { reply } => {
+                    events.send("halt").unwrap();
+                    reply.send(Ok(())).unwrap();
+                }
+                ProbeOp::Resume { reply } => {
+                    events.send("resume").unwrap();
+                    gate.recv_timeout(limit).unwrap();
+                    reply.send(Ok(())).unwrap();
+                }
+                _ => unreachable!(),
+            },
+            1.,
+            false,
+        );
+        let mut rec = Recording::streaming(vec![], stream);
+        rec.set_paused(true).unwrap();
+        assert!(rec.paused());
+        assert_eq!(observed.recv_timeout(limit).unwrap(), "halt");
+
+        rec.disconnect_from_ui();
+        assert!(!rec.live() && !rec.paused());
+        assert_eq!(observed.recv_timeout(limit).unwrap(), "resume");
+        assert_eq!(rec.finish_disconnect(), "pending");
+
+        release.send(()).unwrap();
+        assert_eq!(
+            observed.recv_timeout(limit),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert_disconnect_finished(&mut rec);
+    }
+
     #[test]
     fn disconnect_isolates_late_hex_results_and_discards_queued_reads() {
         use crate::stream::{ProbeOp, Stream};

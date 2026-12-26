@@ -10,6 +10,7 @@
 - v1.0.0 为独立 Rust + Qt Quick 6.9 + C++17 应用，版本源为 [desktop/Cargo.toml](desktop/Cargo.toml)。入口见 [main.rs](desktop/src/main.rs)、[Main.qml](desktop/src/Main.qml) 与 [view.cpp](desktop/src/view.cpp)。
 - 正式支持 Linux x86_64。Windows 和 macOS 仍处于源码实验阶段，暂无安装包及硬件验证。
 - 在仓库根目录执行 `make build`、`./desktop/run.sh`。离线验证从 `make test`、`make clippy` 开始，完整门禁见 [AGENTS.md](AGENTS.md) 第 3.5 节。安装与打包见[中文说明](README_zh.md)。
+- 使用 T3 Code 的独立工作树时，从仅包含本仓库的 LiveDebug 项目发起任务。本机子任务继承当前对话所属的项目，从多仓库项目派发可能触发无关仓库的子模块下载。仅在命令中切换目录无法改变工作树的准备范围。
 - Python/PySide6 v0.2.2 已从当前树移除，完整备份见附注标签 [v0.2.2-python](https://github.com/Oxideeee/LiveDebug/tree/v0.2.2-python)（`a945912`）。历史章节中的旧文件请在该标签下查阅。
 
 ---
@@ -990,4 +991,5 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
 - 用户报告 J-Link 线松动后点击断开卡死。原调用路径在 Qt 主线程析构 Stream，可能同步等待恢复指令和采集线程退出。用本地模拟驱动阻塞 ReadMemEx、延迟 Close，旧版需等待驱动返回才显示新建菜单。
 - GUI 和 GUI 的 AI 控制入口统一调用 Recording::disconnect_from_ui。界面先解除会话绑定，旧读取仅能更新原会话缓存。采集线程收到关闭请求后放弃积压命令，清理注入器，若此前暂停成功则尝试恢复 MCU，再释放驱动。CLI 等同步调用仍保留原退出语义。
 - 界面每 100 ms 检查一次释放状态，约 2 秒仍未完成会提示检查连线。后台驱动返回前禁止重连，不在其他线程强制关闭 USB 句柄。若恢复失败，界面提示无法确认 MCU 运行状态。拔线时无法保证恢复命令送达。
+- 离线运行 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。两个测试分别阻塞模拟采集与恢复操作，检查界面能立即断开、重复断开仍阻止过早重连、释放后可重新连接，以及暂停后先恢复再退出的顺序。
 - 真机只读回归使用 HeavyEngineer_Gimbal.elf 与 STM32F407IG，命令为 `cargo test --locked --manifest-path desktop/Cargo.toml jlink::real_hardware_readonly_smoke -- --ignored --nocapture`。增加断开后界面状态及 J-Link 句柄释放检查。实际失联使用模拟驱动验证，真机不拔线、不写入、不复位。
