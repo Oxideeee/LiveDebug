@@ -778,6 +778,14 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SvdView.qml")), "LiveDebug", 1, 0, "SvdView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MemView.qml")), "LiveDebug", 1, 0, "MemView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RttView.qml")), "LiveDebug", 1, 0, "RttView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ReplayBar.qml")), "LiveDebug", 1, 0, "ReplayBar");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/LogDrawer.qml")), "LiveDebug", 1, 0, "LogDrawer");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/XyView.qml")), "LiveDebug", 1, 0, "XyView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FftView.qml")), "LiveDebug", 1, 0, "FftView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/PoseView.qml")), "LiveDebug", 1, 0, "PoseView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/WaveView.qml")), "LiveDebug", 1, 0, "WaveView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/WorkspacePanel.qml")), "LiveDebug", 1, 0, "WorkspacePanel");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/PoseDialog.qml")), "LiveDebug", 1, 0, "PoseDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FitDialog.qml")), "LiveDebug", 1, 0, "FitDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FaultDialog.qml")), "LiveDebug", 1, 0, "FaultDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AiBridgeDialog.qml")), "LiveDebug", 1, 0, "AiBridgeDialog");

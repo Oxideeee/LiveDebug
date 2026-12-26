@@ -956,7 +956,17 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
        | `16ch dispersed` | 崩溃 | `182.3 Hz` (`5.485 ms`) | `229.5 Hz` (`4.357 ms`) | **`373.9 Hz`** (`2.675 ms`) | **+63%** |
 
      - **端到端验证与已知边界**：只读 Flash 校验了 8/16/32 位窄读、非对齐与跨 `1 KiB` 边界读；`discover_probes()` 正确识别 `STM32 STLink`（短伪造序列号已归一化为空）；`Recording::connect_in_place("stlink:", ...)` 4 路离散通道实测 **`1,490.4 Hz`**（效率 99.2%），`uwTick` 单调递增、`f0 = 0x20020000` 校验一致；OpenOCD `stlink-dap.cfg` 回退实测 `2,694.9 Hz`（`1ch`），退出后无残留探针进程。Windows/macOS 仍依赖 `ST-LINK_gdbserver` / `probe-rs` / OpenOCD `0.12+`；ST-Link V3 实机高速时钟及 ST-Link 写内存/停核/复位/RTT 尚未单独实测。
+   - **发布打包与日常启动体验（M1，`5fcac2e`，CodexO）**：
+     - `desktop/Cargo.toml` / `Cargo.lock` 版本对齐至 `0.2.2`（`updater.rs` 自动读取 `CARGO_PKG_VERSION`，未改依赖）；
+     - `desktop/run.sh` 默认启用 `--features probe-rs`（支持 `LIVEDEBUG_NO_PROBE_RS=1` 关闭、`LIVEDEBUG_REBUILD=1` 强制重编），源码与特性印记未变时直接 `exec` release 二进制跳过 Cargo 启动开销；
+     - 新增 `desktop/install_desktop.py` 与 `Makefile` 目标 `desktop-rust` / `uninstall-desktop-rust` / `bundle-linux`（保留 Python 原版安装入口不变）；
+     - 新增 `desktop/package_linux.sh` 产出独立 `dist/LiveDebug-0.2.2-linux-x86_64.tar.gz`（**48.9 MB**，解压 134 MiB，含 70 个 `.so`、11 个插件、215 个 QML 文件及 `.sha256`），在 `env -i` 无 Conda/ldqtdev/Cargo 环境及含空格路径下通过离屏 `XY rendered: true` 验证；
+     - 补齐 `Theme.qml` / `ThemedFileDialog.qml` 的 Windows 分隔符与盘符处理，以及 `jlink.rs` 的 Windows/macOS 动态库查找候选（Linux 顺序不变并附单测）；双语 README 已同步（Windows/macOS 安装包及实机验证标注暂未支持/未测试）。
+   - **`Project.qml` 模块化拆分（M2，Codex）**：
+     - `desktop/src/Project.qml` 由 **7,089 行缩减至 3,627 行（−48.8%）**，拆出 8 个独立 QML 组件并全部注册至 `desktop.qrc`、`build.rs` 与 `view.cpp`：`WaveView.qml`（1,297）、`PoseView.qml`（635）、`WorkspacePanel.qml`（568）、`FftView.qml`（430）、`PoseDialog.qml`（294）、`XyView.qml`（236）、`ReplayBar.qml`（126）、`LogDrawer.qml`（64）；
+     - 14 处共享 `ThemedMenu` 均保持在 delegate 外部，`ToolTip.` 零命中；12 项离屏烟测（Blank+Mock 7 项拖拽/4 抽屉/12 截图、XY、FFT、FIT、THEME、SVD、RTT、TRAIL、REVIEW、MODEL、NEW_POSE、NEW_WAVE）全绿且零 QML 运行时警告/错误。
 4. **最新全量验证基线**：
-   - `cargo test --locked`：**137 通过，0 失败，8 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets`、`cargo build --release --locked` 与 `git diff --check` 全通过；
-   - 离屏 `--release` 烟测全绿（`UserCtl` XY 烟测 `XY rendered: true`；其余 P1–P4 基线含 7 项真实鼠标长按拖放、4 窗口抽屉位置、日志/提示词/目录记忆、Theme、AI 影子通道）；
-   - 真机回归：`Horco CMSIS-DAP` 原生 v2 Bulk 与 OpenOCD 0.12 + `_ld_p`、`ST-LINK/V2 V2J46S7` 原生 USB Bulk 与 OpenOCD `stlink-dap.cfg` 基准全通过；J-Link `SAM-ICE #29734569` 未改动 `jlink.rs`（上轮基线 `2347.6 Hz`）。
+   - `cargo test --locked`：**138 通过，0 失败，8 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets`、`cargo test --features probe-rs --locked --no-run`、`cargo build --release --locked --features probe-rs` 与 `git diff --check` 全通过；
+   - 离屏 `--release` 烟测全绿（M2 全 12 项烟测通过，协调者复测 `UserCtl` XY 烟测 `XY rendered: true`）；
+   - 独立包：`dist/LiveDebug-0.2.2-linux-x86_64.tar.gz` 在 `env -i` 含空格路径下通过离屏 XY 烟测；
+   - 真机回归：`Horco CMSIS-DAP` 原生 v2 Bulk 与 OpenOCD 0.12 + `_ld_p`、`ST-LINK/V2 V2J46S7` 原生 USB Bulk 与 OpenOCD `stlink-dap.cfg` 基准全通过；J-Link `SAM-ICE #29734569` 上轮基线 `2347.6 Hz`。
