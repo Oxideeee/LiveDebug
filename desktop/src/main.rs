@@ -56,9 +56,19 @@ mod ffi {
         x: f32,
         y: f32,
     }
+    #[derive(Debug, PartialEq)]
+    struct MeshFace {
+        vertices: [f32; 9],
+        normal: [f32; 3],
+        rgba: [u8; 4],
+    }
+    struct MeshBatch {
+        metadata: String,
+        faces: Vec<MeshFace>,
+    }
     extern "Rust" {
         fn recent_projects(action: &str, path: &str) -> Result<Vec<String>>;
-        fn load_meshes(source: &str, windows: &str) -> String;
+        fn load_meshes(source: &str, windows: &str) -> MeshBatch;
         fn load_svd(source: &str, path: &str) -> String;
         fn discover_svds(source: &str, device_hint: &str) -> String;
         fn elf_signature(source: &str, elf_raw: &str) -> String;
@@ -437,7 +447,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if windows.is_empty() {
                         windows.push(serde_json::json!({"kind":"wave","win_id":"wave-1","short_tag":"波1","title":"波形 1","snap_zone":"full","active":true,"state":{}}));
                     }
-                    mesh::attach(&mut input, p.parent().unwrap_or(std::path::Path::new(".")));
                     let data = input.to_string();
                     ffi::run_project(
                         Box::new(recording),

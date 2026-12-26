@@ -313,6 +313,7 @@ ApplicationWindow {
         panelRows.clear()
         const wins = parsed.profile?.windows || []
         for (let i = 0; i < wins.length; ++i) panelRows.append({slot: i})
+        stage.reloadMeshes()
         if (wins.length > 0) stage.activate(0)
         if (root.watches.length > 0) hudCapsule.collapsed = false
         root.notice = "已载入工程 " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)"
@@ -1355,7 +1356,7 @@ ApplicationWindow {
         ? availableWaves.filter(n => !root.watches.some(w => (w.watch_name || w.name) === n && w.visible === false))
         : watches.filter(w => !w.is_struct && w.visible !== false).map(w => w.watch_name || w.name)
     property int meshRevision: 0
-    property var currentMeshes: data.meshes || ({})
+    property var currentMeshes: ({})
     Connections {
         target: root.recording
         function onMeshesLoaded(revision,json) {
@@ -1600,11 +1601,10 @@ ApplicationWindow {
             return JSON.stringify(rows.map(o=>o.model==="文件" ? [o.file,o.max_tris] : null))
         }
         onAccepted: {
-            const old=target ? (target.poseEdits ?? target.modelData.state?.pose_objects ?? []) : []
-            const reload=meshKeys(old)!==meshKeys(objects) && old.concat(objects).some(o=>o.model==="文件")
-            if (!target) stage.addPose(objects)
-            else target.updatePose(objects)
-            if (root.live && reload) stage.reloadMeshes()
+            if (!target) {
+                stage.addPose(objects)
+                if (objects.some(o=>o.model==="文件")) stage.reloadMeshes()
+            } else target.updatePose(objects)
         }
     }
         Dialog {
@@ -1688,8 +1688,7 @@ ApplicationWindow {
         poseDialog.edit("file",path+".missing")
         poseDialog.accept()
         poseDialog.begin(panel)
-        meshPicker.selectedFile=root.recording.localFile(path)
-        meshPicker.accepted()
+        meshPicker.fileAccepted(path)
         poseColor.key="color"
         poseColor.selectedColor="#33ccaa"
         poseColor.accepted()
@@ -3053,9 +3052,8 @@ ApplicationWindow {
                     if (root.extraWindows.length) panelRows.remove(root.profile.windows.length,root.extraWindows.length)
                     root.extraWindows=[]
                     closed=[]
-                    ++root.meshRevision
-                    root.currentMeshes=root.data.meshes || ({})
                     for (let i=0;i<panels.count;i++) panels.itemAt(i).restore()
+                    reloadMeshes()
                     focused = root.profile.windows.findIndex(w => w.active && !w.minimized)
                     dirty = false
                 }
@@ -3082,6 +3080,7 @@ ApplicationWindow {
                 ListModel { id: panelRows }
                 Component.onCompleted: {
                     for (let i=0;i<root.profile.windows.length;++i) panelRows.append({slot:i})
+                    reloadMeshes()
                 }
                 Repeater {
                     id: panels
@@ -3138,7 +3137,6 @@ ApplicationWindow {
                                 objs[j]=o
                                 updatePose(objs)
                                 if (a.follow!==undefined) { scene.follow=a.follow?j:-1; storeCamera() }
-                                if (a.model_path) stage.reloadMeshes()
                                 scene.requestPaint()
                             } else if (kind==="fft") {
                                 for (const n of vars) autoIncludeVar(n)
@@ -3263,7 +3261,12 @@ ApplicationWindow {
                         }
                         readonly property int renderedObjects: scene.drawn
                         function updatePose(objects) {
+                            const old=poseEdits ?? body.stateData.pose_objects ?? []
                             poseEdits=objects
+                            // Removing an earlier object also changes file mesh slot indices.
+                            if (old.concat(objects).some(o=>o.model==="文件") &&
+                                    poseDialog.meshKeys(old)!==poseDialog.meshKeys(objects))
+                                stage.reloadMeshes()
                             if (scene.follow>=objects.length) {
                                 scene.follow=-1
                                 scene.rotateWith=false
@@ -5222,6 +5225,7 @@ ApplicationWindow {
                                         root.seekTime(hit.t)
                                     }
                                 }
+                                PoseGeometry { id: models3d; anchors.fill: parent; clip: true }
                                 function releasePick() { dragPath=null; picked=null }
                                 MouseArea {
                                     anchors.fill: parent
@@ -5296,15 +5300,6 @@ ApplicationWindow {
                                         const z2 = y1 * se + z1 * ce
                                         return [cx + x1 * scale, cy - z2 * scale, y2]
                                     }
-                                    const shadeHex = (hexStr, factor) => {
-                                        const col = Qt.color(hexStr || "#8AB4F8")
-                                        return Qt.rgba(
-                                            Math.max(0, Math.min(1, col.r * factor)),
-                                            Math.max(0, Math.min(1, col.g * factor)),
-                                            Math.max(0, Math.min(1, col.b * factor)),
-                                            1.0
-                                        )
-                                    }
                                     // Fixed world XYZ axes + perpendicular tick marks & labels (exact Python Screenshot 6)
                                     const axExt = span * 1.2
                                     const tickStep = span / 5.0
@@ -5344,10 +5339,8 @@ ApplicationWindow {
                                             }
                                         }
                                     }
-                                    const lightLen = Math.hypot(0.35, -0.55, 0.75)
-                                    const light = [0.35 / lightLen, -0.55 / lightLen, 0.75 / lightLen]
+                                    models3d.beginFrame(root.recording,root.meshRevision)
                                     const pathPoints=[]
-                                    const polygons=[]
                                     let count=0
                                     for (let j=0;j<bindings.length;j++) {
                                         const binding=bindings[j]
@@ -5381,103 +5374,18 @@ ApplicationWindow {
                                             ctx.lineWidth=1
                                         }
                                         const size = Math.max(0.02, Math.min(Number(obj.size) || 0.5, span * 4))
-                                        const worldPt = (a, b, c) => [
-                                            m[0]*a + m[1]*b + m[2]*c + m[9],
-                                            m[3]*a + m[4]*b + m[5]*c + m[10],
-                                            m[6]*a + m[7]*b + m[8]*c + m[11]
-                                        ]
-                                        const project = (a, b, c) => {
-                                            const w = worldPt(a, b, c)
-                                            return projectWorld(w[0], w[1], w[2])
-                                        }
-                                        const emitFace = (points, color, edgeColor) => {
-                                            polygons.push({
-                                                points,
-                                                depth: points.reduce((sum, p) => sum + p[2], 0) / points.length,
-                                                color,
-                                                edgeColor: edgeColor || shadeHex(baseCol, 0.45),
-                                                solid: obj.fill !== "边框"
-                                            })
-                                        }
-                                        if (obj.model==="文件") {
-                                            const mesh=meshes[panel.index+"/"+j]
-                                            if (!mesh?.faces) continue
-                                            for (const face of mesh.faces) {
-                                                const wpts = face.map(p => worldPt(size*p[0], size*p[1], size*p[2]))
-                                                const u = [wpts[1][0]-wpts[0][0], wpts[1][1]-wpts[0][1], wpts[1][2]-wpts[0][2]]
-                                                const v = [wpts[2][0]-wpts[0][0], wpts[2][1]-wpts[0][1], wpts[2][2]-wpts[0][2]]
-                                                const nx = u[1]*v[2] - u[2]*v[1], ny = u[2]*v[0] - u[0]*v[2], nz = u[0]*v[1] - u[1]*v[0]
-                                                const nn = Math.hypot(nx, ny, nz) || 1
-                                                const lf = 0.55 + 0.45 * Math.abs((nx*light[0] + ny*light[1] + nz*light[2]) / nn)
-                                                emitFace(wpts.map(w => projectWorld(w[0], w[1], w[2])), shadeHex(baseCol, lf), shadeHex(baseCol, lf))
-                                            }
-                                        } else if (obj.model==="球") {
-                                            const point=(a,b)=>project(size*0.5*Math.cos(a)*Math.cos(b),
-                                                size*0.5*Math.cos(a)*Math.sin(b),size*0.5*Math.sin(a))
-                                            const step=Math.PI/10
-                                            for (let row=-5;row<5;row++) {
-                                                const a=row*step
-                                                for (let col=0;col<20;col++) {
-                                                    const b=col*step
-                                                    const pts=[point(a,b),point(a,b+step),point(a+step,b+step),point(a+step,b)]
-                                                    const shade=0.60+0.40*Math.abs(Math.sin(a+step/2))
-                                                    emitFace(pts, shadeHex(baseCol, shade), shadeHex(baseCol, 0.45))
-                                                }
-                                            }
-                                        } else if (obj.model!=="无") {
-                                            const h = size / 2
-                                            const cubeFaces = [
-                                                [[-h,-h,-h],[-h,h,-h],[-h,h,h],[-h,-h,h]],
-                                                [[h,-h,-h],[h,-h,h],[h,h,h],[h,h,-h]],
-                                                [[-h,-h,-h],[-h,-h,h],[h,-h,h],[h,-h,-h]],
-                                                [[-h,h,-h],[h,h,-h],[h,h,h],[-h,h,h]],
-                                                [[-h,-h,-h],[h,-h,-h],[h,h,-h],[-h,h,-h]],
-                                                [[-h,-h,h],[-h,h,h],[h,h,h],[h,-h,h]]
-                                            ]
-                                            for (const f of cubeFaces) {
-                                                const wpts = f.map(p => worldPt(p[0], p[1], p[2]))
-                                                const u = [wpts[1][0]-wpts[0][0], wpts[1][1]-wpts[0][1], wpts[1][2]-wpts[0][2]]
-                                                const v = [wpts[2][0]-wpts[0][0], wpts[2][1]-wpts[0][1], wpts[2][2]-wpts[0][2]]
-                                                const nx = u[1]*v[2] - u[2]*v[1], ny = u[2]*v[0] - u[0]*v[2], nz = u[0]*v[1] - u[1]*v[0]
-                                                const nn = Math.hypot(nx, ny, nz) || 1
-                                                const lf = 0.55 + 0.45 * Math.abs((nx*light[0] + ny*light[1] + nz*light[2]) / nn)
-                                                emitFace(wpts.map(w => projectWorld(w[0], w[1], w[2])), shadeHex(baseCol, lf), shadeHex(baseCol, 0.45))
-                                            }
-                                        }
-                                        ++count
+                                        // The same affine projection drives mesh vertices and trail picking.
+                                        const origin=projectWorld(m[9],m[10],m[11])
+                                        const axis=k=>projectWorld(m[9]+m[k]*size,m[10]+m[k+3]*size,m[11]+m[k+6]*size)
+                                        const light=[0,1,2].map(k=>0.35*m[k]-0.55*m[k+3]+0.75*m[k+6])
+                                        const mesh=meshes[panel.index+"/"+j]
+                                        models3d.addBody(obj.model || "正方体",baseCol,!!obj.color,obj.fill==="边框",
+                                            mesh?.first ?? 0,mesh?.count ?? 0,Math.max(0.85,span*0.06/size),
+                                            origin.concat(axis(0),axis(1),axis(2),light))
+                                        if (obj.model!=="文件" || mesh?.count) ++count
                                     }
                                     points=pathPoints
                                     drawn=count
-                                    // Painter's algorithm: largest depth (furthest back) first, closest last!
-                                    polygons.sort((a,b)=>b.depth-a.depth)
-                                    for (const poly of polygons) {
-                                        ctx.beginPath()
-                                        poly.points.forEach((p,j)=>{
-                                            if (j) ctx.lineTo(p[0],p[1])
-                                            else ctx.moveTo(p[0],p[1])
-                                        })
-                                        ctx.closePath()
-                                        ctx.lineWidth = 1
-                                        ctx.strokeStyle = poly.solid ? poly.edgeColor : poly.color
-                                        if (poly.solid) { ctx.fillStyle = poly.color; ctx.fill() }
-                                        ctx.stroke()
-                                    }
-                                    // Local body-frame RGB triad on each rendered 3D object (1:1 Python Screenshot 6)
-                                    for (let j = 0; j < bindings.length; ++j) {
-                                        const m = matrices[j]
-                                        if (!m) continue
-                                        const half = Math.max(0.02, Math.min(Number(bindings[j].obj.size) || 0.5, span * 4)) / 2
-                                        const alen = Math.max(half * 1.7, span * 0.06)
-                                        const o = projectWorld(m[9], m[10], m[11])
-                                        const bx = projectWorld(m[9] + m[0]*alen, m[10] + m[3]*alen, m[11] + m[6]*alen)
-                                        const by = projectWorld(m[9] + m[1]*alen, m[10] + m[4]*alen, m[11] + m[7]*alen)
-                                        const bz = projectWorld(m[9] + m[2]*alen, m[10] + m[5]*alen, m[11] + m[8]*alen)
-                                        ctx.lineWidth = 2.2
-                                        for (const seg of [{p:bx,c:"#ef4444"},{p:by,c:"#22c55e"},{p:bz,c:"#38bdf8"}]) {
-                                            ctx.strokeStyle = seg.c
-                                            ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(seg.p[0], seg.p[1]); ctx.stroke()
-                                        }
-                                    }
                                 }
                             }
                             Rectangle {
@@ -5534,7 +5442,6 @@ ApplicationWindow {
                                     }
                                 }
                                 panel.updatePose(objs)
-                                if (key === "file" || key === "model" || key === "max_tris") stage.reloadMeshes()
                                 scene.requestPaint()
                             }
                             function editPoseBound(key, val, otherKey, isLo, dOther) {

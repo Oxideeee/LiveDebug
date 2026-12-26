@@ -15,6 +15,12 @@
 #include <QJSValue>
 #include <QSGGeometryNode>
 #include <QSGFlatColorMaterial>
+#include <QSGVertexColorMaterial>
+#include <QVector3D>
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <vector>
 
 static QString text(const rust::String &s) {
     return QString::fromUtf8(s.data(), s.size());
@@ -39,15 +45,23 @@ public:
     Q_SIGNAL void historyError(const QString &message);
     Q_INVOKABLE QUrl localFile(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_INVOKABLE QString localPath(const QUrl &url) const { return url.toLocalFile(); }
+    using Batch = std::shared_ptr<const MeshBatch>;
+    Batch meshes;
+    int meshRevision = 0;
     Q_SIGNAL void meshesLoaded(int revision, const QString &json);
     Q_INVOKABLE void reloadMeshes(int revision, const QString &source, const QString &windows) {
-        auto *watcher = new QFutureWatcher<QString>(this);
-        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, revision] {
-            emit meshesLoaded(revision, watcher->result());
+        meshRevision = revision;
+        meshes.reset();
+        auto *watcher = new QFutureWatcher<Batch>(this);
+        connect(watcher, &QFutureWatcher<Batch>::finished, this, [this, watcher, revision] {
+            if (revision == meshRevision) {
+                meshes = watcher->result();
+                emit meshesLoaded(revision, text(meshes->metadata));
+            }
             watcher->deleteLater();
         });
-        watcher->setFuture(QtConcurrent::run([source, windows] {
-            return text(load_meshes(source.toStdString(), windows.toStdString()));
+        watcher->setFuture(QtConcurrent::run([source, windows]() -> Batch {
+            return std::make_shared<MeshBatch>(load_meshes(source.toStdString(), windows.toStdString()));
         }));
     }
     Q_SIGNAL void svdLoaded(int requestId, const QString &json);
@@ -397,6 +411,199 @@ public:
     Q_INVOKABLE double duration() const { return data.duration(); }
 };
 
+// As with Wave, QQuickPaintedItem supplies only the software adaptation.
+// RHI backends consume one native vertex buffer; no graphics context is borrowed.
+class PoseGeometry : public QQuickPaintedItem {
+    Q_OBJECT
+    using V = QVector3D;
+    using Vertex = QSGGeometry::ColoredPoint2D;
+    struct Body {
+        V origin, x, y, z, light, eye;
+        float axis;
+        QRgb color;
+        bool wire, custom;
+        QString model;
+        size_t first, count;
+        V project(V p) const { return origin + x*p.x() + y*p.y() + z*p.z(); }
+    };
+    struct Triangle {
+        float depth;
+        Vertex v[3];
+    };
+    Source::Batch batch;
+    std::vector<Body> bodies;
+    std::vector<Triangle> surfaces;
+    std::vector<Vertex> edges;
+    static Vertex vertex(V p, QRgb c) {
+        Vertex v;
+        v.set(p.x(), p.y(), qRed(c), qGreen(c), qBlue(c), 255);
+        return v;
+    }
+    static QRgb shade(QRgb c, float f, float spec = 0) {
+        auto channel = [=](int x) { return qBound(0, int(x*f + spec*255), 255); };
+        return qRgb(channel(qRed(c)), channel(qGreen(c)), channel(qBlue(c)));
+    }
+    void line(V a, V b, QRgb color, float width = 1) {
+        V d(a.y()-b.y(), b.x()-a.x(), 0);
+        if (d.lengthSquared() < 1e-8f) return;
+        d *= (0.5f*width/d.length());
+        auto p = vertex(a+d,color), q = vertex(a-d,color);
+        auto r = vertex(b+d,color), s = vertex(b-d,color);
+        edges.insert(edges.end(), {p,q,r,r,q,s});
+    }
+    void triangle(V a, V b, V c, QRgb ca, QRgb cb, QRgb cc) {
+        float depth = a.z()+b.z()+c.z();
+        if (std::isfinite(depth))
+            surfaces.push_back({depth,{vertex(a,ca),vertex(b,cb),vertex(c,cc)}});
+    }
+    void flat(const Body &o, V a, V b, V c, V n, QRgb color) {
+        a=o.project(a); b=o.project(b); c=o.project(c);
+        if (o.wire) {
+            line(a,b,color); line(b,c,color); line(c,a,color);
+        } else {
+            auto lit = shade(color, 0.55f+0.45f*std::abs(V::dotProduct(n,o.light)));
+            triangle(a,b,c,lit,lit,lit);
+        }
+    }
+    void cube(const Body &o) {
+        for (int i=0; i<3; ++i) for (float sign : {-1.f,1.f}) {
+            V n,u,v;
+            n[i]=sign; u[(i+1)%3]=1; v[(i+2)%3]=1;
+            if (!o.wire && V::dotProduct(n,o.eye)<0) continue;
+            V a=(n-u-v)*0.5f, b=a+u, c=b+v, d=a+v;
+            if (!o.wire) {
+                flat(o,a,b,c,n,o.color);
+                flat(o,a,c,d,n,o.color);
+            }
+            auto edge = o.wire ? o.color : shade(o.color,0.45f);
+            line(o.project(a),o.project(b),edge);
+            line(o.project(b),o.project(c),edge);
+            line(o.project(c),o.project(d),edge);
+            line(o.project(d),o.project(a),edge);
+        }
+    }
+    void sphere(const Body &o) {
+        constexpr int rows=24, cols=48;
+        static const auto normals=[] {
+            std::array<V,(rows+1)*cols> grid;
+            for (int i=0;i<=rows;++i) for (int j=0;j<cols;++j) {
+                float a=(float(i)/rows-0.5f)*3.14159265f, b=j*6.28318531f/cols;
+                grid[i*cols+j]=V(std::cos(a)*std::cos(b),std::cos(a)*std::sin(b),std::sin(a));
+            }
+            return grid;
+        }();
+        const V h1=(o.eye+o.light).normalized(), h2=(o.eye-o.light).normalized();
+        struct Sample { V p; QRgb color; float facing; };
+        std::array<Sample,(rows+1)*cols> samples;
+        for (size_t i=0;i<samples.size();++i) {
+            V n=normals[i];
+            float facing=V::dotProduct(n,o.eye), l=V::dotProduct(n,o.light);
+            float diff=0.36f+0.16f*facing+0.48f*qMax(0.f,l)+0.44f*qMax(0.f,-l);
+            auto highlight=[&](V h){return std::pow(qMax(0.f,V::dotProduct(n,h)),28.f);};
+            float spec=o.wire ? 0 : 0.42f*highlight(h1)+0.36f*highlight(h2);
+            samples[i]={o.project(n*0.5f),shade(o.color,diff,spec),facing};
+        }
+        for (int i=0;i<rows;++i) for (int j=0;j<cols;++j) {
+            int k=i*cols+j, t=i*cols+(j+1)%cols;
+            auto a=samples[k], b=samples[t], c=samples[t+cols], d=samples[k+cols];
+            if (!o.wire && a.facing+b.facing+c.facing+d.facing>=0) {
+                triangle(a.p,b.p,c.p,a.color,b.color,c.color);
+                triangle(a.p,c.p,d.p,a.color,c.color,d.color);
+            }
+            auto seam=[&](Sample p,Sample q) {
+                bool front=p.facing+q.facing>=0;
+                if (front || o.wire)
+                    line(p.p,q.p,shade(o.color,front ? 1.1f : 0.45f),o.wire ? 1.f : 0.75f);
+            };
+            if (o.wire ? i%4==0 : i==rows/2) seam(a,b);
+            if (j%(o.wire ? 4 : cols/4)==0) seam(a,d);
+        }
+    }
+    void build() {
+        surfaces.clear(); edges.clear();
+        for (const auto &o : bodies) {
+            if (o.model==QStringLiteral("球")) sphere(o);
+            else if (o.model==QStringLiteral("文件")) {
+                if (!batch || o.first>batch->faces.size() || o.count>batch->faces.size()-o.first) continue;
+                // Match the Python projected-area test, keeping single-sided
+                // sheets visible when all their normals face away.
+                auto normal=[](const MeshFace &f){return V(f.normal[0],f.normal[1],f.normal[2]);};
+                bool cull=false;
+                for (size_t i=o.first;!o.wire && i<o.first+o.count;++i) {
+                    if (V::dotProduct(normal(batch->faces[i]),o.eye)>0) { cull=true; break; }
+                }
+                for (size_t i=o.first;i<o.first+o.count;++i) {
+                    const auto &f=batch->faces[i];
+                    if (cull && V::dotProduct(normal(f),o.eye)<=0) continue;
+                    auto p=[&](int k){return V(f.vertices[k],f.vertices[k+1],f.vertices[k+2]);};
+                    const auto &c=f.rgba;
+                    auto color=!o.custom && c[3] ? qRgb(c[0],c[1],c[2]) : o.color;
+                    flat(o,p(0),p(3),p(6),normal(f),color);
+                }
+            } else if (o.model!=QStringLiteral("无")) cube(o);
+        }
+        std::sort(surfaces.begin(),surfaces.end(),[](const auto &a,const auto &b){return a.depth>b.depth;});
+        for (const auto &o : bodies) {
+            line(o.origin,o.origin+o.x*o.axis,0xffef4444,2.2f);
+            line(o.origin,o.origin+o.y*o.axis,0xff22c55e,2.2f);
+            line(o.origin,o.origin+o.z*o.axis,0xff38bdf8,2.2f);
+        }
+    }
+public:
+    Q_INVOKABLE void beginFrame(QObject *source, int revision) {
+        auto *s=qobject_cast<Source *>(source);
+        batch=s && s->meshRevision==revision ? s->meshes : nullptr;
+        bodies.clear();
+        update();
+    }
+    Q_INVOKABLE void addBody(const QString &model, QColor color, bool custom, bool wire,
+                             int first, int count, float axis, const QVariantList &basis) {
+        if (basis.size()!=15 || first<0 || count<0) return;
+        auto vec=[&](int k){return V(basis[k].toFloat(),basis[k+1].toFloat(),basis[k+2].toFloat());};
+        V p=vec(0), x=vec(3)-p, y=vec(6)-p, z=vec(9)-p;
+        bodies.push_back({p,x,y,z,vec(12).normalized(),-V(x.z(),y.z(),z.z()).normalized(),
+                          axis,color.rgb(),wire,custom,model,size_t(first),size_t(count)});
+    }
+    void paint(QPainter *p) override {
+        p->setPen(Qt::NoPen);
+        auto draw=[&](const Vertex *v) {
+            QPointF pts[3];
+            for (int i=0;i<3;++i) pts[i]=QPointF(v[i].x,v[i].y);
+            p->setBrush(QColor(v->r,v->g,v->b));
+            p->drawConvexPolygon(pts,3);
+        };
+        for (const auto &t : surfaces) draw(t.v);
+        for (size_t i=0;i<edges.size();i+=3) draw(&edges[i]);
+    }
+protected:
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *d) override {
+        build();
+        if (window()->rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            return QQuickPaintedItem::updatePaintNode(old,d);
+        int count=int(surfaces.size()*3+edges.size());
+        if (!count) { delete old; return nullptr; }
+        auto *node=static_cast<QSGGeometryNode *>(old);
+        if (!node) {
+            node=new QSGGeometryNode;
+            auto *g=new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(),0);
+            g->setDrawingMode(QSGGeometry::DrawTriangles);
+            g->setVertexDataPattern(QSGGeometry::StreamPattern);
+            node->setGeometry(g);
+            node->setFlag(QSGNode::OwnsGeometry);
+            node->setMaterial(new QSGVertexColorMaterial);
+            node->setFlag(QSGNode::OwnsMaterial);
+        }
+        auto *g=node->geometry();
+        if (g->vertexCount()!=count) g->allocate(count);
+        auto *out=g->vertexDataAsColoredPoint2D();
+        for (const auto &t : surfaces) out=std::copy_n(t.v,3,out);
+        std::copy(edges.begin(),edges.end(),out);
+        g->markVertexDataDirty();
+        node->markDirty(QSGNode::DirtyGeometry);
+        return node;
+    }
+};
+
 class Wave : public QQuickPaintedItem {
     Q_OBJECT
 public:
@@ -555,6 +762,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FitDialog.qml")), "LiveDebug", 1, 0, "FitDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FaultDialog.qml")), "LiveDebug", 1, 0, "FaultDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AiBridgeDialog.qml")), "LiveDebug", 1, 0, "AiBridgeDialog");
+    qmlRegisterType<PoseGeometry>("LiveDebug", 1, 0, "PoseGeometry");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
 
