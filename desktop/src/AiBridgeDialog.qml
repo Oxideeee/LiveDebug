@@ -17,7 +17,6 @@ Popup {
 
     required property QtObject backend
     required property string projectSource
-    required property string projectJson
 
     signal toast(string msg)
 
@@ -25,6 +24,7 @@ Popup {
     property int bridgePort: 8770
     property bool allowWrite: false
     property int injectionCount: 0
+    property int alarms: 0
     property int externalCount: 0
     property var callLogs: []
 
@@ -36,13 +36,14 @@ Popup {
             allowWrite = !!st.allow_write
             injectionCount = Number(st.injection_count || 0)
             externalCount = Number(st.external_count || 0)
-            callLogs = st.logs || []
+            alarms = Number(st.watchdog_count || 0)
+            callLogs = (st.logs || []).reverse()
             if (st.error) toast(st.error)
         } catch (e) {}
     }
 
     Timer {
-        interval: 600
+        interval: 250
         repeat: true
         running: dlg.visible
         onTriggered: dlg.syncStatus("")
@@ -71,7 +72,7 @@ Popup {
         "curl -X POST http://127.0.0.1:" + bridgePort + "/command \\\n" +
         "  -H \"Content-Type: application/json\" \\\n" +
         "  -d '{\"command\":\"ld_get_state\"}'\n\n" +
-        "# 例: 原子批处理打开 3D 视图 + 绑定四元数 + 打开波形分屏\n" +
+        "# 例: 顺序批处理打开 3D 视图 + 绑定四元数 + 打开波形分屏\n" +
         "curl -X POST http://127.0.0.1:" + bridgePort + "/command \\\n" +
         "  -H \"Content-Type: application/json\" \\\n" +
         "  -d '{\"command\":\"ld_batch\",\"args\":{\"commands\":[\n" +
@@ -212,7 +213,7 @@ Popup {
                             text: dlg.running ? "■ 停止 AI 网桥" : "▶ 启动 AI 网桥"
                             onClicked: {
                                 if (dlg.running) dlg.syncStatus(dlg.backend.guiBridgeStop())
-                                else dlg.syncStatus(dlg.backend.guiBridgeStart(dlg.bridgePort, dlg.projectJson, dlg.allowWrite))
+                                else dlg.syncStatus(dlg.backend.guiBridgeStart(dlg.bridgePort, dlg.allowWrite))
                             }
                         }
                         PillButton {
@@ -233,7 +234,7 @@ Popup {
                     Label {
                         Layout.fillWidth: true; font.pixelSize: 11; color: dlg.allowWrite ? Theme.warn : Theme.muted
                         text: (dlg.allowWrite ? "已解锁写入 · " : "只读+影子模式 · ") +
-                              dlg.injectionCount + " 路内建注入 / " + dlg.externalCount + " 路外部策略"
+                              dlg.injectionCount + " 路内建注入 / " + dlg.externalCount + " 路外部策略 · 看门狗告警 " + dlg.alarms
                     }
                     Label {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 10; color: Theme.muted

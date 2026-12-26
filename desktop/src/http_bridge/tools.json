@@ -1,0 +1,752 @@
+[
+  {
+    "name": "ld_get_state",
+    "aliases": [
+      "state",
+      "get_state"
+    ],
+    "permission": "read",
+    "description": "获取 LiveDebug 当前完整状态：探针连接、采样状态、已加载 ELF/SVD/工程路径、打开的工作区窗口、在观变量、AI 写入锁状态以及信号注入/外部神经网络绑定状态。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "ld_search_symbols",
+    "aliases": [
+      "search_symbols",
+      "symbols"
+    ],
+    "permission": "read",
+    "description": "模糊检索 .elf 中的全局变量、结构体、多级指针与数组符号，并返回内存地址、数据类型及 DWARF 源码定义位置 (decl_file, decl_line)。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "关键字过滤，空字符串返回前 limit 个符号"
+        },
+        "limit": {
+          "type": "integer",
+          "default": 40,
+          "minimum": 1,
+          "maximum": 200
+        },
+        "expand": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否同时展开匹配结构体第一层子成员"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_get_code_location",
+    "aliases": [
+      "code_location"
+    ],
+    "permission": "read",
+    "description": "根据 Flash 指令地址解析所属函数名与 DWARF .debug_line 源文件行号。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "description": "十进制或 0x 十六进制地址"
+        },
+        "var_name": {
+          "type": "string"
+        },
+        "func_name": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_read_snapshot",
+    "aliases": [
+      "read_snapshot",
+      "read_vars"
+    ],
+    "permission": "read",
+    "description": "读取在观变量或指定符号的最新数值、枚举/多进制文本和地址信息。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "可选变量名列表（含结构体子路径如 pid.Kp）；省略则返回全部已监视变量"
+        },
+        "fresh": {
+          "type": "boolean",
+          "default": true
+        },
+        "include_watch": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_analyze_wave",
+    "aliases": [
+      "analyze_wave"
+    ],
+    "permission": "read",
+    "description": "分析指定变量在最近时间窗内的波形统计特征（min/max/mean/rms/vpp/斜率）及 FFT 主频峰值，可用于评估 LQR/神经网络输入输出收敛性与共振。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "vars": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "要分析的变量名列表"
+        },
+        "window_s": {
+          "type": "number",
+          "default": 5.0,
+          "minimum": 0.05
+        },
+        "fft_top_k": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 20
+        },
+        "points": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 256,
+          "description": ">0 时附带等距降采样样本"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_read_svd",
+    "aliases": [
+      "read_svd"
+    ],
+    "permission": "read",
+    "description": "读取已加载 CMSIS-SVD 外设寄存器数值并按位域/枚举解码含义；默认自动跳过带 readAction 读清零/FIFO 副作用寄存器。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "peripheral": {
+          "type": "string",
+          "description": "外设名称（如 TIM1 / USART1 / RCC）；为空则返回外设目录"
+        },
+        "registers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "可选指定寄存器名过滤"
+        },
+        "include_side_effect": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否包含读副作用寄存器"
+        },
+        "register": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_diagnose_fault",
+    "aliases": [
+      "diagnose_fault"
+    ],
+    "permission": "read",
+    "description": "读取 SCB 故障状态，执行非侵入式 Cortex-M 故障诊断。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mock_scenario": {
+          "type": "string",
+          "default": "",
+          "description": "Mock 模式下可传入故障演示场景"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_read_rtt",
+    "aliases": [
+      "read_rtt"
+    ],
+    "permission": "read",
+    "description": "读取工作区 RTT 终端窗口最新上行日志及流解码速率。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "type": "integer",
+          "default": 80,
+          "minimum": 1,
+          "maximum": 500
+        },
+        "win_id": {
+          "type": "string",
+          "default": "",
+          "description": "可选指定 RTT 子窗口 ID"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_manage_window",
+    "aliases": [
+      "manage_window",
+      "window"
+    ],
+    "permission": "ui",
+    "description": "控制工作区多窗口布局：新建、聚焦、最小化、还原、平铺分屏或关闭子窗口。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "spawn",
+            "focus",
+            "close",
+            "minimize",
+            "restore",
+            "tile",
+            "maximize"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "wave",
+            "pose",
+            "xy",
+            "fft",
+            "svd",
+            "mem",
+            "rtt"
+          ],
+          "description": "spawn 时窗口类型"
+        },
+        "win_id": {
+          "type": "string",
+          "description": "目标窗口 ID（如 pose-1 / wave-1）"
+        },
+        "snap_zone": {
+          "type": "string",
+          "description": "可选分屏区域: full/left/right/top_left/top_right/bottom_left/bottom_right"
+        },
+        "tile_mode": {
+          "type": "string",
+          "enum": [
+            "grid",
+            "side",
+            "stack"
+          ],
+          "default": "grid"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "ld_manage_watch",
+    "aliases": [
+      "manage_watch",
+      "watch"
+    ],
+    "permission": "ui",
+    "description": "添加、移除、清空监视项，设置颜色、可见性和显示格式，清空样本。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "add",
+            "remove",
+            "clear",
+            "set_format",
+            "set_color",
+            "set_visible",
+            "clear_samples"
+          ]
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fmt": {
+          "type": "string",
+          "description": "set_format 时的显示格式: auto/dec/hex/bin/ascii/q15/q24/q31"
+        },
+        "color": {
+          "type": "string"
+        },
+        "visible": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "ld_bind_plots",
+    "aliases": [
+      "bind_plots"
+    ],
+    "permission": "ui",
+    "description": "将变量绑定到波形子图（1–4图）、开启 0–1 归一化、配置 XY 相图 X/Y 轴或添加到 FFT 频谱。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "enum": [
+            "wave",
+            "xy",
+            "fft"
+          ],
+          "default": "wave"
+        },
+        "win_id": {
+          "type": "string",
+          "default": ""
+        },
+        "var": {
+          "type": "string"
+        },
+        "subplot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "subplot_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "normalize": {
+          "type": "boolean"
+        },
+        "win_secs": {
+          "type": "number",
+          "minimum": 0.1
+        },
+        "x_var": {
+          "type": "string"
+        },
+        "y_var": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_bind_pose",
+    "aliases": [
+      "bind_pose"
+    ],
+    "permission": "ui",
+    "description": "在 3D 姿态窗口新建或选择第 N 个 3D 物体，设置几何形状或加载 .3mf/.stl 模型，并绑定四元数/欧拉角/矩阵/空间位移 (px,py,pz) 与视角跟随。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string",
+          "default": ""
+        },
+        "object_idx": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 9
+        },
+        "add_object": {
+          "type": "boolean",
+          "default": false,
+          "description": "True 时直接新增一个 3D 物体再绑定"
+        },
+        "shape": {
+          "type": "string",
+          "enum": [
+            "正方体",
+            "球",
+            "无",
+            "文件",
+            "cube",
+            "sphere"
+          ]
+        },
+        "model_path": {
+          "type": "string",
+          "description": ".3mf 或 .stl 模型路径"
+        },
+        "mode": {
+          "type": "string",
+          "description": "四元数/欧拉角模式: q1/q4/e1/e3/r9/m4 或界面中文模式名"
+        },
+        "bindings": {
+          "type": "object",
+          "description": "键为 q_single/q_w/q_x/q_y/q_z/e_single/e_roll/e_pitch/e_yaw/r9/m4/pos_x/pos_y/pos_z"
+        },
+        "follow": {
+          "type": "boolean",
+          "description": "是否让相机视角跟随此物体"
+        },
+        "trail": {
+          "type": "boolean",
+          "description": "是否开启 3D 历史轨迹"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_batch",
+    "aliases": [
+      "batch"
+    ],
+    "permission": "ui",
+    "description": "按顺序原子批量执行多条 LiveDebug 工具指令（任意 write 指令仍受写权限开关保护）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "args": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          }
+        }
+      },
+      "required": [
+        "commands"
+      ]
+    }
+  },
+  {
+    "name": "ld_write_vars",
+    "aliases": [
+      "write_vars",
+      "write"
+    ],
+    "permission": "write",
+    "description": "解锁后按变量类型和限幅写入。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "writes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "description": "标量数字/字符串，或数组元素列表"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ]
+          }
+        }
+      },
+      "required": [
+        "writes"
+      ]
+    }
+  },
+  {
+    "name": "ld_inject_signal",
+    "aliases": [
+      "inject_signal",
+      "inject"
+    ],
+    "permission": "shadow_or_write",
+    "description": "内置信号、LQR 或内联 MLP 注入。支持影子模式和限幅写入。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "set",
+            "remove",
+            "list"
+          ],
+          "default": "set"
+        },
+        "id": {
+          "type": "string",
+          "default": "sig0"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "sine",
+            "square",
+            "triangle",
+            "step",
+            "chirp",
+            "const",
+            "lqr",
+            "mlp",
+            "ramp"
+          ],
+          "default": "sine"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string",
+                "description": "目标 MCU 变量名（shadow 模式可留空）"
+              },
+              "virtual_name": {
+                "type": "string",
+                "description": "可选自定义虚拟波形名（默认 ai.<id>.out0）"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "safe_value": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "params": {
+          "type": "object",
+          "description": "amp/freq/offset/K/ref/layers"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "shadow",
+            "write"
+          ],
+          "default": "shadow"
+        },
+        "auto_plot": {
+          "type": "boolean",
+          "default": true,
+          "description": "自动将虚拟通道加入波形显示"
+        },
+        "rate_hz": {
+          "type": "number",
+          "maximum": 1000
+        },
+        "duration_s": {
+          "type": "number"
+        },
+        "target": {
+          "type": "string"
+        },
+        "virtual_name": {
+          "type": "string"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "safe_value": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_bind_external_policy",
+    "aliases": [
+      "bind_policy",
+      "bind_external_policy"
+    ],
+    "permission": "shadow_or_write",
+    "description": "为外部 PyTorch / ONNX / Python 控制器脚本注册输入输出绑定与安全看门狗；外部脚本随后循环调用 POST /controller/step 单次往返完成「写入输出 + 读回最新输入」。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "register",
+            "remove",
+            "list"
+          ],
+          "default": "register"
+        },
+        "id": {
+          "type": "string",
+          "default": "nn0"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "喂给神经网络的状态输入变量名"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string"
+              },
+              "virtual_name": {
+                "type": "string",
+                "description": "默认 nn.<id>.out0"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "safe_value": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "shadow",
+            "write"
+          ],
+          "default": "shadow"
+        },
+        "watchdog_ms": {
+          "type": "integer",
+          "default": 500,
+          "minimum": 50,
+          "maximum": 10000
+        },
+        "auto_plot": {
+          "type": "boolean",
+          "default": true
+        },
+        "target": {
+          "type": "string"
+        },
+        "virtual_name": {
+          "type": "string"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "safe_value": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_emergency_stop",
+    "aliases": [
+      "emergency_stop",
+      "estop"
+    ],
+    "permission": "emergency",
+    "description": "停止全部注入和外部策略，尝试恢复安全值并锁定写权限。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "ld_probe_control",
+    "aliases": [
+      "probe_control"
+    ],
+    "permission": "mixed_probe",
+    "description": "控制连接、采集、暂停、恢复和复位。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "run",
+            "stop",
+            "start_polling",
+            "stop_polling",
+            "pause",
+            "resume",
+            "reset",
+            "reset_run",
+            "reset_halt",
+            "connect",
+            "disconnect"
+          ]
+        },
+        "win_id": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  }
+]

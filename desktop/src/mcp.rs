@@ -1,6 +1,6 @@
 mod location;
 pub use location::Code;
-mod live;
+pub(crate) mod live;
 pub use live::Live;
 // Only the startup project is accessible to requests.
 use serde_json::{json, Value};
@@ -125,7 +125,7 @@ fn symbol(s: &Value) -> Value {
     out
 }
 
-fn search(data: &Value, a: &Value) -> Result<Value, &'static str> {
+pub(crate) fn search(data: &Value, a: &Value) -> Result<Value, &'static str> {
     let rows = data["symbols"].as_array().ok_or("missing symbol index")?;
     let q = a["query"].as_str().unwrap_or("").trim().to_lowercase();
     let limit = a["limit"].as_u64().unwrap_or(40);
@@ -342,11 +342,8 @@ fn resolve_svd_path(data: &Value, a: &Value) -> String {
     String::new()
 }
 
-fn svd_list(data: &Value, a: &Value) -> Value {
-    let source = data["source"].as_str().unwrap_or("");
-    let svd_path = resolve_svd_path(data, a);
-    let dev: Value = serde_json::from_str(&crate::svd::load_svd(source, &svd_path))
-        .unwrap_or_else(|_| json!({"ok": false, "error": "SVD 解析失败"}));
+pub(crate) fn svd_list(data: &Value, a: &Value) -> Value {
+    let dev = svd_device(data, a);
     if dev["ok"] != true {
         return dev;
     }
@@ -394,12 +391,24 @@ fn svd_list(data: &Value, a: &Value) -> Value {
 }
 
 fn svd_read(data: &Value, a: &Value) -> Value {
+    let dev = svd_device(data, a);
+    svd_register(&dev, a, None)
+}
+
+pub(crate) fn svd_device(data: &Value, a: &Value) -> Value {
     let source = data["source"].as_str().unwrap_or("");
     let svd_path = resolve_svd_path(data, a);
-    let dev: Value = serde_json::from_str(&crate::svd::load_svd(source, &svd_path))
-        .unwrap_or_else(|_| json!({"ok": false, "error": "SVD 解析失败"}));
+    serde_json::from_str(&crate::svd::load_svd(source, &svd_path))
+        .unwrap_or_else(|_| json!({"ok": false, "error": "SVD 解析失败"}))
+}
+
+pub(crate) fn svd_register(
+    dev: &Value,
+    a: &Value,
+    port: Option<&crate::stream::MemoryPort>,
+) -> Value {
     if dev["ok"] != true {
-        return dev;
+        return dev.clone();
     }
     let pname = a["peripheral"].as_str().unwrap_or("").trim();
     let rname = a["register"].as_str().unwrap_or("").trim();
@@ -408,7 +417,11 @@ fn svd_read(data: &Value, a: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|p| p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(pname)))
+        .find(|p| {
+            p["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(pname))
+        })
     else {
         return json!({"ok": false, "error": format!("未找到外设: {pname}")});
     };
@@ -416,7 +429,11 @@ fn svd_read(data: &Value, a: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|r| r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(rname)))
+        .find(|r| {
+            r["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(rname))
+        })
     else {
         return json!({"ok": false, "error": format!("未找到寄存器: {pname}.{rname}")});
     };
@@ -432,13 +449,20 @@ fn svd_read(data: &Value, a: &Value) -> Value {
         });
     }
     let addr = reg["addr"].as_u64().unwrap_or(0);
-    let demo_vals: Value =
-        serde_json::from_str(&crate::svd::demo_registers(0.25)).unwrap_or(Value::Null);
-    let raw = demo_vals
-        .get(addr.to_string())
-        .and_then(Value::as_u64)
-        .or_else(|| reg["reset_value"].as_u64())
-        .unwrap_or(0);
+    let raw = if let Some(port) = port {
+        match port.read_mem(addr as u32, 4) {
+            Ok(b) if b.len() == 4 => u32::from_le_bytes(b.try_into().unwrap()) as u64,
+            _ => return json!({"ok":false,"error":"SVD read failed"}),
+        }
+    } else {
+        let demo_vals: Value =
+            serde_json::from_str(&crate::svd::demo_registers(0.25)).unwrap_or(Value::Null);
+        demo_vals
+            .get(addr.to_string())
+            .and_then(Value::as_u64)
+            .or_else(|| reg["reset_value"].as_u64())
+            .unwrap_or(0)
+    };
     let fields: Vec<Value> = reg["fields"]
         .as_array()
         .into_iter()
@@ -447,7 +471,7 @@ fn svd_read(data: &Value, a: &Value) -> Value {
             let bo = f["bit_offset"].as_u64().unwrap_or(0);
             let bw = f["bit_width"].as_u64().unwrap_or(1).clamp(1, 64);
             let mask = if bw >= 64 { u64::MAX } else { (1u64 << bw) - 1 };
-            let fv = (raw >> bo) & mask;
+            let fv = raw.checked_shr(bo as u32).unwrap_or(0) & mask;
             let enum_name = f["enums"].get(fv.to_string()).and_then(Value::as_str);
             json!({
                 "name": f["name"],
@@ -460,7 +484,7 @@ fn svd_read(data: &Value, a: &Value) -> Value {
         .collect();
     json!({
         "ok": true,
-        "simulated": true,
+        "simulated": port.is_none(),
         "peripheral": periph["name"],
         "register": reg["name"],
         "addr": format!("0x{addr:08X}"),

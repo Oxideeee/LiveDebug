@@ -215,7 +215,9 @@ const MAX_LOSSLESS_RAW_BYTES: usize = 1536 * 1024 * 1024;
 #[derive(Default)]
 pub struct Recording {
     rtt: crate::rtt::Session,
-    // Virtual channels form a suffix, outside the probe's sampling plan.
+    // [probe plan][AI][RTT]. Only the first range may consume shared_t.
+    ai_count: usize,
+    ai_epoch: Option<(std::time::Instant, f64)>,
     rtt_count: usize,
     rtt_last: Option<f64>,
     pub keep_history: bool,
@@ -447,7 +449,7 @@ impl Recording {
         let mut writer = csv::Writer::from_writer(std::fs::File::create_new(path)?);
         writer.write_record(
             ["Index", "Time"].into_iter().chain(
-                self.channels[..self.channels.len() - self.rtt_count]
+                self.channels[..self.probe_count()]
                     .iter()
                     .map(|c| c.name.as_str()),
             ),
@@ -481,6 +483,8 @@ impl Recording {
             prefer_hss: true,
             swd_block_count: block_cnt,
             rtt: Default::default(),
+            ai_count: 0,
+            ai_epoch: None,
             rtt_count: 0,
             rtt_last: None,
             hex_cache: Default::default(),
@@ -505,6 +509,9 @@ impl Recording {
         adaptive_pace: bool,
         auto_run: bool,
     ) -> Result<Vec<String>, String> {
+        // A shadow preview may already be running when the user clicks Attach.
+        let ai_names = self.channels[self.probe_count()..self.channels.len() - self.rtt_count]
+            .iter().map(|c| c.name.clone()).collect::<Vec<_>>();
         self.disconnect_in_place();
         let mut plan = crate::watch::Plan::project_allow_empty(project_json)?;
         let device = if plan.device.is_empty() {
@@ -565,11 +572,16 @@ impl Recording {
         self.live_plan_slot = Some(slot);
         self.swd_block_count = swd_blocks;
         self.demo_stream = is_demo;
-        Ok(raw_names)
+        for name in ai_names {
+            let _ = self.ensure_ai(&name);
+        }
+        Ok(self.names())
     }
     pub fn disconnect_in_place(&mut self) {
         let _ = self.end_capture();
         self.rtt = Default::default();
+        self.ai_count = 0;
+        self.ai_epoch = None;
         self.rtt_count = 0;
         self.rtt_last = None;
         self.stream = None;
@@ -616,6 +628,9 @@ impl Recording {
         } else {
             new_plan.names.clone()
         };
+        if let Some(n) = raw_names.iter().find(|n| self.ai_channel(n.trim_start_matches("[模拟] "))) {
+            return Err(format!("AI channel already exists: {n}"));
+        }
         slot.replace(new_plan);
         self.swd_block_count = swd_blocks;
         if let Some(s) = self.stream.as_mut() {
@@ -623,9 +638,7 @@ impl Recording {
         }
         let shared_len = self.shared_t.len();
         let shared_origin = self.shared_t_origin;
-        let virtual_channels = self
-            .channels
-            .split_off(self.channels.len() - self.rtt_count);
+        let virtual_channels = self.channels.split_off(self.probe_count());
         let mut old_by_name: std::collections::HashMap<String, Channel> = self
             .channels
             .drain(..)
@@ -640,16 +653,25 @@ impl Recording {
             })
             .collect();
         self.channels.extend(virtual_channels);
-        self.magnitudes.clear();
-        self.compact_shared_t();
+        // Rebind array indices without dropping history for untouched watches.
+        let mut old_magnitudes = std::mem::take(&mut self.magnitudes);
         if let Ok(doc) = serde_json::from_str::<serde_json::Value>(project_json) {
             if let Some(ws) = doc["profile"]["watch"].as_array() {
                 self.bind_arrays(ws);
+                for m in &mut self.magnitudes {
+                    if let Some(i) = old_magnitudes.iter().position(|old| {
+                        old.data.name == m.data.name && old.indices.len() == m.indices.len()
+                    }) {
+                        m.data = old_magnitudes.swap_remove(i).data;
+                    }
+                }
             }
         }
+        self.compact_shared_t();
         Ok(self.names())
     }
     pub fn clear_samples(&mut self) {
+        self.ai_epoch = None;
         self.rtt.clear();
         self.rtt_last = None;
         self.reset_shared_t();
@@ -660,7 +682,7 @@ impl Recording {
         {
             c.clear_data();
         }
-        for c in self.channels.iter_mut().rev().take(self.rtt_count) {
+        for c in self.channels.iter_mut().rev().take(self.rtt_count + self.ai_count) {
             c.synced = false;
         }
         self.start = 0.;
@@ -1019,6 +1041,9 @@ impl Recording {
     pub fn into_stream(self) -> crate::stream::Stream {
         self.stream.expect("live recording required")
     }
+    pub(crate) fn ai_running(&self) -> bool {
+        self.stream.as_ref().is_some_and(|s| s.running)
+    }
     pub fn live(&self) -> bool {
         self.stream.is_some()
     }
@@ -1277,6 +1302,83 @@ impl Recording {
             .to_string()
     }
 
+    fn probe_count(&self) -> usize {
+        self.channels.len() - self.rtt_count - self.ai_count
+    }
+
+    pub(crate) fn ai_control_done(
+        &mut self,
+        port: &crate::stream::MemoryPort,
+        paused: bool,
+    ) -> Result<(), String> {
+        let s = self
+            .stream
+            .as_mut()
+            .filter(|s| port.belongs_to(s))
+            .ok_or("session changed")?;
+        s.paused = paused;
+        Ok(())
+    }
+
+    pub(crate) fn ai_port(&self) -> Option<crate::stream::MemoryPort> {
+        self.stream
+            .as_ref()
+            .filter(|s| s.hardware)
+            .map(|s| s.memory_port())
+    }
+
+    pub(crate) fn ai_channel(&self, name: &str) -> bool {
+        self.channels[self.probe_count()..self.channels.len() - self.rtt_count]
+            .iter()
+            .any(|c| c.name == name)
+    }
+
+    pub(crate) fn ensure_ai(&mut self, name: &str) -> Result<(), String> {
+        if self.ai_channel(name) {
+            return Ok(());
+        }
+        if name.is_empty() || name.starts_with("rtt.") || self.ai_samples(name, 0.).is_some() {
+            return Err(format!("channel conflict: {name}"));
+        }
+        self.channels.insert(
+            self.channels.len() - self.rtt_count,
+            Channel {
+                name: name.into(),
+                ..Default::default()
+            },
+        );
+        self.ai_count += 1;
+        Ok(())
+    }
+
+    pub(crate) fn push_ai(&mut self, name: &str, value: f64) -> Result<(), String> {
+        self.ensure_ai(name)?;
+        let now = std::time::Instant::now();
+        let (epoch, base) = *self.ai_epoch.get_or_insert((now, self.end));
+        let t = (base + now.duration_since(epoch).as_secs_f64()).max(self.end);
+        let start = self.probe_count();
+        let c = self.channels[start..start + self.ai_count]
+            .iter_mut()
+            .find(|c| c.name == name)
+            .unwrap();
+        let t = t.max(c.t_own.last().copied().unwrap_or(0.) + 1e-9);
+        c.push_owned(t, value);
+        self.end = t;
+        Ok(())
+    }
+
+    pub(crate) fn ai_samples(&self, name: &str, window: f64) -> Option<(&[f64], &[f64])> {
+        let c = self
+            .channels
+            .iter()
+            .chain(self.magnitudes.iter().map(|m| &m.data))
+            .find(|c| c.name.trim_start_matches("[模拟] ") == name)?;
+        let ts = c.times(&self.shared_t);
+        let cutoff = ts.last().copied().unwrap_or(0.) - window;
+        let i = ts.partition_point(|&t| t < cutoff);
+        Some((&ts[i..], &c.y[i..]))
+    }
+
     fn ingest_rtt_frames(&mut self, time: f64, frames: &[Vec<f64>]) {
         let width = frames.iter().map(Vec::len).max().unwrap_or(0).min(32);
         if width == 0 {
@@ -1336,13 +1438,13 @@ impl Recording {
                     if !self.keep_history {
                         self.start = (self.end - 10.).max(0.);
                     }
-                    if self.channels.len() > self.rtt_count {
+                    if self.probe_count() > 0 {
                         let shared_idx = self.push_shared_t(t);
                         let shared_origin = self.shared_t_origin;
                         for m in &mut self.magnitudes {
                             m.append(t, &self.shared_t, shared_origin, shared_idx, &y);
                         }
-                        let count = self.channels.len() - self.rtt_count;
+                        let count = self.probe_count();
                         for (channel, value) in self.channels[..count].iter_mut().zip(y) {
                             channel.push_at(t, value, &self.shared_t, shared_origin, shared_idx);
                         }
@@ -1453,6 +1555,8 @@ impl Recording {
             prefer_hss: true,
             swd_block_count: 0,
             rtt: Default::default(),
+            ai_count: 0,
+            ai_epoch: None,
             rtt_count: 0,
             rtt_last: None,
             hex_cache: Default::default(),
@@ -1887,6 +1991,62 @@ mod tests {
     }
 
     #[test]
+    fn shadow_before_attach_and_array_history_survive_watch_edit() {
+        let mut r = Recording::default();
+        r.push_ai("shadow.test", 0.5).unwrap();
+        let project = r#"{"profile":{"watch":[{"manual":true,"addr":536870912,"dtype":"f32","name":"vec","count":2}]},"symbols":[]}"#;
+        let names = r.connect_in_place("demo", project, 4000, 1., false, true).unwrap();
+        assert_eq!(names.last().unwrap(), "shadow.test");
+        super::streaming_tests::wait_for(&mut r, |r| r.shared_t.len() > 5);
+        let before = r.magnitudes[0].data.y.clone();
+        assert!(!before.is_empty());
+        r.push_ai("shadow.test", 0.8).unwrap();
+        r.update_live_watches(project).unwrap();
+        assert_eq!(r.magnitudes[0].data.y, before);
+        assert_eq!(r.ai_samples("shadow.test", 0.).unwrap().1, [0.8]);
+    }
+
+    #[test]
+    fn ai_and_rtt_survive_watch_replacement_and_restart() {
+        let mut r = Recording::default();
+        let project = r#"{"profile":{"watch":[{"manual":true,"addr":536870912,"dtype":"f32","name":"swd"}]},"symbols":[]}"#;
+        r.connect_in_place("demo", project, 4000, 1., false, true)
+            .unwrap();
+        super::streaming_tests::wait_for(&mut r, |r| r.shared_t.len() > 5);
+        let t = r.shared_t.clone();
+        r.ingest_rtt_frames(0.02, &[vec![1.]]);
+        for i in 0..2048 {
+            r.push_ai("ai.ref", i as f64).unwrap();
+        }
+        r.ingest_rtt_frames(0.04, &[vec![2., 3.]]);
+        assert_eq!(t, r.shared_t);
+        assert_eq!(r.channels[1].mip.hi2.len(), 2);
+        let changed = project.replace("swd", "next");
+        assert_eq!(
+            r.update_live_watches(&changed).unwrap(),
+            ["[模拟] next", "ai.ref", "rtt.ch0", "rtt.ch1"]
+        );
+        super::streaming_tests::wait_for(&mut r, |r| !r.channels[0].y.is_empty());
+        assert_eq!(
+            r.channels[0].times(&r.shared_t).len(),
+            r.channels[0].y.len()
+        );
+        assert_eq!(r.at(1, 1.), 2047.);
+        assert!(export_csv(&r, "raw", 9).contains("ai.ref,rtt.ch0,rtt.ch1"));
+        r.clear_samples();
+        r.push_ai("ai.ref", 5.).unwrap();
+        r.run(false);
+        r.run(true);
+        assert!(r.channels[1..]
+            .iter()
+            .all(|c| !c.synced && c.t_own.is_empty()));
+        r.push_ai("ai.ref", 6.).unwrap();
+        assert!(r.shared_t.is_empty());
+        r.disconnect_in_place();
+        assert_eq!(r.probe_count(), 0);
+    }
+
+    #[test]
     fn rtt_owned_timestamps_coexist_with_swd_and_reset() {
         let mut r = Recording::read(&b"Index,Time,swd\n0,0,1\n1,1,2"[..]).unwrap();
         let shared = r.shared_t.clone();
@@ -2009,7 +2169,7 @@ mod streaming_tests {
     use crate::stream::Stream;
     use std::time::{Duration, Instant};
 
-    fn wait_for(r: &mut Recording, ready: impl Fn(&Recording) -> bool) {
+    pub(super) fn wait_for(r: &mut Recording, ready: impl Fn(&Recording) -> bool) {
         let start = Instant::now();
         while !ready(r) {
             assert!(start.elapsed() < Duration::from_secs(2));
@@ -2287,7 +2447,7 @@ impl Recording {
     }
 }
 
-fn dtype_width(dtype: &str) -> Result<usize, String> {
+pub(crate) fn dtype_width(dtype: &str) -> Result<usize, String> {
     match dtype {
         "u8" | "i8" => Ok(1),
         "u16" | "i16" => Ok(2),
@@ -2297,7 +2457,7 @@ fn dtype_width(dtype: &str) -> Result<usize, String> {
     }
 }
 
-fn parse_int_literal(text: &str) -> Result<i128, String> {
+pub(crate) fn parse_int_literal(text: &str) -> Result<i128, String> {
     let s = text.trim().replace('_', "");
     if s.is_empty() {
         return Err("请输入数值".into());
@@ -2310,9 +2470,9 @@ fn parse_int_literal(text: &str) -> Result<i128, String> {
         (false, s.as_str())
     };
     let mag = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        u128::from_str_radix(hex, 16).map_err(|_| format!("无效十六进制: {text}"))? as i128
+        i128::from_str_radix(hex, 16).map_err(|_| format!("无效十六进制: {text}"))?
     } else if let Some(bin) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
-        u128::from_str_radix(bin, 2).map_err(|_| format!("无效二进制: {text}"))? as i128
+        i128::from_str_radix(bin, 2).map_err(|_| format!("无效二进制: {text}"))?
     } else {
         body.parse::<i128>()
             .map_err(|_| format!("无效整数: {text}"))?

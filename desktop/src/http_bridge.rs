@@ -135,7 +135,8 @@ fn handle_client(mut stream: TcpStream, state: &BridgeState) {
             write_http_response(
                 &mut stream,
                 "404 Not Found",
-                &json!({"ok": false, "error": format!("unknown route {method} {path}")}).to_string(),
+                &json!({"ok": false, "error": format!("unknown route {method} {path}")})
+                    .to_string(),
             );
         }
     }
@@ -159,38 +160,14 @@ pub fn serve_http(port: u16, state: BridgeState) -> std::io::Result<()> {
 // ---------------------------------------------------------------------------
 // In-GUI stoppable HTTP / MCP bridge controller (1:1 Python AiBridgeDialog)
 // ---------------------------------------------------------------------------
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex, OnceLock,
-};
+mod dispatch;
+mod io;
+mod runtime;
+use dispatch::{error, Dispatcher};
+pub use runtime::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Default)]
-struct GuiBridgeRuntime {
-    running: bool,
-    port: u16,
-    allow_write: bool,
-    stop_flag: Option<Arc<AtomicBool>>,
-    injections: Vec<Value>,
-    external_policies: Vec<String>,
-    logs: Vec<String>,
-}
-
-fn gui_runtime() -> &'static Mutex<GuiBridgeRuntime> {
-    static RT: OnceLock<Mutex<GuiBridgeRuntime>> = OnceLock::new();
-    RT.get_or_init(|| Mutex::new(GuiBridgeRuntime::default()))
-}
-
-fn push_bridge_log(msg: impl Into<String>) {
-    if let Ok(mut rt) = gui_runtime().lock() {
-        rt.logs.push(msg.into());
-        if rt.logs.len() > 80 {
-            let excess = rt.logs.len() - 80;
-            rt.logs.drain(0..excess);
-        }
-    }
-}
-
-fn handle_gui_client(mut stream: TcpStream, state: &BridgeState) {
+fn handle_gui_client(mut stream: TcpStream, state: &Dispatcher) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
     let Ok(reader_stream) = stream.try_clone() else {
@@ -241,119 +218,52 @@ fn handle_gui_client(mut stream: TcpStream, state: &BridgeState) {
         );
         return;
     }
-    push_bridge_log(format!("{method} {path}"));
-    match (method, path) {
+    let body = if method == "POST" {
+        match serde_json::from_slice::<Value>(&body_buf) {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                return write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    &error("invalid JSON").to_string(),
+                )
+            }
+        }
+    } else {
+        Value::Null
+    };
+    let out = match (method, path) {
         ("GET", "/health") => {
-            write_http_response(
-                &mut stream,
-                "200 OK",
-                &json!({"ok": true, "service": "livedebug-quick", "version": env!("CARGO_PKG_VERSION")}).to_string(),
-            );
+            json!({"ok":true,"service":"livedebug-quick","version":env!("CARGO_PKG_VERSION")})
         }
         ("GET", "/schema") => {
-            let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
-            let resp = mcp::reply(&state.data, &state.code, state.live.as_ref(), req)
-                .unwrap_or_else(|| json!({"ok": true}));
-            write_http_response(&mut stream, "200 OK", &resp.to_string());
+            json!({"name":"LiveDebug AI Bridge","listen":format!("http://{}",stream.local_addr().unwrap()),"tools":dispatch::specs(),"endpoints":["/health","/state","/schema","/command","/controller/step","/mcp"]})
         }
-        ("GET", "/state") => {
-            let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ld_get_state","arguments":{}}});
-            let resp = mcp::reply(&state.data, &state.code, state.live.as_ref(), req);
-            let inner = resp
-                .as_ref()
-                .and_then(|r| r["result"]["content"][0]["text"].as_str())
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .unwrap_or_else(|| json!({"ok": true}));
-            write_http_response(&mut stream, "200 OK", &inner.to_string());
-        }
-        ("POST", "/command") => {
-            let Ok(body) = serde_json::from_slice::<Value>(&body_buf) else {
-                write_http_response(&mut stream, "400 Bad Request", &json!({"ok": false, "error": "invalid JSON"}).to_string());
-                return;
-            };
-            let cmd = body["command"].as_str().unwrap_or("");
-            let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
-            if cmd == "ld_inject_signal" {
-                if let Ok(mut rt) = gui_runtime().lock() {
-                    rt.injections.push(args.clone());
-                }
-                push_bridge_log(format!("inject_signal: {}", args["id"].as_str().unwrap_or("sig")));
-                write_http_response(&mut stream, "200 OK", &json!({"ok": true, "injected": args}).to_string());
-                return;
-            }
-            if cmd == "ld_emergency_stop" {
-                if let Ok(mut rt) = gui_runtime().lock() {
-                    rt.injections.clear();
-                    rt.external_policies.clear();
-                }
-                push_bridge_log("EMERGENCY STOP: cleared all injections");
-                write_http_response(&mut stream, "200 OK", &json!({"ok": true, "stopped": true}).to_string());
-                return;
-            }
-            let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":cmd,"arguments":args}});
-            let resp = mcp::reply(&state.data, &state.code, state.live.as_ref(), req);
-            let out = resp
-                .as_ref()
-                .and_then(|r| r["result"]["content"][0]["text"].as_str())
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .unwrap_or_else(|| json!({"ok": false, "error": format!("unsupported command: {cmd}")}));
-            write_http_response(&mut stream, "200 OK", &out.to_string());
-        }
-        ("POST", "/mcp") => {
-            let Ok(req) = serde_json::from_slice::<Value>(&body_buf) else {
-                write_http_response(&mut stream, "400 Bad Request", &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}).to_string());
-                return;
-            };
-            match mcp::reply(&state.data, &state.code, state.live.as_ref(), req) {
-                Some(resp) => write_http_response(&mut stream, "200 OK", &resp.to_string()),
-                None => write_http_response(&mut stream, "202 Accepted", "{}"),
-            }
-        }
-        ("POST", "/controller/step") => {
-            let Ok(spec) = serde_json::from_slice::<Value>(&body_buf) else {
-                write_http_response(&mut stream, "400 Bad Request", &json!({"ok": false, "error": "invalid JSON"}).to_string());
-                return;
-            };
-            if let Some(id) = spec["id"].as_str() {
-                if let Ok(mut rt) = gui_runtime().lock() {
-                    if !rt.external_policies.iter().any(|x| x == id) {
-                        rt.external_policies.push(id.to_owned());
-                    }
-                }
-            }
-            let out = ai_engine::eval_shadow(&spec);
-            write_http_response(&mut stream, "200 OK", &out.to_string());
-        }
+        ("GET", "/state") => state.call("ld_get_state", &Value::Null),
+        ("POST", "/command") => state.call(
+            body["command"]
+                .as_str()
+                .or(body["name"].as_str())
+                .unwrap_or(""),
+            &body["args"],
+        ),
+        ("POST", "/controller/step") => state.call("controller/step", &body),
+        ("POST", "/mcp") => match state.rpc(body) {
+            Some(v) => v,
+            None => return write_http_response(&mut stream, "202 Accepted", "{}"),
+        },
         _ => {
-            write_http_response(&mut stream, "404 Not Found", &json!({"ok": false, "error": format!("unknown route {method} {path}")}).to_string());
+            return write_http_response(
+                &mut stream,
+                "404 Not Found",
+                &error("unknown route").to_string(),
+            )
         }
-    }
+    };
+    write_http_response(&mut stream, "200 OK", &out.to_string());
 }
 
-pub fn gui_bridge_start(port: u16, project_json: &str, allow_write: bool) -> String {
-    gui_bridge_stop();
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => l,
-        Err(e) => return json!({"ok": false, "error": format!("绑定 127.0.0.1:{port} 失败: {e}")}).to_string(),
-    };
-    let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-    let _ = listener.set_nonblocking(true);
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let data: Value = serde_json::from_str(project_json).unwrap_or_else(|_| json!({"profile":{"target":{},"watch":[],"windows":[]},"symbols":[]}));
-    let state = Arc::new(BridgeState {
-        data,
-        code: mcp::Code::default(),
-        live: None,
-    });
-    {
-        if let Ok(mut rt) = gui_runtime().lock() {
-            rt.running = true;
-            rt.port = bound_port;
-            rt.allow_write = allow_write;
-            rt.stop_flag = Some(stop_flag.clone());
-            rt.logs.push(format!("AI 网桥已启动 · http://127.0.0.1:{bound_port} (MCP: /mcp)"));
-        }
-    }
+fn listen(listener: TcpListener, state: Arc<Dispatcher>, stop_flag: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         while !stop_flag.load(Ordering::Relaxed) {
             match listener.accept() {
@@ -362,74 +272,12 @@ pub fn gui_bridge_start(port: u16, project_json: &str, allow_write: bool) -> Str
                     std::thread::spawn(move || handle_gui_client(stream, &s));
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(25));
+                    std::thread::sleep(Duration::from_millis(2));
                 }
                 Err(_) => break,
             }
         }
     });
-    gui_bridge_status()
-}
-
-pub fn gui_bridge_stop() -> String {
-    if let Ok(mut rt) = gui_runtime().lock() {
-        if let Some(flag) = rt.stop_flag.take() {
-            flag.store(true, Ordering::Relaxed);
-        }
-        if rt.running {
-            rt.logs.push("AI 网桥已停止".into());
-        }
-        rt.running = false;
-    }
-    gui_bridge_status()
-}
-
-pub fn gui_bridge_set_write(allow_write: bool) -> String {
-    if let Ok(mut rt) = gui_runtime().lock() {
-        rt.allow_write = allow_write;
-        rt.logs.push(if allow_write {
-            "已解锁方案 X: 允许 AI 写入目标内存与内核控制".into()
-        } else {
-            "已切回只读 + 影子模式".into()
-        });
-    }
-    gui_bridge_status()
-}
-
-pub fn gui_bridge_inject_shadow() -> String {
-    if let Ok(mut rt) = gui_runtime().lock() {
-        let id = format!("ref_sine_{}", rt.injections.len() + 1);
-        rt.injections.push(json!({"id": id, "kind": "sine", "mode": "shadow", "amp": 0.8, "freq_hz": 2.0}));
-        rt.logs.push(format!("已插入影子波形示例: {id} (2.0 Hz 正弦波，不修改 MCU 内存)"));
-    }
-    gui_bridge_status()
-}
-
-pub fn gui_bridge_emergency_stop() -> String {
-    if let Ok(mut rt) = gui_runtime().lock() {
-        let n = rt.injections.len() + rt.external_policies.len();
-        rt.injections.clear();
-        rt.external_policies.clear();
-        rt.logs.push(format!("■ 急停全部注入: 已停止 {n} 路注入与外部策略"));
-    }
-    gui_bridge_status()
-}
-
-pub fn gui_bridge_status() -> String {
-    if let Ok(rt) = gui_runtime().lock() {
-        json!({
-            "ok": true,
-            "running": rt.running,
-            "port": if rt.port == 0 { 8770 } else { rt.port },
-            "allow_write": rt.allow_write,
-            "injection_count": rt.injections.len(),
-            "external_count": rt.external_policies.len(),
-            "logs": rt.logs,
-        })
-        .to_string()
-    } else {
-        json!({"ok": false, "running": false}).to_string()
-    }
 }
 
 #[cfg(test)]
@@ -496,7 +344,8 @@ mod tests {
 
     #[test]
     fn gui_bridge_lifecycle_starts_injects_stops_cleanly() {
-        let started: Value = serde_json::from_str(&gui_bridge_start(0, "{}", false)).unwrap();
+        let mut rec = crate::Recording::default();
+        let started: Value = serde_json::from_str(&gui_bridge_start(&mut rec, 0, false)).unwrap();
         assert_eq!(started["running"], true);
         let port = started["port"].as_u64().unwrap() as u16;
         assert!(port > 0);
@@ -505,11 +354,214 @@ mod tests {
             "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
         assert!(health.starts_with("HTTP/1.1 200 OK"));
-        let inj: Value = serde_json::from_str(&gui_bridge_inject_shadow()).unwrap();
+        let inj: Value = serde_json::from_str(&gui_bridge_inject_shadow(&mut rec)).unwrap();
         assert!(inj["injection_count"].as_u64().unwrap() >= 1);
-        let estop: Value = serde_json::from_str(&gui_bridge_emergency_stop()).unwrap();
+        let estop: Value = serde_json::from_str(&gui_bridge_emergency_stop(&mut rec)).unwrap();
         assert_eq!(estop["injection_count"], 0);
-        let stopped: Value = serde_json::from_str(&gui_bridge_stop()).unwrap();
+        let stopped: Value = serde_json::from_str(&gui_bridge_stop(&mut rec)).unwrap();
         assert_eq!(stopped["running"], false);
+    }
+    #[test]
+    fn gui_http_roundtrip_dispatches_to_live_recording() {
+        let mut rec = crate::Recording::default();
+        let started: Value = serde_json::from_str(&gui_bridge_start(&mut rec, 0, false)).unwrap();
+        let addr =
+            std::net::SocketAddr::from(([127, 0, 0, 1], started["port"].as_u64().unwrap() as u16));
+        let (unlock_tx, unlock_rx) = std::sync::mpsc::channel();
+        let client = std::thread::spawn(move || {
+            let request = |path: &str, data: Value| -> Value {
+                let method = if data.is_null() { "GET" } else { "POST" };
+                let body = if data.is_null() {
+                    String::new()
+                } else {
+                    data.to_string()
+                };
+                let response=send_raw(addr,&format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",body.len()));
+                serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+            };
+            let cmd = |command: &str, args: Value| {
+                request("/command", json!({"command":command,"args":args}))
+            };
+            let state = || request("/state", Value::Null);
+            assert_eq!(
+                request("/schema", Value::Null)["tools"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                18
+            );
+            assert_eq!(state()["watch_count"], 0);
+            let batch = cmd(
+                "ld_batch",
+                json!({"commands":[{"command":"ld_manage_watch","args":{"action":"add","name":"x"}},{"command":"ld_manage_window","args":{"action":"spawn","kind":"wave"}}]}),
+            );
+            assert_eq!(batch["ok"], true);
+            assert_eq!(state()["watch"][0]["name"], "x");
+            assert_eq!(state()["windows"][0]["kind"], "wave");
+            let write = || cmd("ld_write_vars", json!({"name":"ai.u","value":2.0}));
+            assert_eq!(write()["error"], "write_locked");
+            assert_eq!(
+                cmd("ld_probe_control", json!({"action":"reset"}))["error"],
+                "write_locked"
+            );
+            unlock_tx.send(()).unwrap();
+            assert_eq!(write()["ok"], true);
+            assert_eq!(
+                cmd(
+                    "ld_inject_signal",
+                    json!({"id":"ref","rate_hz":100,"duration_s":0.15})
+                )["ok"],
+                true
+            );
+            std::thread::sleep(Duration::from_millis(65));
+            let s = cmd("ld_read_snapshot", json!({"fresh":true}));
+            assert!(s["values"]["ai.ref.out0"]["samples"].as_u64().unwrap() >= 2);
+            let bind = cmd(
+                "ld_bind_external_policy",
+                json!({"id":"p","inputs":["ai.u"],"mode":"write","outputs":[{"target":"ai.u","min":-1,"max":1,"safe_value":-0.5}],"watchdog_ms":80}),
+            );
+            assert_eq!(bind["ok"], true);
+            let step = request("/controller/step", json!({"id":"p","outputs":[5]}));
+            assert_eq!(step["applied"][0]["clamped"], true);
+            assert_eq!(step["inputs"]["ai.u"], 1.);
+            std::thread::sleep(Duration::from_millis(120));
+            assert_eq!(state()["watchdog_count"], 1);
+            assert_eq!(state()["external_count"], 0);
+            assert_eq!(state()["injection_count"], 0);
+            assert_eq!(
+                cmd("ld_read_snapshot", json!({}))["values"]["ai.u"]["value"],
+                -0.5
+            );
+            let rpc = request(
+                "/mcp",
+                json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ld_inject_signal","arguments":{"kind":"ramp"}}}),
+            );
+            assert_eq!(rpc["id"], 7);
+            assert_eq!(rpc["result"]["isError"], false);
+            assert_eq!(state()["injection_count"], 1);
+            assert_eq!(cmd("ld_emergency_stop", json!({}))["stopped"], 1);
+            assert_eq!(write()["error"], "write_locked");
+            assert_eq!(cmd("ld_emergency_stop", json!({}))["ok"], true);
+        });
+        let mut ui = json!({"ok":true,"watch":[],"windows":[]});
+        while !client.is_finished() {
+            if unlock_rx.try_recv().is_ok() {
+                gui_bridge_set_write(&mut rec, true);
+            }
+            let raw = gui_bridge_poll(&mut rec);
+            if !raw.is_empty() {
+                let v: Value = serde_json::from_str(&raw).unwrap();
+                match v["command"].as_str() {
+                    Some("ld_manage_watch") => ui["watch"] = json!([{"name":v["args"]["name"]}]),
+                    Some("ld_manage_window") => ui["windows"] = json!([{"kind":v["args"]["kind"]}]),
+                    None => continue,
+                    _ => {}
+                }
+                gui_bridge_reply(&mut rec, &ui.to_string());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        gui_bridge_stop(&mut rec);
+        client.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_wakes_pending_call() {
+        let d = Arc::new(Dispatcher::default());
+        let q = d.clone();
+        let worker = std::thread::spawn(move || q.call("ld_get_state", &Value::Null));
+        let start = std::time::Instant::now();
+        while d.take().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(1));
+            std::thread::yield_now()
+        }
+        d.close();
+        assert_eq!(worker.join().unwrap()["error"], "bridge stopped");
+    }
+
+    #[test]
+    fn fake_probe_write_readback_control_and_watchdog() {
+        use crate::stream::{ProbeOp, Stream};
+        use std::sync::atomic::AtomicU32;
+        let cell = Arc::new(AtomicU32::new(1));
+        let mem = cell.clone();
+        let stream = Stream::hardware_paced_with_start(
+            |_| Ok(vec![1.]),
+            move |op| match op {
+                ProbeOp::ReadMem { addr, len, reply } => {
+                    assert_eq!((addr, len), (0x20000000, 4));
+                    reply
+                        .send(Ok(mem.load(Ordering::Acquire).to_le_bytes().to_vec()))
+                        .unwrap();
+                }
+                ProbeOp::WriteMem { addr, data, reply } => {
+                    assert_eq!(addr, 0x20000000);
+                    mem.store(
+                        u32::from_le_bytes(data.try_into().unwrap()),
+                        Ordering::Release,
+                    );
+                    reply.send(Ok(())).unwrap();
+                }
+                ProbeOp::Halt { reply }
+                | ProbeOp::Resume { reply }
+                | ProbeOp::Reset { reply, .. } => reply.send(Ok(())).unwrap(),
+                _ => panic!("unexpected op"),
+            },
+            1.,
+            true,
+        );
+        let mut r = crate::Recording::streaming(vec!["motor".into()], stream);
+        let status: Value = serde_json::from_str(&gui_bridge_start(&mut r, 0, true)).unwrap();
+        let addr =
+            std::net::SocketAddr::from(([127, 0, 0, 1], status["port"].as_u64().unwrap() as u16));
+        let client = std::thread::spawn(move || {
+            let cmd = |name: &str, args: Value| -> Value {
+                let body = json!({"command":name,"args":args}).to_string();
+                let res=send_raw(addr,&format!("POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",body.len()));
+                serde_json::from_str(res.split_once("\r\n\r\n").unwrap().1).unwrap()
+            };
+            for action in ["pause", "resume", "stop", "run", "reset"] {
+                assert_eq!(
+                    cmd("ld_probe_control", json!({"action":action}))["ok"],
+                    true
+                );
+            }
+            assert_eq!(
+                cmd("ld_write_vars", json!({"name":"motor","value":-1}))["ok"],
+                false
+            );
+            assert_eq!(
+                cmd("ld_write_vars", json!({"name":"motor","value":12}))["ok"],
+                true
+            );
+            let snap = || cmd("ld_read_snapshot", json!({"names":["motor"],"fresh":true}));
+            assert_eq!(snap()["values"]["motor"]["value"], 12.);
+            assert_eq!(
+                cmd(
+                    "ld_bind_external_policy",
+                    json!({"mode":"write","target":"motor","inputs":["motor"],"min":0,"max":7,"safe_value":2,"watchdog_ms":150})
+                )["ok"],
+                true
+            );
+            let step = cmd("controller/step", json!({"outputs":[10]}));
+            assert_eq!(step["wrote_hw"], true);
+            assert_eq!(step["inputs"]["motor"], 7.);
+            assert_eq!(snap()["values"]["motor"]["value"], 7.);
+            std::thread::sleep(Duration::from_millis(210));
+            assert_eq!(snap()["values"]["motor"]["value"], 2.);
+        });
+        while !client.is_finished() {
+            let raw = gui_bridge_poll(&mut r);
+            if !raw.is_empty() {
+                gui_bridge_reply(
+                    &mut r,
+                    r#"{"targets":[{"name":"motor","addr":536870912,"dtype":"u32"}]}"#,
+                );
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        gui_bridge_stop(&mut r);
+        client.join().unwrap();
+        assert_eq!(cell.load(Ordering::Acquire), 2);
     }
 }

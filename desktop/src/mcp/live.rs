@@ -1,5 +1,5 @@
-mod display;
-mod wave;
+pub(crate) mod display;
+pub(crate) mod wave;
 use serde_json::{json, Value};
 use std::{
     sync::{

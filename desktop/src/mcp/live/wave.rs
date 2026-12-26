@@ -154,7 +154,7 @@ impl Live {
     }
 }
 
-fn summary(
+pub(crate) fn summary(
     name: &str,
     s: &[(f64, f64)],
     k: usize,

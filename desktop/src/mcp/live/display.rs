@@ -43,7 +43,7 @@ fn number(v: f64) -> String {
     }
 }
 
-pub(super) fn format(w: &Value, values: &[f64]) -> String {
+pub(crate) fn format(w: &Value, values: &[f64]) -> String {
     let dtype = w["dtype"].as_str().unwrap_or("");
     let dtype_bits = match dtype {
         "i8" | "u8" => 8,

@@ -147,14 +147,16 @@ public:
             return QStringLiteral("ERROR:") + QString::fromUtf8(e.what());
         }
     }
-    Q_INVOKABLE QString guiBridgeStart(int port, const QString &projectJson, bool allowWrite) const {
-        return text(gui_bridge_start(quint16(qBound(1024, port, 65535)), projectJson.toStdString(), allowWrite));
+    Q_INVOKABLE QString guiBridgePoll() { return text(gui_bridge_poll(data)); }
+    Q_INVOKABLE void guiBridgeReply(const QString &ctx) { gui_bridge_reply(data, ctx.toStdString()); }
+    Q_INVOKABLE QString guiBridgeStart(int port, bool allowWrite) const {
+        return text(gui_bridge_start(data, quint16(qBound(1024, port, 65535)), allowWrite));
     }
-    Q_INVOKABLE QString guiBridgeStop() const { return text(gui_bridge_stop()); }
+    Q_INVOKABLE QString guiBridgeStop() const { return text(gui_bridge_stop(data)); }
     Q_INVOKABLE QString guiBridgeStatus() const { return text(gui_bridge_status()); }
-    Q_INVOKABLE QString guiBridgeSetWrite(bool allowWrite) const { return text(gui_bridge_set_write(allowWrite)); }
-    Q_INVOKABLE QString guiBridgeInjectShadow() const { return text(gui_bridge_inject_shadow()); }
-    Q_INVOKABLE QString guiBridgeEmergencyStop() const { return text(gui_bridge_emergency_stop()); }
+    Q_INVOKABLE QString guiBridgeSetWrite(bool allowWrite) const { return text(gui_bridge_set_write(data, allowWrite)); }
+    Q_INVOKABLE QString guiBridgeInjectShadow() const { return text(gui_bridge_inject_shadow(data)); }
+    Q_INVOKABLE QString guiBridgeEmergencyStop() const { return text(gui_bridge_emergency_stop(data)); }
     Q_INVOKABLE QString loadProjectInPlace(const QString &path) const {
         try {
             return text(load_project_json(path.toStdString()));
@@ -697,8 +699,38 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
+    QTimer bridgeTimer;
+    bridgeTimer.setTimerType(Qt::PreciseTimer);
+    QObject::connect(&bridgeTimer, &QTimer::timeout, window, [window, &recording, &bridgeTimer] {
+        for (int i = 0; i < 8; ++i) {
+            const auto request = recording.guiBridgePoll();
+            if (request.isEmpty()) break;
+            QMetaObject::invokeMethod(window, "dispatchAi", Q_ARG(QVariant, request));
+        }
+        const int interval = gui_bridge_interval();
+        if (bridgeTimer.interval() != interval) bridgeTimer.setInterval(interval);
+    });
+    bridgeTimer.start(gui_bridge_interval());
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &recording, [&recording] {
+        recording.guiBridgeStop();
+    });
     if (!smoke) {
         recording.recent("add", window->property("projectSource").toString());
+    }
+    if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MOCK"))
+        window->setProperty("targetProbe", QStringLiteral("mock"));
+    if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_AI")) {
+        const auto started = text(gui_bridge_start(*data, 0, false));
+        qInfo().noquote() << "AI_SMOKE" << started;
+        recording.guiBridgeInjectShadow();
+        QTimer::singleShot(5000, window, [window, &recording] {
+            QVariant result;
+            QMetaObject::invokeMethod(window, "aiDemoBound", Q_RETURN_ARG(QVariant, result));
+            const bool bound = result.toBool();
+            qInfo() << "AI virtual channel bound" << bound << recording.guiBridgeStatus();
+            QCoreApplication::exit(bound ? 0 : 1);
+        });
+        return app.exec();
     }
     if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_RECORD") && !smokeRecord(window,recording)) return 1;
     if (smoke && (qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_OPEN") || qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MONITOR"))) return smokeOpen(app,window,recording);

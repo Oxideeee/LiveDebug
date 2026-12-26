@@ -22,7 +22,7 @@ ApplicationWindow {
     readonly property bool cliLiveSession: !inPlaceConnected && !cliDisconnected && channels.length > 0 && recording.isLive()
     readonly property bool connected: inPlaceConnected || cliLiveSession
     readonly property bool replay: !inPlaceConnected && !cliDisconnected && channels.length > 0 && !recording.isLive()
-    readonly property bool live: connected || replay
+    readonly property bool live: connected || replay || aiVisible
     readonly property bool isHardware: (inPlaceConnected && targetProbe !== "mock") || (cliLiveSession && recording.isHardware())
     property bool collecting: cliLiveSession
     property bool playing: false
@@ -206,6 +206,7 @@ ApplicationWindow {
             !!Theme.config.archive_compress
         )
         root.recording.setPreferHss(Theme.config.prefer_hss !== false)
+        if (root.connected) recording.guiBridgeEmergencyStop()
         const res = root.recording.connectInPlace(
             mode,
             buildLiveProjectJson(),
@@ -222,6 +223,7 @@ ApplicationWindow {
             const rerr = root.recording.resetTarget(false)
             if (rerr) root.appendLog("复位提示: " + rerr)
         }
+        aiVisible=false
         topbarRow.hardwarePaused = false
         root.cliDisconnected = false
         root.inPlaceConnected = true
@@ -236,6 +238,9 @@ ApplicationWindow {
         return true
     }
     function disconnectInPlaceNow() {
+        recording.guiBridgeEmergencyStop()
+        aiHasChannels=false
+        aiVisible=false
         root.recording.disconnectInPlace()
         topbarRow.hardwarePaused = false
         root.collecting = false
@@ -258,6 +263,7 @@ ApplicationWindow {
             root.notice = "加载 ELF 失败 · " + parsed.error
             return false
         }
+        recording.guiBridgeEmergencyStop()
         root.targetElf = parsed.profile?.target?.elf || path
         root.liveSymbols = parsed.symbols || []
         // Remap existing watches to current ELF addresses without touching open desktop windows!
@@ -292,7 +298,7 @@ ApplicationWindow {
             root.notice = "加载失败 · " + parsed.error
             return false
         }
-        if (root.connected) disconnectInPlaceNow()
+        if (root.connected || aiHasChannels) disconnectInPlaceNow()
         root.docOverride = parsed
         root.liveSymbols = parsed.symbols || []
         root.targetElf = parsed.profile?.target?.elf || ""
@@ -318,6 +324,7 @@ ApplicationWindow {
             root.notice = "ELF 重载失败 · " + res.error
             return false
         }
+        recording.guiBridgeEmergencyStop()
         liveSymbols = res.symbols || []
         watches = watches.map(w => {
             if (w.manual) return w
@@ -616,11 +623,189 @@ ApplicationWindow {
         projectPath: root.projectSource
         onReplayRequested: file => root.recording.launchSession(root.snapshot, root.currentEdits(), "replay:" + root.recording.localPath(file))
     }
+    property bool aiVisible: false
+    property bool aiHasChannels: false
+    function aiWindows() {
+        return allWindows.map((w,i) => {
+            const p=panels.itemAt(i)
+            return {win_id:w.win_id,kind:w.kind,title:w.title,minimized:p.hidden,
+                    active:stage.focused===i,snap_zone:p.zone,closed:stage.closed.includes(i)}
+        }).filter(w=>!w.closed)
+    }
+    function aiFind(kind,id) {
+        return allWindows.findIndex((w,i)=>!stage.closed.includes(i) && (!kind || w.kind===kind) && (!id || w.win_id===id))
+    }
+    function aiSpawn(kind) {
+        switch(kind) {
+        case "wave": stage.addWave([],1); break
+        case "pose": stage.addPose([]); break
+        case "xy": stage.addXY(); break
+        case "fft": stage.addSpectrum(); break
+        case "svd": stage.addSvd(!isHardware); break
+        case "mem": stage.addMem(0x20000000); break
+        case "rtt": stage.addRtt(); break
+        default: throw Error("invalid window kind")
+        }
+        tabs.currentIndex=2
+        return stage.focused
+    }
+    function aiWindow(a) {
+        const op=a.action
+        if (op==="tile") {
+            stage.arrange(({side:"h",stack:"cascade"})[a.tile_mode] || "grid")
+            return {ok:true,windows:aiWindows()}
+        }
+        const i=(op==="spawn" || op==="new") ? aiSpawn(a.kind || "wave")
+            : a.win_id || a.kind ? aiFind(a.kind,a.win_id) : stage.focused
+        if (i<0) throw Error("window not found")
+        if (op==="close") stage.closeWindow(i)
+        else if (op==="minimize") stage.minimize(i)
+        else if (["maximize","focus","restore","spawn","new"].includes(op)) {
+            tabs.currentIndex=2
+            stage.activate(i)
+            if (op==="maximize") stage.snap(i,"full")
+            else if (op==="restore") stage.snap(i,"")
+            else if (a.snap_zone) stage.snap(i,({top_left:"tl",top_right:"tr",bottom_left:"bl",bottom_right:"br"})[a.snap_zone] || a.snap_zone)
+        } else throw Error("invalid window action")
+        return {ok:true,win_id:allWindows[i].win_id,windows:aiWindows()}
+    }
+    function aiAdd(name) {
+        if (names.includes(name) || watches.some(w=>(w.watch_name || w.name)===name)) return
+        const row=liveSymbols.find(s=>(s.watch_name || s.name)===name)
+        if (!row || row.ambiguous) throw Error("unknown or ambiguous symbol " + name)
+        addWatch(row,row.dtype)
+    }
+    function aiWatch(a) {
+        const ns=a.names || (a.name ? [a.name] : [])
+        const op=a.action
+        if (op==="clear_samples") recording.clearSamples()
+        else if (op==="clear" || op==="remove") {
+            watches=op==="clear" ? [] : watches.filter(w=>!ns.includes(w.watch_name || w.name))
+            syncLiveWatches()
+        } else {
+            if (!ns.length) throw Error("missing names")
+            if (op==="add") ns.forEach(n=>aiAdd(n))
+            else if (ns.some(n=>!watches.some(w=>(w.watch_name || w.name)===n))) throw Error("watch not found")
+            else if (!["set_color","set_visible","set_format","color","visible","format","update"].includes(op)) throw Error("invalid watch action")
+            const change={}
+            if (a.color!==undefined) change.color=a.color
+            if (a.visible!==undefined) change.visible=!!a.visible
+            if (a.fmt || a.format) {
+                change.fmt=a.fmt || a.format
+                if (!formats.includes(change.fmt)) throw Error("invalid format")
+                change.editedDisplayFormat=change.fmt
+            }
+            watches=watches.map(w=>ns.includes(w.watch_name || w.name) ? Object.assign({},w,change) : w)
+        }
+        bumpAllTicks()
+        return {ok:true,watch_count:watches.length,watches:watches.map(w=>w.watch_name || w.name)}
+    }
+    function aiBind(kind,a) {
+        if (!["pose","wave","fft","xy"].includes(kind)) throw Error("invalid plot kind")
+        let i=aiFind(kind,a.win_id)
+        if (i<0 && a.win_id) throw Error("window not found")
+        const vars=a.vars || (a.var ? [a.var] : [])
+        const needed=kind==="pose" ? Object.values(a.bindings || {}) : kind==="xy" ? [a.x_var,a.y_var] : vars
+        needed.filter(n=>!!n).forEach(n=>aiAdd(n))
+        if (i<0) i=aiSpawn(kind)
+        tabs.currentIndex=2
+        stage.activate(i)
+        panels.itemAt(i).aiConfigure(kind,a,vars)
+        return {ok:true,win_id:allWindows[i].win_id}
+    }
+    function aiContext(cmd,a) {
+        switch(cmd) {
+        case "ld_manage_window": return aiWindow(a)
+        case "ld_manage_watch": return aiWatch(a)
+        case "ld_bind_pose": return aiBind("pose",a)
+        case "ld_bind_plots": return aiBind(a.target || a.plot_type || "wave",a)
+        case "ld_read_rtt": {
+            const logs=[], stats=[]
+            allWindows.forEach((w,i)=>{
+                if (w.kind!=="rtt" || stage.closed.includes(i) || (a.win_id && w.win_id!==a.win_id)) return
+                const v=panels.itemAt(i).rttViewItem
+                if (!v) return
+                stats.push({win_id:w.win_id,running:v.active,stream_enabled:v.streamEnabled,values:v.streamValues})
+                for (const line of v.logLines) if (line.plain.toLowerCase().includes(String(a.filter || "").toLowerCase())) logs.push(line.stamp+line.plain)
+            })
+            return {ok:true,rtt_windows:stats.length,rtt_running:stats.some(s=>s.running),stats:stats,terminal_lines:logs.slice(-Math.max(1,Math.min(500,a.lines || 80)))}
+        }
+        case "ld_probe_control":
+            if (a.action==="connect") {
+                const ctx=JSON.parse(buildLiveProjectJson())
+                return Object.assign(ctx,{mode:targetProbe==="mock" ? "demo" : "jlink:"+targetSerial,speed:targetSpeedKhz,poll:targetPollMs,adaptive:adaptivePollPace,prefer_hss:Theme.config.prefer_hss!==false})
+            }
+            // fall through
+        case "ld_get_state":
+            return {watch:watches,windows:aiWindows(),device:targetDevice,elf:targetElf,elf_path:targetElf,probe:isHardware?"jlink":connected?"mock":targetProbe,symbol_count:liveSymbols.length}
+        case "ld_search_symbols": case "ld_get_code_location":
+            return {symbols:liveSymbols,source:projectSource,profile:{target:{elf:targetElf}}}
+        case "ld_diagnose_fault": case "ld_read_svd": {
+            const i=aiFind("svd",a.win_id)
+            const path=i<0 ? "" : panels.itemAt(i).svdViewItem?.svdPath || ""
+            return {source:projectSource,profile:{target:{device:targetDevice,elf:targetElf},windows:[{kind:"svd",state:{svd_path:path}}]}}
+        }
+        case "ld_inject_signal": case "ld_bind_external_policy": case "ld_write_vars": case "ld_read_snapshot": {
+            const wanted=a.names || (a.outputs || a.writes || [a]).map(o=>typeof o==="string"?o:o.target || o.name || o.var)
+            const targets=watches.map(w=>w.currentAddress ? Object.assign({},w,{addr:w.currentAddress}) : w)
+            for (const n of wanted.concat(a.inputs || [])) {
+                if (!n || targets.some(w=>(w.watch_name || w.name)===n)) continue
+                const row=liveSymbols.find(s=>(s.watch_name || s.name)===n)
+                if (row) targets.push(row)
+            }
+            return {targets:targets}
+        }
+        default: return {}
+        }
+    }
+    function aiEvent(e) {
+        if (e.connection!==undefined) {
+            inPlaceConnected=e.connection
+            cliDisconnected=!e.connection
+            failure=""
+            exitTimeMachine(true)
+        }
+        if (e.running!==undefined) collecting=e.running
+        if (e.paused!==undefined) topbarRow.hardwarePaused=e.paused
+        if (e.channels) {
+            dynamicChannels=e.channels
+            aiHasChannels=e.channels.length>0 && (e.connection===undefined || e.channels.some(n=>/^(ai|shadow|nn)\./.test(n)))
+            aiVisible=aiHasChannels && !connected && !replay
+            ++channelEpoch
+        }
+        for (const n of (e.inputs || [])) {
+            if (liveSymbols.some(s=>(s.watch_name || s.name)===n)) aiAdd(n)
+        }
+        if (e.plot?.length) {
+            aiBind("wave",{vars:e.plot})
+            followLatest()
+        }
+        bumpAllTicks()
+    }
+    function aiDemoBound() {
+        const n="ai.demo_sine.ref"
+        const i=aiFind("wave","")
+        return i>=0 && names.includes(n) && panels.itemAt(i).hasAiCurve(n) && isFinite(recording.at(names.indexOf(n),1))
+    }
+    function dispatchAi(raw) {
+        const req=JSON.parse(raw)
+        if (req.event) { aiEvent(req.event); return }
+        try {
+            recording.guiBridgeReply(JSON.stringify(aiContext(req.command,req.args)))
+        } catch (err) {
+            recording.guiBridgeReply(JSON.stringify({ok:false,error:String(err)}))
+        }
+    }
+    Timer {
+        interval: 16
+        running: !root.collecting && root.aiHasChannels
+        repeat: true
+        onTriggered: { ++root.tick; if (root.tick%4===0) ++root.slowTick }
+    }
     AiBridgeDialog {
         id: aiBridgeDialog
         backend: root.recording
         projectSource: root.projectSource
-        projectJson: root.buildLiveProjectJson()
         onToast: msg => root.notice = msg
     }
     Timer {
@@ -2189,6 +2374,7 @@ ApplicationWindow {
             addWatch(pair[0],pair[0].dtype || "u8")
             if (watches[watches.length-1].name!==pair[0].watch_name) return ""
             watches=before
+            syncLiveWatches()
         }
         const candidate = data.symbols.find(r => !r.ambiguous && r.size > 0 && r.size <= 65536 &&
                                       !watches.some(w => w.name === r.name))
@@ -2197,6 +2383,7 @@ ApplicationWindow {
             addWatch(candidate, "u8")
             if (watches.length !== before.length + 1 || watches[watches.length-1].ref[0] < 0) return ""
             watches = before
+            syncLiveWatches()
         }
         if (panels.count) {
             tabs.currentIndex = 2
@@ -2927,6 +3114,49 @@ ApplicationWindow {
                         }
                         function placeTestAb(f0, f1) {
                             timeline.marks = [timeline.timeAt(f0), timeline.timeAt(f1)]
+                        }
+                        function hasAiCurve(n) { return body.bound.includes(root.names.indexOf(n)) }
+                        function aiConfigure(kind,a,vars) {
+                            if (kind==="xy") {
+                                const xy={}
+                                if (a.x_var) xy.x_var=a.x_var
+                                if (a.y_var) xy.y_var=a.y_var
+                                if (a.win_secs>0) xy.win_secs=a.win_secs
+                                body.updateXy(xy)
+                            } else if (kind==="pose") {
+                                const objs=(poseEdits ?? body.stateData.pose_objects ?? []).slice()
+                                const j=a.add_object ? objs.length : Number(a.object_idx || 0)
+                                if (!Number.isInteger(j) || j<0 || j>=10) throw Error("invalid object_idx")
+                                while (objs.length<=j) objs.push({mode:"四元数 (wxyz)",model:"正方体",fill:"实心",size:"0.5",trail:"1.0"})
+                                const o=Object.assign({},objs[j])
+                                if (a.mode) o.mode=a.mode
+                                if (a.shape) o.model=({cube:"正方体",sphere:"球"})[a.shape] || a.shape
+                                if (a.model_path) { o.file=a.model_path; o.model="文件" }
+                                const keys={q_single:"q",q_w:"qw",q_x:"qx",q_y:"qy",q_z:"qz",e_single:"e",e_roll:"roll",e_pitch:"pitch",e_yaw:"yaw",pos_x:"px",pos_y:"py",pos_z:"pz"}
+                                for (const k of Object.keys(a.bindings || {})) o[keys[k] || k]=a.bindings[k]
+                                if (a.trail!==undefined) o.trail=a.trail?"1.0":"0"
+                                objs[j]=o
+                                updatePose(objs)
+                                if (a.follow!==undefined) { scene.follow=a.follow?j:-1; storeCamera() }
+                                if (a.model_path) stage.reloadMeshes()
+                                scene.requestPaint()
+                            } else if (kind==="fft") {
+                                for (const n of vars) autoIncludeVar(n)
+                                if (a.win_secs>0) body.updateFft({win_secs:a.win_secs})
+                            } else {
+                                if (a.subplot_count!==undefined) body.configure(Math.max(1,Math.min(4,Math.trunc(a.subplot_count))),body.selected,(n,i,p)=>p)
+                                for (const n of vars) {
+                                    const pane=a.subplots?.[n] ?? a.subplot
+                                    if (pane!==undefined) assignVarToPane(n,pane)
+                                    else autoIncludeVar(n)
+                                    if (a.normalize!==undefined) {
+                                        const next=Object.assign(Object.create(null),body.norms)
+                                        next[n]=!!a.normalize
+                                        body.editAxis({channel_norm:next})
+                                    }
+                                }
+                                if (a.win_secs>0) { timeline.seconds=Math.max(0.1,a.win_secs); storeWave() }
+                            }
                         }
                         function autoIncludeVar(varName) {
                             if (!varName) return

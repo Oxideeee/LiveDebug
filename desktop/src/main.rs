@@ -12,8 +12,8 @@ mod fault;
 use fault::diagnose_demo;
 mod http_bridge;
 use http_bridge::{
-    gui_bridge_emergency_stop, gui_bridge_inject_shadow, gui_bridge_set_write, gui_bridge_start,
-    gui_bridge_status, gui_bridge_stop,
+    gui_bridge_emergency_stop, gui_bridge_inject_shadow, gui_bridge_interval, gui_bridge_poll,
+    gui_bridge_reply, gui_bridge_set_write, gui_bridge_start, gui_bridge_status, gui_bridge_stop,
 };
 mod jlink;
 use jlink::discover_probes;
@@ -84,12 +84,15 @@ mod ffi {
         fn save_ui_config(patch_json: &str) -> Result<String>;
         fn reset_ui_config() -> Result<String>;
         fn save_text_file(path: &str, content: &str) -> Result<String>;
-        fn gui_bridge_start(port: u16, project_json: &str, allow_write: bool) -> String;
-        fn gui_bridge_stop() -> String;
+        fn gui_bridge_interval() -> i32;
+        fn gui_bridge_poll(r: &mut Recording) -> String;
+        fn gui_bridge_reply(r: &mut Recording, context: &str);
+        fn gui_bridge_start(r: &mut Recording, port: u16, allow_write: bool) -> String;
+        fn gui_bridge_stop(r: &mut Recording) -> String;
         fn gui_bridge_status() -> String;
-        fn gui_bridge_set_write(allow_write: bool) -> String;
-        fn gui_bridge_inject_shadow() -> String;
-        fn gui_bridge_emergency_stop() -> String;
+        fn gui_bridge_set_write(r: &mut Recording, allow_write: bool) -> String;
+        fn gui_bridge_inject_shadow(r: &mut Recording) -> String;
+        fn gui_bridge_emergency_stop(r: &mut Recording) -> String;
         fn home_dir() -> String;
         fn cwd_dir() -> String;
         fn list_directory_json(dir_path: &str, exts_csv: &str) -> String;
@@ -366,13 +369,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     replay_info = Some((file, recording.replay_warning(watches)?));
                     recording
                 } else {
-                    let plan = watch::Plan::project(&data)?;
                     match monitor.as_deref().unwrap() {
-                        "demo" => plan.demo(),
-                        s if s.starts_with("jlink:") => jlink::monitor(plan, &s[6..])?,
+                        // A workspace launched from the CLI needs the same swappable watch plan
+                        // as an in-place connection when the GUI or an AI client edits watches.
+                        mode if workspace && (mode == "demo" || mode.starts_with("jlink:")) => {
+                            if let Some(serial) = mode.strip_prefix("jlink:") {
+                                jlink::validate(&watch::Plan::project(&data)?, serial)?;
+                            }
+                            let cfg = serde_json::from_str::<serde_json::Value>(&load_ui_config())
+                                .unwrap_or_default();
+                            let mut rec = Recording::default();
+                            rec.set_prefer_hss(
+                                cfg["config"]["prefer_hss"].as_bool().unwrap_or(true),
+                            );
+                            let poll = if mode == "demo" {
+                                1.0
+                            } else {
+                                cfg["config"]["default_poll_ms"].as_f64().unwrap_or(0.5)
+                            };
+                            rec.connect_in_place(mode, &data, 4000, poll, true, true)?;
+                            rec
+                        }
+                        "demo" => watch::Plan::project(&data)?.demo(),
+                        s if s.starts_with("jlink:") => {
+                            jlink::monitor(watch::Plan::project(&data)?, &s[6..])?
+                        }
                         #[cfg(feature = "probe-rs")]
                         id if id.contains(':') => {
-                            let (names, stream) = stream::connect(plan, id.parse()?)?;
+                            let (names, stream) =
+                                stream::connect(watch::Plan::project(&data)?, id.parse()?)?;
                             Recording::streaming(names, stream)
                         }
                         _ => {

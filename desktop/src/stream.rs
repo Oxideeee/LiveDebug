@@ -65,6 +65,44 @@ pub(crate) struct MemoryPort {
     commands: std::sync::Weak<Sender<Command>>,
 }
 impl MemoryPort {
+    // Queue core control on the existing sampler. Only a background worker waits for its reply.
+    pub(crate) fn control(&self, action: &str) -> Result<bool, String> {
+        let (tx, rx) = mpsc::channel();
+        let pause = matches!(action, "pause" | "reset_halt");
+        let op = match action {
+            "pause" => ProbeOp::Halt { reply: tx },
+            "reset" | "reset_run" | "reset_halt" => ProbeOp::Reset {
+                halt: pause,
+                reply: tx,
+            },
+            _ => ProbeOp::Resume { reply: tx },
+        };
+        let send = |cmd| {
+            self.commands
+                .upgrade()
+                .ok_or("probe disconnected")?
+                .send(cmd)
+                .map_err(|_| "probe stopped")
+        };
+        if pause {
+            send(Command::Pause)?;
+        }
+        send(Command::Op(op))?;
+        let result = rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "probe timeout".to_owned())
+            .and_then(|v| v);
+        if pause != result.is_ok() {
+            send(Command::Unpause)?;
+        }
+        result.map(|_| pause)
+    }
+
+    pub(crate) fn belongs_to(&self, stream: &Stream) -> bool {
+        self.commands
+            .ptr_eq(&std::sync::Arc::downgrade(&stream.commands))
+    }
+
     pub fn read_mem(&self, addr: u32, len: usize) -> Result<Vec<u8>, String> {
         let (tx, rx) = mpsc::channel();
         self.commands
