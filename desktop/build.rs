@@ -39,6 +39,7 @@ fn main() {
         "src/HudCapsule.qml",
         "src/SymbolPaletteDialog.qml",
         "src/OpenProject.qml",
+        "src/Project.qml",
         "src/RecordButton.qml",
         "src/SvdView.qml",
         "src/MemView.qml",

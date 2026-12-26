@@ -1,39 +1,24 @@
-.PHONY: install install-jlink native native-probe app desktop uninstall-desktop
+.PHONY: build build-default run test clippy desktop uninstall-desktop bundle-linux
 
-# pip 安装（核心 / 带 J-Link / 带打包）
-install:
-	python -m pip install -e .
+build:
+	cargo build --release --locked --features probe-rs --manifest-path desktop/Cargo.toml
 
-install-jlink:
-	python -m pip install -e ".[jlink]"
+build-default:
+	cargo build --release --locked --manifest-path desktop/Cargo.toml
 
-# 可选 PyO3 扩展。常规安装不依赖 Rust。
-native:
-	python -m pip install ./native --config-settings="build-args=--locked"
+run:
+	./desktop/run.sh
 
-native-probe:
-	python -m pip install ./native --config-settings="build-args=--features=probe-rs --locked"
+test:
+	cargo test --locked --manifest-path desktop/Cargo.toml
 
-app: install-jlink
-	python -m pip install -e ".[app]"
-	pyinstaller packaging/live_debug.spec
+clippy:
+	cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
 
-# 安装到 Linux 应用菜单（启动器里能看到）
 desktop:
-	python install_desktop.py
-
-uninstall-desktop:
-	rm -f ~/.local/share/applications/live-debug.desktop
-	rm -f ~/.local/share/icons/hicolor/256x256/apps/live-debug.png
-	rm -f ~/.local/share/icons/hicolor/scalable/apps/live-debug.svg
-	@echo "已从应用菜单移除。"
-
-.PHONY: desktop-rust uninstall-desktop-rust bundle-linux
-
-desktop-rust:
 	python3 desktop/install_desktop.py
 
-uninstall-desktop-rust:
+uninstall-desktop:
 	python3 desktop/install_desktop.py --uninstall
 
 bundle-linux:

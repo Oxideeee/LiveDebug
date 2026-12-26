@@ -69,9 +69,7 @@ fn app_root() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|_| "无法定位安装目录")?;
     let dir = exe.parent().ok_or("无法定位安装目录")?;
     for root in dir.ancestors() {
-        if root.join("desktop/Cargo.toml").is_file()
-            && root.join("live_debug/__init__.py").is_file()
-        {
+        if root.join("desktop/Cargo.toml").is_file() {
             return Ok(root.to_owned());
         }
     }
@@ -162,6 +160,20 @@ fn release_payload() -> Result<String, String> {
     )
 }
 
+fn package_version(manifest: &str) -> Option<&str> {
+    let mut lines = manifest
+        .lines()
+        .map(|line| line.split('#').next().unwrap().trim());
+    lines.find(|line| *line == "[package]")?;
+    lines
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "version").then(|| value.trim().trim_matches(['\'', '"']))
+        })
+        .filter(|s| parse_semver(s).is_some())
+}
+
 fn check_git(root: &Path) -> Result<Value, String> {
     let head = git(root, &["rev-parse", "HEAD"])?;
     let remote = git(root, &["remote", "get-url", "origin"])?;
@@ -196,15 +208,8 @@ fn check_git(root: &Path) -> Result<Value, String> {
         .parse::<u64>()
         .map_err(|_| "无法读取提交数")?;
     let notes = git(root, &["log", "-8", "--format=• %h %s", &range])?;
-    let init = git(root, &["show", &format!("{sha}:live_debug/__init__.py")]).unwrap_or_default();
-    let version = init
-        .lines()
-        .find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            (key.trim() == "__version__").then(|| value.trim().trim_matches(['\'', '"']))
-        })
-        .filter(|s| parse_semver(s).is_some())
-        .unwrap_or(CURRENT_VERSION);
+    let manifest = git(root, &["show", &format!("{sha}:desktop/Cargo.toml")]).unwrap_or_default();
+    let version = package_version(&manifest).unwrap_or(CURRENT_VERSION);
     Ok(
         json!({"latest":format!("{version}@{}",&sha[..7]),"current_commit":head.chars().take(7).collect::<String>(),
         "has_update":count>0,"behind_commits":count,"notes":notes,
@@ -307,7 +312,7 @@ fn apply_update(root: &Path) -> Result<Value, String> {
     .map_err(|e| format!("Git 快进更新失败，{e}。可手动下载：{RELEASES_URL}"))?;
     let changed = before != git(root, &["rev-parse", "HEAD"])?;
     Ok(
-        json!({"state":"done","ok":true,"message":if changed {"源码已更新，请重新构建并重启 Live Debug。"}else{"当前代码已是最新版本。"},"needs_restart":changed}),
+        json!({"state":"done","ok":true,"message":if changed {"源码已更新，请运行 LIVEDEBUG_REBUILD=1 ./desktop/run.sh 重新构建并重启 Live Debug。"}else{"当前代码已是最新版本。"},"needs_restart":changed}),
     )
 }
 
@@ -471,6 +476,17 @@ mod tests {
         assert_eq!(fallback["can_apply"], false);
     }
 
+    #[test]
+    fn version_is_scoped_to_package() {
+        let deps = "[dependencies]\nversion = \"9.9.9\"\n";
+        assert_eq!(package_version(&format!("[package]\n{deps}")), None);
+        assert_eq!(
+            package_version(&format!("{deps}[package]\nversion = '1.2.3' # release")),
+            Some("1.2.3")
+        );
+        assert_eq!(package_version("[package]\nversion = \"invalid\""), None);
+    }
+
     fn import(origin: &Path, version: &str, parent: &str) {
         let mut child = Command::new("git")
             .args(["fast-import", "--quiet"])
@@ -478,8 +494,8 @@ mod tests {
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        let body = format!("__version__ = '{version}'");
-        writeln!(child.stdin.take().unwrap(),"commit refs/heads/main\ncommitter Test <test@example.org> 1700000000 +0000\ndata {}\n{version}\n{parent}M 100644 inline live_debug/__init__.py\ndata {}\n{body}\n", version.len(),body.len()).unwrap();
+        let body = format!("[package]\nname = \"livedebug-quick\"\nversion = \"{version}\"\n");
+        writeln!(child.stdin.take().unwrap(),"commit refs/heads/main\ncommitter Test <test@example.org> 1700000000 +0000\ndata {}\n{version}\n{parent}M 100644 inline desktop/Cargo.toml\ndata {}\n{body}\n", version.len(),body.len()).unwrap();
         assert!(child.wait().unwrap().success());
     }
 

@@ -987,7 +987,7 @@ ApplicationWindow {
             hudCapsule.collapsed = false
             saveDialog.saveMode = false
             saveDialog.title = "打开 LiveDebug 工程"
-            saveDialog.initialDir = "/home/oxide/live_debug_app"
+            saveDialog.initialDir = ""
             saveDialog.open()
             return
         }

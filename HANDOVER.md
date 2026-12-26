@@ -1,20 +1,16 @@
 # 交接文档 — LiveDebug（嵌入式实时变量调试与 3D 姿态可视化）
 
-> 本文记录 LiveDebug 的工程约定、64 项路线图和验证结果。当前 #30 已接入可选 Rust 扩展，性能数据与真机验证范围见[第 6 节](#rust-bench)。
+> 当前基线为 v1.0.0。下文保留旧版路线图、源码路径和历次测试记录供追溯。涉及旧版命令、版本号与分支的说明以本节、文末 W1/W2 记录和 [AGENTS.md](AGENTS.md) 为准。
 
 ---
 
 ## 1. 项目概况与当前位置
 
-- **仓库目录**：`/home/oxide/live_debug_app`（远端：`https://github.com/Oxideeee/LiveDebug.git`）
-- **版本与架构**：`v0.2.2`（已从早期的 Tkinter 单窗口原型全面演进为 **PySide6 + NumPy/SciPy + OpenGL** 多窗口桌面级调试工作区，已完整适配 **Linux** 与 **Windows 10/11 64-bit**）
-- **当前代码基线**：`main`，#1–#7、#10–#13、#15–#18、#23、#24、#26 已完成。#30 已接入 Rust 核心，实验性 probe-rs 直连仍待真机验证。
-- **默认运行与测试环境**：
-  - 核心依赖（见 [pyproject.toml](pyproject.toml)）：`PySide6>=6.5`、`numpy>=1.24`、`scipy>=1.10`、`pyelftools>=0.30`；可选依赖 `[jlink]` 与 `[app]`（PyInstaller 打包）
-  - 启动入口：`live_debug.app:main`（`python -m live_debug` 或安装后的 CLI 脚本，详见 [app.py](live_debug/app.py) 与 [pyproject.toml](pyproject.toml)）
-  - 常用构建命令（见 [Makefile](Makefile)）：`make install`、`make install-jlink`、`make app`（`pyinstaller packaging/live_debug.spec`）、`make desktop`、`make uninstall-desktop`
-  - 本机验证环境：`/home/oxide/anaconda3/bin/python3`（无头测试需加 `QT_QPA_PLATFORM=offscreen`）
-  - 持久化配置版本：`build_initial_config()` 使用 `cfg_version=7`（含主题、采样与 `bg_*` 桌面背景及窗口画布透明度设置）
+- 仓库位于 `/home/oxide/live_debug_app`，远端为 [Oxideeee/LiveDebug](https://github.com/Oxideeee/LiveDebug)。当前在 `feature/rust-qml` 准备合并。
+- v1.0.0 为独立 Rust + Qt Quick 6.9 + C++17 应用，版本源为 [desktop/Cargo.toml](desktop/Cargo.toml)。入口见 [main.rs](desktop/src/main.rs)、[Main.qml](desktop/src/Main.qml) 与 [view.cpp](desktop/src/view.cpp)。
+- 正式支持 Linux x86_64。Windows 和 macOS 仍处于源码实验阶段，暂无安装包及硬件验证。
+- 在仓库根目录执行 `make build`、`./desktop/run.sh`。离线验证从 `make test`、`make clippy` 开始，完整门禁见 [AGENTS.md](AGENTS.md) 第 3.5 节。安装与打包见[中文说明](README_zh.md)。
+- Python/PySide6 v0.2.2 已从当前树移除，完整备份见附注标签 [v0.2.2-python](https://github.com/Oxideeee/LiveDebug/tree/v0.2.2-python)（`a945912`）。历史章节中的旧文件请在该标签下查阅。
 
 ---
 
@@ -970,3 +966,11 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
    - 离屏 `--release` 烟测全绿（M2 全 12 项烟测通过，协调者复测 `UserCtl` XY 烟测 `XY rendered: true`）；
    - 独立包：`dist/LiveDebug-0.2.2-linux-x86_64.tar.gz` 在 `env -i` 含空格路径下通过离屏 XY 烟测；
    - 真机回归：`Horco CMSIS-DAP` 原生 v2 Bulk 与 OpenOCD 0.12 + `_ld_p`、`ST-LINK/V2 V2J46S7` 原生 USB Bulk 与 OpenOCD `stlink-dap.cfg` 基准全通过；J-Link `SAM-ICE #29734569` 上轮基线 `2347.6 Hz`。
+
+## v1.0.0 独立化收尾与合并准备（W1/W2）
+
+- W1 清理 Python 应用及旧打包链，将 `code.rs`、`dwarf.rs`、`symbols.rs` 收入 `desktop/src/`。更新器、HTTP 和 MCP 使用 Cargo 包版本，Git 更新检查读取远端 Cargo 清单。桌面入口统一为 `live-debug.desktop`，安装时清理旧入口。
+- W2 同步双语 README、更新日志和协作规范，采用真实 `DISPLAY=:1` 截图 `media/showcase_*.png`，分别展示波形、姿态、主题和 AI 接口。
+- Linux 发行包 `dist/LiveDebug-1.0.0-linux-x86_64.tar.gz`（约 47 MB）已校验 SHA-256，在 `env -i` 和含空格路径下通过离屏 XY 烟测。包内 `udev/` 收录 J-Link、ST-LINK、ARM DAPLink 与 Horco 的普通用户访问规则。
+- W1 本地测试 139 通过、0 失败、8 忽略。Clippy 零警告，带 `probe-rs` 的全目标检查与 release 构建通过。Ubuntu 24.04 / Qt 6.9 CI 模板已存放于 `desktop/ci/ci.yml.example`（因当前推送凭据无 `workflow` 权限，复制到 `.github/workflows/ci.yml` 即可启用），尚未在托管环境运行。
+- **待协调者串行执行** J-Link、DAPLink、ST-LINK 的写入、暂停、复位与 RTT 真机回归并补录结果。当前真机数据仅覆盖只读采样，注入器 999.89 Hz 为离线模拟结果。

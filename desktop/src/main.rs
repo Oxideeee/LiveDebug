@@ -4,9 +4,7 @@ use config::{
     create_directory, cwd_dir, home_dir, import_theme, list_directory_json, load_ui_config, reset_ui_config,
     save_text_file, save_ui_config,
 };
-#[path = "../../native/src/code.rs"]
 mod code;
-#[path = "../../native/src/dwarf.rs"]
 mod dwarf;
 mod fault;
 use fault::diagnose_demo;
@@ -41,7 +39,6 @@ mod updater;
 use updater::{
     poll_update_apply, poll_update_check, start_update_apply, start_update_check, version_summary_json,
 };
-#[path = "../../native/src/symbols.rs"]
 mod symbols;
 mod watch;
 use project::{elf_signature, launch_session, reload_symbols, save_as, save_copy, validate_project};

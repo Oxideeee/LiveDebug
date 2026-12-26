@@ -1,0 +1,33 @@
+name: Desktop CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libgl1-mesa-dev libxcb1-dev libxcb-cursor-dev libxcb-xinerama0-dev libxcb-xkb-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.9.*"
+          cache: true
+      - run: echo "QMAKE=$(command -v qmake)" >> "$GITHUB_ENV"
+      - run: cargo test --locked --manifest-path desktop/Cargo.toml
+      - run: cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+      - run: cargo check --locked --features probe-rs --manifest-path desktop/Cargo.toml --all-targets
+      - run: python3 desktop/install_desktop.py --dry-run

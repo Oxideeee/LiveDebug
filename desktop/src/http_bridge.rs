@@ -817,30 +817,35 @@ mod periodic_tests {
                 json!({"kind":"lqr","K":[-2.]}),
                 json!({"kind":"mlp","model_path":model.0}),
             ] {
-                args.as_object_mut().unwrap().extend(json!({"mode":"write","inputs":["x"],"target":"motor","max":5.,"safe_value":-1.,"duration_s":0.04}).as_object().unwrap().clone());
+                args.as_object_mut().unwrap().extend(json!({"mode":"write","inputs":["x"],"target":"motor","max":5.,"safe_value":-1.,"duration_s":0.1}).as_object().unwrap().clone());
                 cmd(&mut r, "ld_inject_signal", args);
-                sleep(70);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    let safe_written = trace.lock().unwrap().last().is_some_and(|p| p.1 == -1.);
+                    if safe_written {
+                        let list = cmd(&mut r, "ld_inject_signal", json!({"action":"list"}));
+                        if list["injectors"].as_array().unwrap().is_empty() {
+                            break;
+                        }
+                    }
+                    assert!(Instant::now() < deadline, "injector failed to expire safely");
+                    sleep(2);
+                }
                 let points = std::mem::take(&mut *trace.lock().unwrap());
-                assert!(points.len() > 5, "{points:?}");
-                assert_eq!(points.last().unwrap().1, -1.);
-                assert!(
-                    points[2..points.len() - 1]
-                        .iter()
-                        .all(|(_, v)| *v == if running { 4. } else { 5. }),
-                    "{points:?}"
-                );
-                assert!(
-                    cmd(&mut r, "ld_inject_signal", json!({"action":"list"}))["injectors"]
-                        .as_array()
-                        .unwrap()
-                        .is_empty()
-                );
-            }
-            let n = reads.load(Ordering::Relaxed);
-            if running {
-                assert!(n <= 3)
-            } else {
-                assert!(n > 15)
+                let (safe, outputs) = points.split_last().unwrap();
+                assert_eq!(safe.1, -1.);
+                assert!(outputs.len() >= 6, "{points:?}");
+                // Before the first sample the scheduler falls back to direct reads (3 * 2 clamped to 5).
+                let direct = reads.swap(0, Ordering::Relaxed) as usize;
+                if running {
+                    assert!(direct * 5 < outputs.len(), "{direct} reads, {points:?}");
+                    assert!(outputs[..direct].iter().all(|p| p.1 == 5.), "{points:?}");
+                    assert!(outputs[direct..].iter().all(|p| p.1 == 4.), "{points:?}");
+                } else {
+                    // Expiry can fall between the final input read and evaluation.
+                    assert!((outputs.len()..=outputs.len() + 1).contains(&direct));
+                    assert!(outputs.iter().all(|p| p.1 == 5.), "{points:?}");
+                }
             }
         }
     }

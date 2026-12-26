@@ -16,16 +16,16 @@
 ## 2. 验证、联动与及时推送闭环
 
 - **先验后提、简体中文提交**：所有提交说明统一使用简体中文写明改动内容。
-- **不攒未推送更改**：每次开发或修复在本地测试（`QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests` 及必要真机实测）通过后，核对 `git status` 与 `.gitignore`（严格保护 `project/` 与 `*.livedebug` 等本地调试工程），及时提交并推送至 `origin/main`。
+- **不攒未推送更改**：每次开发或修复后，在仓库根目录执行 `cargo test --locked --manifest-path desktop/Cargo.toml`。进入 `desktop/` 后按 §3.5 完成其余验证。全部通过后，核对 `git status` 与 `.gitignore`（严格保护 `project/` 与 `*.livedebug` 等本地调试工程），及时按分工提交并推送至对应远端分支。
 - **推送前自检**：执行 `git log -1 --format=full` 核对主作者与署名；安装/用法/系统适配/贡献者变化同步 [README.md](README.md) 与 [README_zh.md](README_zh.md)，模块/架构/坑位/测试基线变化更新 [HANDOVER.md](HANDOVER.md)。首次有新的 AI 工具参与开发时，同步更新两份根目录 README 的贡献者名单。
 
 ## 3. 多智能体协作规范（协调者与子智能体）
 
-适用于采用「主协调者 + 多个实现子智能体」并行或分波次推进开发（特别是 `feature/rust-qml` 1:1 迁移）的场景：
+适用于采用「主协调者 + 多个实现子智能体」并行或分波次推进开发（v1.0.0 独立桌面应用）的场景：
 
 ### 3.1 角色与职责边界
 - **协调者（Parent / Reviewer）**：
-  - 负责对照 [live_debug/](live_debug/) 原版源码拆分任务、明确文件边界与验收标准、按波次调度子智能体。
+  - 负责依据 [桌面应用入口](desktop/src/main.rs) 与现有模块拆分任务、明确文件边界与验收标准、按波次调度子智能体。
   - 负责逐行审查子智能体产出、解决跨任务合入冲突、执行全量回归与真机实测、决定放行或打回返工，并统一提交与推送。
 - **实现子智能体（Worker）**：
   - 仅在分配的独立 `worktree` 内专注完成自身任务，**不得修改任务范围外的无关代码**，不得自行 `git push` 或合并分支，不得再次派生子智能体。
@@ -47,7 +47,7 @@
 
 ### 3.5 代码规范与五关验收标准
 子智能体实现与协调者验收须同时满足以下五关，缺一不可：
-1. **1:1 行为一致**：逐项对照 `live_debug/` Python 原版逻辑实现，禁止保留假 UI/空壳配置或破坏现有功能与交互习惯。
+1. **1:1 行为一致**：逐项对照 `v0.2.2-python` 标签中的 Python 原版逻辑实现，禁止保留假 UI/空壳配置或破坏现有功能与交互习惯。
 2. **Qt 6.9 / 并发安全**：
    - `ListView` / `Repeater` delegate 内禁止嵌套 `ThemedMenu`（必须提升到列表外部共享，防止析构 `setParentMenu(nullptr)` 段错误）。
    - 暴露给 QML 的栈/C++ 宿主对象必须显式 `QQmlEngine::setObjectOwnership(..., QQmlEngine::CppOwnership)`；不在 UI 主线程同步阻塞 USB/网络 I/O。
@@ -61,4 +61,4 @@
 5. **交付汇报与署名提交**：
    - 子智能体交付时须清晰汇报：① 修改文件与逐项功能对照；② 本地执行的检查/测试命令与实测输出；③ 已知边界或未覆盖项。
    - 审查不达标时，小修由协调者直接补齐，结构性缺失或功能未达标则明确列出缺陷打回返工。
-   - 验收通过后由协调者按第 1 节署名规则（例如子智能体 Codex 编写时附 `Co-authored-by: Codex <noreply@openai.com>`，协调者同步修改时附 `AI-assisted-by: Gemini`）独立提交，迁移期推送至 `origin/feature/rust-qml`（不提前合入 `main`）。
+   - 验收通过后由协调者按第 1 节署名规则（例如子智能体 Codex 编写时附 `Co-authored-by: Codex <noreply@openai.com>`，协调者同步修改时附 `AI-assisted-by: Gemini`）独立提交，在 `feature/rust-qml` 分支工作时推送至 `origin/feature/rust-qml`（不提前合入 `main`）。

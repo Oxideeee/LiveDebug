@@ -1,0 +1,19 @@
+# Linux desktop access for the active local user. Match USB devices and HID transports.
+ACTION=="remove", GOTO="livedebug_end"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", GOTO="livedebug_match"
+SUBSYSTEM!="hidraw", GOTO="livedebug_end"
+
+LABEL="livedebug_match"
+# SEGGER J-Link
+ATTRS{idVendor}=="1366", GOTO="livedebug_access"
+# STMicroelectronics ST-LINK/V2, V2-1 and V3
+ATTRS{idVendor}=="0483", ATTRS{idProduct}=="3748|374b|374d|374e|374f|3752|3753|3754|3755|3757", GOTO="livedebug_access"
+# ARM DAPLink and Horco CMSIS-DAP. Other CMSIS-DAP probes may use vendor-specific IDs.
+ATTRS{idVendor}=="0d28", ATTRS{idProduct}=="0204", GOTO="livedebug_access"
+ATTRS{idVendor}=="faed", ATTRS{idProduct}=="4873", GOTO="livedebug_access"
+GOTO="livedebug_end"
+
+LABEL="livedebug_access"
+# This file runs after 73-seat-late.rules, so request the ACL explicitly.
+MODE="0660", TAG+="uaccess", RUN{builtin}+="uaccess"
+LABEL="livedebug_end"

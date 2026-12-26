@@ -26,7 +26,8 @@ def main():
     data = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
     apps = data / "applications"
     icons = data / "icons/hicolor"
-    entry = apps / "live-debug-rust.desktop"
+    entry = apps / "live-debug.desktop"
+    stale = apps / "live-debug-rust.desktop"
     targets = {
         icons / "256x256/apps/live-debug.png": root / "assets/icon.png",
         icons / "scalable/apps/live-debug.svg": root / "assets/icon.svg",
@@ -34,7 +35,7 @@ def main():
     workdir = str(root).replace("\\", "\\\\")
     content = f"""[Desktop Entry]
 Type=Application
-Name=Live Debug (Rust)
+Name=Live Debug
 GenericName=Embedded Live Debugger
 Exec={exec_quote(launcher)} %f
 Path={workdir}
@@ -52,10 +53,8 @@ StartupNotify=true
         return
     if args.uninstall:
         entry.unlink(missing_ok=True)
-        # The Python launcher shares these icons.
-        if not (apps / "live-debug.desktop").exists():
-            for target in targets:
-                target.unlink(missing_ok=True)
+        for target in targets:
+            target.unlink(missing_ok=True)
     else:
         apps.mkdir(parents=True, exist_ok=True)
         for target, source in targets.items():
@@ -65,6 +64,7 @@ StartupNotify=true
         entry.write_text(content, encoding="utf-8")
         entry.chmod(0o644)
 
+    stale.unlink(missing_ok=True)
     for cmd in (["update-desktop-database", apps], ["gtk-update-icon-cache", "-f", "-t", icons]):
         if cmd[-1].is_dir() and shutil.which(cmd[0]):
             subprocess.run(cmd, check=False)

@@ -25,6 +25,7 @@ rm -rf "$out"
 mkdir -p "$out"/{bin,lib,plugins,qml,assets}
 cp desktop/target/release/livedebug-quick "$out/bin/"
 cp assets/icon.{png,svg} "$out/assets/"
+cp -r desktop/udev "$out/"
 cp LICENSE README{,_zh}.md desktop/install_desktop.py "$out/"
 printf '[Paths]\nPrefix=..\nPlugins=plugins\nQmlImports=qml\n' > "$out/bin/qt.conf"
 
