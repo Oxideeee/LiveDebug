@@ -2,9 +2,11 @@ use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 struct OpenOcdTclClient(BufReader<TcpStream>);
 impl OpenOcdTclClient {
-    fn eval(&mut self, cmd: &str) -> R<String> {
-        let msg=format!("if {{[catch {{{cmd}}} _ld_r]}} {{set _ld_out \"ERR:$_ld_r\"}} else {{set _ld_out \"OK:$_ld_r\"}}\x1a");
-        self.0.get_mut().write_all(msg.as_bytes()).map_err(err)?;
+    fn eval_raw(&mut self, msg: &str) -> R<String> {
+        self.0
+            .get_mut()
+            .write_all(format!("{msg}\x1a").as_bytes())
+            .map_err(err)?;
         let mut buf = vec![];
         self.0
             .by_ref()
@@ -14,11 +16,17 @@ impl OpenOcdTclClient {
         if buf.pop() != Some(26) {
             return Err("OpenOCD TCL 帧未结束".into());
         }
-        let s = std::str::from_utf8(&buf).map_err(err)?.trim();
+        Ok(std::str::from_utf8(&buf).map_err(err)?.trim().to_string())
+    }
+    fn eval(&mut self, cmd: &str) -> R<String> {
+        let msg = format!(
+            "if {{[catch {{{cmd}}} _ld_r]}} {{set _ld_out \"ERR:$_ld_r\"}} else {{set _ld_out \"OK:$_ld_r\"}}"
+        );
+        let s = self.eval_raw(&msg)?;
         if s.starts_with("ERR:") || s.starts_with("Error:") {
-            return Err(s.into());
+            return Err(s);
         }
-        Ok(s.strip_prefix("OK:").unwrap_or(s).trim().to_string())
+        Ok(s.strip_prefix("OK:").unwrap_or(&s).trim().to_string())
     }
 }
 fn parse(text: &str, width: usize, len: usize, md: bool) -> R<Vec<u8>> {
@@ -58,6 +66,7 @@ struct OpenOcdBackend {
     _child: Option<launch::Managed>,
     halted: bool,
     prefix: String,
+    cached_batch_key: Option<(String, Vec<(u32, usize)>)>,
 }
 pub(super) fn connect(s: TcpStream, child: Option<launch::Managed>) -> R<Driver> {
     let mut rpc = OpenOcdTclClient(BufReader::new(s));
@@ -82,6 +91,7 @@ pub(super) fn connect(s: TcpStream, child: Option<launch::Managed>) -> R<Driver>
         prefix,
         _child: child,
         halted: false,
+        cached_batch_key: None,
     }))
 }
 impl Drop for OpenOcdBackend {
@@ -93,11 +103,67 @@ impl Drop for OpenOcdBackend {
 }
 impl Backend for OpenOcdBackend {
     fn batch(&mut self, blocks: &[ReadBlock]) -> R<Option<Vec<Vec<u8>>>> {
-        if blocks.len() < 2
+        if blocks.is_empty()
             || blocks.iter().any(|b| {
                 !crate::watch::is_valid_pointer_addr(b.start) || width(b.start, b.len) != 4
             })
         {
+            return Ok(None);
+        }
+        // Cache compiled Jim Tcl proc `_ld_p` when all blocks fit in one frame (matches Python).
+        if blocks.len() <= 64 {
+            let layout_key = (
+                self.prefix.clone(),
+                blocks.iter().map(|b| (b.start, b.len / 4)).collect(),
+            );
+            let joined = blocks
+                .iter()
+                .map(|b| {
+                    format!(
+                        "[{}read_memory 0x{:x} 32 {}]",
+                        self.prefix,
+                        b.start,
+                        b.len / 4
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("|");
+            let cached_res = (|| -> R<Option<Vec<Vec<u8>>>> {
+                if self.cached_batch_key.as_ref() != Some(&layout_key) {
+                    let proc_def = format!(
+                        "proc _ld_p {{}} {{if {{[catch {{set _r \"{joined}\"}} _e]}} {{return \"ERR:$_e\"}}; return \"OK:$_r\"}}"
+                    );
+                    self.rpc.eval(&proc_def)?;
+                    self.cached_batch_key = Some(layout_key);
+                }
+                let raw = self.rpc.eval_raw("_ld_p")?;
+                if raw.starts_with("ERR:") || raw.starts_with("Error:") {
+                    return Err(raw);
+                }
+                let body = raw.strip_prefix("OK:").unwrap_or(&raw).trim();
+                let parts: Vec<_> = body.split('|').collect();
+                if parts.len() != blocks.len() {
+                    return Ok(None);
+                }
+                let mut data = Vec::with_capacity(blocks.len());
+                for (part, b) in parts.into_iter().zip(blocks) {
+                    data.push(parse(part, 4, b.len, false)?);
+                }
+                Ok(Some(data))
+            })();
+            match cached_res {
+                Ok(Some(v)) => return Ok(Some(v)),
+                Ok(None) => self.cached_batch_key = None,
+                Err(e) if e.starts_with("ERR:") || e.starts_with("Error:") => {
+                    self.cached_batch_key = None;
+                }
+                Err(e) => {
+                    self.cached_batch_key = None;
+                    return Err(e);
+                }
+            }
+        }
+        if blocks.len() < 2 {
             return Ok(None);
         }
         let mut data = vec![];

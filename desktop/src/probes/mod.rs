@@ -2,6 +2,8 @@
 //! multi:gdb:a:3333|openocd:b:6666 (ordered fallback), or
 //! multi:0x20000000-0x2000ffff@gdb:a:3333;*@openocd:b:6666.
 //! Ranges are inclusive. Core operations use the default or first probe.
+#[cfg(target_os = "linux")]
+mod cmsis_dap;
 mod discovery;
 mod gdb;
 mod launch;
@@ -81,6 +83,9 @@ pub(crate) trait Backend {
         }
         Ok(out)
     }
+    fn coalesce_limits(&self) -> (u32, usize) {
+        (64, 256)
+    }
     fn batch(&mut self, _: &[ReadBlock]) -> R<Option<Vec<Vec<u8>>>> {
         Ok(None)
     }
@@ -98,6 +103,10 @@ struct LiveSampler {
 impl Sampler for LiveSampler {
     fn poll(&mut self, _: f64, _: f64, _: f64) -> R<Samples> {
         self.slot.poll_into(&mut self.plan);
+        let limits = self.driver.coalesce_limits();
+        if self.plan.coalesce_limits() != limits {
+            self.plan.set_coalesce_limits(limits.0, limits.1);
+        }
         let batch = self.driver.batch(self.plan.hss_blocks())?;
         let mut pending = batch.into_iter().flatten();
         self.plan

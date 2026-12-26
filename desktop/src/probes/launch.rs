@@ -166,14 +166,16 @@ pub(super) struct Tools {
     pub paths: Vec<PathBuf>,
     pub programmer: Option<PathBuf>,
     pub scripts: Option<PathBuf>,
+    pub bundled_scripts: Vec<(PathBuf, PathBuf)>,
 }
 impl Tools {
     pub fn system() -> Self {
-        let mut paths: Vec<_> =
-            env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+        let mut paths = Vec::new();
+        let mut bundled_scripts = Vec::new();
         let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
-        paths.push(home.join(".cargo/bin"));
         let mut programmer = env::var_os("STM32_CUBEPROG_BIN").map(PathBuf::from);
+        // Prefer STM32CubeIDE bundled OpenOCD (0.12+) and paired ST scripts before PATH
+        // (/usr/bin/openocd 0.11 rejects 2-byte CMSIS-DAP v2 capability responses).
         for base in [
             PathBuf::from("/opt/st"),
             "/opt".into(),
@@ -189,21 +191,40 @@ impl Tools {
                     .to_lowercase()
                     .starts_with("stm32cubeide")
             }) {
-                for plugin in dirs(&ide.join("plugins")) {
+                let plugins = dirs(&ide.join("plugins"));
+                let st_scripts = plugins
+                    .iter()
+                    .filter(|p| p.to_string_lossy().contains(".mcu.debug.openocd_"))
+                    .chain(
+                        plugins
+                            .iter()
+                            .filter(|p| p.to_string_lossy().contains(".debug.openocd_")),
+                    )
+                    .map(|p| p.join("resources/openocd/st_scripts"))
+                    .find(|p| p.join("interface/cmsis-dap.cfg").is_file() || p.is_dir());
+                for plugin in plugins {
                     let name = plugin.to_string_lossy();
                     let bin = plugin.join("tools/bin");
                     if name.contains(".cubeprogrammer.") && bin.is_dir() {
                         programmer.get_or_insert(bin);
-                    } else if name.contains(".openocd.") || name.contains(".stlink-gdb-server.") {
-                        paths.push(bin)
+                    } else if name.contains(".openocd.") {
+                        if let Some(s) = &st_scripts {
+                            bundled_scripts.push((bin.clone(), s.clone()));
+                        }
+                        paths.push(bin);
+                    } else if name.contains(".stlink-gdb-server.") {
+                        paths.push(bin);
                     }
                 }
             }
         }
+        paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+        paths.push(home.join(".cargo/bin"));
         Self {
             paths,
             programmer,
             scripts: env::var_os("OPENOCD_SCRIPTS").map(PathBuf::from),
+            bundled_scripts,
         }
     }
     pub fn find(&self, name: &str, override_path: Option<PathBuf>) -> R<PathBuf> {
@@ -219,19 +240,29 @@ impl Tools {
         path.filter(|p| p.is_file())
             .ok_or_else(|| format!("未找到 {name}，请安装并加入 PATH 或配置工具路径"))
     }
-    fn scripts(&self, bin: &Path) -> Option<PathBuf> {
+    pub(super) fn scripts(&self, bin: &Path) -> Option<PathBuf> {
+        if let Some(s) = self.scripts.as_ref().filter(|p| p.is_dir()) {
+            return Some(s.clone());
+        }
+        if let Some(bin_dir) = bin.parent() {
+            if let Some((_, s)) = self
+                .bundled_scripts
+                .iter()
+                .find(|(d, s)| d == bin_dir && s.is_dir())
+            {
+                return Some(s.clone());
+            }
+        }
         let base = bin.parent()?.parent()?;
-        self.scripts
-            .clone()
-            .into_iter()
-            .chain([
-                base.join("openocd/scripts"),
-                base.join("share/openocd/scripts"),
-                base.join("scripts"),
-                "/usr/share/openocd/scripts".into(),
-                "/usr/local/share/openocd/scripts".into(),
-            ])
-            .find(|p| p.is_dir())
+        [
+            base.join("openocd/scripts"),
+            base.join("share/openocd/scripts"),
+            base.join("scripts"),
+            "/usr/share/openocd/scripts".into(),
+            "/usr/local/share/openocd/scripts".into(),
+        ]
+        .into_iter()
+        .find(|p| p.is_dir())
     }
 }
 fn port() -> R<u16> {
@@ -349,39 +380,62 @@ fn launch(
             };
             let mut errors = vec![];
             for interface in interfaces {
-                check_startup(startup)?;
-                let mut cmd = Command::new(&bin);
-                let p = port()?;
-                if let Some(path) = &scripts {
-                    cmd.arg("-s").arg(path);
-                }
-                cmd.args([
-                    "-c",
-                    &format!("set AP_NUM 0; set CLOCK_FREQ {speed}"),
-                    "-c",
-                    &format!("tcl_port {p}; gdb_port disabled; telnet_port disabled"),
-                    "-f",
-                    interface,
-                ]);
-                let transport = match interface {
-                    "interface/stlink.cfg" => "hla_swd",
-                    "interface/stlink-dap.cfg" => "dapdirect_swd",
-                    _ => "swd",
+                let backend_modes: &[Option<&str>] = if interface == "interface/cmsis-dap.cfg" {
+                    &[Some("usb_bulk"), None]
+                } else {
+                    &[None]
                 };
-                cmd.args(["-c", &format!("transport select {transport}")]);
-                if !target.is_empty() && !target.ends_with(".cfg") {
-                    if !target
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
-                    {
-                        return Err("OpenOCD 序列号无效".into());
+                for backend_opt in backend_modes {
+                    check_startup(startup)?;
+                    let mut cmd = Command::new(&bin);
+                    let p = port()?;
+                    if let Some(path) = &scripts {
+                        cmd.arg("-s").arg(path);
                     }
-                    cmd.args(["-c", &format!("adapter serial {target}")]);
-                }
-                cmd.args(["-f", &cfg, "-c", &format!("adapter speed {speed}; init")]);
-                match Managed::spawn(&mut cmd)?.connect(p, true, startup) {
-                    Ok(d) => return Ok(d),
-                    Err(e) => errors.push(e),
+                    cmd.args([
+                        "-c",
+                        &format!("set AP_NUM 0; set CLOCK_FREQ {speed}"),
+                        "-c",
+                        &format!("tcl_port {p}; gdb_port disabled; telnet_port disabled"),
+                        "-f",
+                        interface,
+                    ]);
+                    if let Some(mode) = backend_opt {
+                        cmd.args(["-c", &format!("cmsis_dap_backend {mode}")]);
+                    }
+                    let transport = match interface {
+                        "interface/stlink.cfg" => "hla_swd",
+                        "interface/stlink-dap.cfg" => "dapdirect_swd",
+                        _ => "swd",
+                    };
+                    cmd.args(["-c", &format!("transport select {transport}")]);
+                    if !target.is_empty() && !target.ends_with(".cfg") {
+                        if !target
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+                        {
+                            return Err("OpenOCD 序列号无效".into());
+                        }
+                        cmd.args(["-c", &format!("adapter serial {target}")]);
+                    }
+                    cmd.args(["-f", &cfg, "-c", &format!("adapter speed {speed}; init")]);
+                    match Managed::spawn(&mut cmd)?.connect(p, true, startup) {
+                        Ok(d) => return Ok(d),
+                        Err(e) => {
+                            let hint = if e.contains("SWD not supported") {
+                                "（OpenOCD 0.11 不兼容 2 字节 CMSIS-DAP v2 能力字节，请安装 STM32CubeIDE 或 OpenOCD 0.12+）"
+                            } else {
+                                ""
+                            };
+                            let unsupported_flag = backend_opt.is_some()
+                                && (e.contains("cmsis_dap_backend")
+                                    || e.contains("invalid command"));
+                            errors.push(format!("{e}{hint}"));
+                            if !unsupported_flag {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             return Err(errors.join("\n"));
@@ -421,6 +475,13 @@ pub(super) fn open(
     startup: &Startup,
 ) -> R<Driver> {
     let mut errors = vec![];
+    #[cfg(target_os = "linux")]
+    if kind == "cmsis-dap" {
+        match super::cmsis_dap::open(target, device, speed) {
+            Ok(d) => return Ok(d),
+            Err(e) => errors.push(format!("cmsis-dap-v2 · {e}")),
+        }
+    }
     #[cfg(feature = "probe-rs")]
     if matches!(kind, "stlink" | "cmsis-dap" | "probe-rs") {
         match super::native::open(kind, target, device, speed) {
@@ -431,7 +492,7 @@ pub(super) fn open(
     let tools = Tools::system();
     let order: &[&str] = match kind {
         "stlink" => &["ST-LINK_gdbserver", "probe-rs", "openocd"],
-        "cmsis-dap" => &["probe-rs", "openocd"],
+        "cmsis-dap" => &["probe-rs", "openocd", "pyocd"],
         _ => &[kind],
     };
     for tool in order {

@@ -922,7 +922,25 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
    - **方案 A · 探针线程直写注入与回放文案统一**：
      - 界面用户可见「时光机」文案统一调整为「回放」（底栏 `⏱ 回放` 与波形右键菜单）。
      - 针对实机云台调试发现的「Qt UI 线程调度 + 无界 FIFO 导致 `ld_inject_signal` 经 J-Link 写入出现 10–20 ms 离散台阶、在高带宽窄步长 TD（如 `h = 0.0015 s`）+ 高 `Kd` 下诱发锯齿力矩震荡」问题，新增 `desktop/src/stream/injection.rs` 将实机 `write` 注入彻底迁出 Qt 线程、直接由 Rust 探针工作线程 `stream.rs` 到期瞬间实时求值直写（`write` 默认 `1000 Hz`、上限 `2000 Hz`，未开采样也可独立运行，停核暂停、急停/到期/断连同线程写回安全值，零 FIFO 堆积），并暴露 `actual_write_hz / p95_dt_ms / max_dt_ms / late_count / write_count` 遥测至 `ld_get_state`、`ld_inject_signal(action:"list")`、日志与 AI 提示词；同时注明 USB Full-Speed 探针约 ~1 ms 物理帧粒度边界（极窄 TD 精度验收建议配合板端连续波形或放宽滤波步长）。
+   - **CMSIS-DAP v2 / DAPLink 原生高速后端与 OpenOCD 0.12 修复**：
+     - **定位的 3 处实机根因**：① 系统 `/usr/bin/openocd`（`0.11.0`）不兼容 `Horco CMSIS-DAP` 返回的 2 字节 `DAP_Info(CAPS)`（`13 01`），报 `Error: CMSIS-DAP: SWD not supported`，而 `launch.rs` 此前将 CubeIDE `0.12+` 排在 `PATH` 之后且未配对 `st_scripts`；② CubeIDE `plugins/` 下逆序排序导致 `.mpu.debug.openocd_` 遮蔽 `.mcu.debug.openocd_`（前者缺少 `interface/cmsis-dap.cfg`）；③ `tcl.rs` 缺少 Python 版编译态 Jim Tcl `_ld_p` 批量缓存过程，`launch.rs` 也未显式传入 `cmsis_dap_backend usb_bulk`（防止回退至约慢 16× 的 HID）。
+     - **零依赖原生 Linux 后端**：新增 `desktop/src/probes/cmsis_dap.rs`（`usbdevfs` + `DAP_Transfer` 打包 + `1 KiB` CoreSight `AP.TAR` 自动换行保护 + `USBDEVFS_SUBMITURB`/`REAPURBNDELAY` + `poll(POLLOUT)` 异步流水线，按 `PacketCount`/`PacketSize` 动态并发且绝不触碰 CDC/MSC 接口），并支持 `VID:PID[:SN]` / 序列号 / 留空自动选择；`Backend::coalesce_limits()` 接入 `watch.rs` 的 `Plan::set_coalesce_limits`，使原生 CMSIS-DAP v2 采用 `(4, 256)` 仅合并相邻字（避免无谓读 64B 空洞间隙），而 OpenOCD/J-Link/GDB 保持 `(64, 256)`。
+     - **OpenOCD 回退链加固**：`launch.rs` 优先选择 CubeIDE `0.12+` 与含 `interface/cmsis-dap.cfg` 的 `.mcu.debug.openocd_/*/resources/openocd/st_scripts`，对 `cmsis-dap` 显式优先 `cmsis_dap_backend usb_bulk`（旧版不支持时自动去掉重试），补齐 `pyocd` 兜底与 `0.11` 报错中文提示；`tcl.rs` 补齐 `_ld_p` 过程缓存与异常回退；`cmsis-dap` 驱动优先级调整为 Linux 原生 v2 Bulk → `probe-rs`（编译启用时）→ OpenOCD `0.12+` → `pyocd`。
+     - **实机只读基准（`Horco CMSIS-DAP` `faed:4873` SN `d5671773` + `STM32F407IG` / `HeavyEngineer_Gimbal`，`DBGMCU_IDCODE = 0x101f6413`，零停核/零写入）**：
+
+       | 场景 | 修复前默认 (`openocd` 0.11) | CubeIDE OpenOCD 0.12 (`usb_bulk` + `_ld_p`) | 原生 Rust `cmsis_dap.rs` (v2 Bulk + URB 流水线) | 相对 OpenOCD 0.12 提升 |
+       | --- | ---: | ---: | ---: | ---: |
+       | `1ch (4B)` | 失败（`SWD not supported`） | `8,343.7 Hz` (`0.120 ms`) | **`11,453.2 Hz`** (`0.087 ms`) | **+37%** |
+       | `4ch contig (16B)` | 失败 | `6,532.1 Hz` (`0.153 ms`) | **`9,430.1 Hz`** (`0.106 ms`) | **+44%** |
+       | `16ch contig (64B)` | 失败 | `3,473.4 Hz` (`0.288 ms`) | **`3,879.5 Hz`** (`0.258 ms`) | **+12%** |
+       | `64ch contig (256B)` | 失败 | `1,670.2 Hz` (`0.599 ms`) | **`1,702.7 Hz`** (`0.587 ms`) | **+2%** |
+       | `4ch dispersed` | 失败 | `2,289.8 Hz` (`0.437 ms`) | **`6,410.4 Hz`** (`0.156 ms`) | **2.8×** |
+       | `10ch dispersed` | 失败 | — | **`3,345.2 Hz`** (`0.299 ms`) | — |
+       | `16ch dispersed` | 失败 | `629.8 Hz` (`1.588 ms`) | **`2,457.5 Hz`** (`0.407 ms`) | **3.9×** |
+       | `64ch dispersed` | 失败 | — | **`750.4 Hz`** (`1.333 ms`) | — |
+
+     - **端到端验证与已知边界**：只读 Flash 校验了 8/16/32 位窄读、非对齐多包读与跨 `1 KiB` 边界读；`discover_probes()` 正确识别 `Horco CMSIS-DAP`；`Recording::connect_in_place("cmsis-dap:", ...)` 4 路离散通道实测 **`3,996.8 Hz`**，`uwTick` 单调递增、`f0 = 0x20020000` 校验一致，退出后无残留 `openocd` 进程。Windows/macOS 仍依赖 `probe-rs` / OpenOCD `0.12+`；DAPLink 实机写内存、停核/复位与 RTT 尚未单独实测。
 4. **最新全量验证基线**：
-   - `cargo test --locked`：**131 通过，0 失败，4 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets` 与 `cargo build --release --locked` 全通过；
-   - 离屏 `--release` 烟测全绿（空白工程含 7 项真实鼠标长按拖放、4 窗口抽屉位置、日志/提示词/目录记忆、XY、Theme、AI 影子通道）；
-   - 真机回归（J-Link `SAM-ICE #29734569` + `STM32F407IG` / `HeavyEngineer_Gimbal.elf`）：`real_hardware_readonly_smoke` 通过，SWD 采样率 **2347.6 Hz**，10 kHz 循环最大 UI 帧耗时 **0.039 ms**，退出后零残留探针进程。
+   - `cargo test --locked`：**135 通过，0 失败，6 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets`、`cargo build --release --locked` 与 `git diff --check` 全通过；
+   - 离屏 `--release` 烟测全绿（`UserCtl` XY 烟测 `XY rendered: true`；其余 P1–P4 基线含 7 项真实鼠标长按拖放、4 窗口抽屉位置、日志/提示词/目录记忆、Theme、AI 影子通道）；
+   - 真机回归：`Horco CMSIS-DAP` 原生 v2 Bulk 与 OpenOCD 0.12 + `_ld_p` 基准全通过；J-Link `SAM-ICE #29734569` 未改动 `jlink.rs`（上轮基线 `2347.6 Hz`）。

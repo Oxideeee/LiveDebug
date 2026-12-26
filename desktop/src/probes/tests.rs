@@ -185,18 +185,23 @@ fn tcl(s: TcpStream) -> Vec<String> {
         }
         assert_eq!(frame.pop(), Some(26));
         let text = String::from_utf8(frame).unwrap();
-        let cmd = text
-            .strip_prefix("if {[catch {")
-            .unwrap()
-            .split_once("} _ld_r]")
-            .unwrap()
-            .0;
+        let cmd = if text == "_ld_p" {
+            text.as_str()
+        } else {
+            text.strip_prefix("if {[catch {")
+                .unwrap()
+                .split_once("} _ld_r]")
+                .unwrap()
+                .0
+        };
         log.push(cmd.to_string());
-        let reply = if cmd.starts_with("set _ld_batch") {
+        let reply = if cmd.starts_with("proc _ld_p") {
             assert!(
                 cmd.contains("read_memory 0x20000000 32 1")
                     && cmd.contains("read_memory 0x20000200 32 1")
             );
+            "OK:"
+        } else if cmd == "_ld_p" || cmd.starts_with("set _ld_batch") {
             "OK:42|0x7"
         } else if cmd.starts_with("read_memory 0xe000edf0") {
             "OK:0x30000"
@@ -252,6 +257,8 @@ fn openocd_recording_batch_legacy_and_control() {
     r.disconnect_in_place();
     let log = worker.join().unwrap();
     for c in [
+        "proc _ld_p",
+        "_ld_p",
         "halt",
         "resume",
         "reset run",
@@ -261,7 +268,10 @@ fn openocd_recording_batch_legacy_and_control() {
         "mww 0x20000004 0x11",
         "read_memory 0xe000edf8 32 1",
     ] {
-        assert!(log.iter().any(|v| v == c), "{c} {log:?}")
+        assert!(
+            log.iter().any(|v| v == c || (c == "proc _ld_p" && v.starts_with(c))),
+            "{c} {log:?}"
+        )
     }
 }
 #[test]
@@ -529,4 +539,81 @@ fn idle_attach_error_visible_without_starting_sampling() {
     assert!(r.probe_startup().contains("gdb"));
     r.disconnect_in_place();
     worker.join().unwrap();
+}
+
+#[test]
+fn tools_prefer_cubeide_openocd_and_pair_st_scripts() {
+    let tools = launch::Tools::system();
+    if let Ok(ocd) = tools.find("openocd", None) {
+        let s = tools.scripts(&ocd);
+        if ocd.to_string_lossy().contains("stm32cubeide") {
+            assert!(
+                s.as_ref().is_some_and(|p| {
+                    p.to_string_lossy().contains(".mcu.debug.openocd_")
+                        && p.to_string_lossy().contains("st_scripts")
+                        && p.join("interface/cmsis-dap.cfg").is_file()
+                }),
+                "CubeIDE OpenOCD 必须配对含 interface/cmsis-dap.cfg 的 mcu st_scripts: ocd={ocd:?}, scripts={s:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "需要连接真实 CMSIS-DAP 探针与运行中 STM32F407IG 目标板（验证 OpenOCD 0.12 修复与 _ld_p 性能）"]
+fn live_openocd_cmsis_dap_readonly_benchmark() {
+    let tools = launch::Tools::system();
+    let ocd = tools.find("openocd", None).expect("未找到 openocd");
+    let scripts = tools.scripts(&ocd);
+    println!("openocd = {ocd:?}, scripts = {scripts:?}");
+    let startup = Startup::default();
+    let mut d = launch::open(
+        "openocd",
+        "interface/cmsis-dap.cfg+target/stm32f4x.cfg",
+        "STM32F407IG",
+        4000,
+        &startup.clone(),
+    )
+    .expect("OpenOCD CMSIS-DAP 连接失败");
+    let idcode = d.word(0xE004_2000).expect("读取 DBGMCU_IDCODE 失败");
+    println!("DBGMCU_IDCODE = 0x{idcode:08x}");
+    let tick0 = d.word(0x2000_0994).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    let tick1 = d.word(0x2000_0994).unwrap();
+    println!("uwTick: {tick0} -> {tick1} (delta={})", tick1.wrapping_sub(tick0));
+    assert!(tick1.wrapping_sub(tick0) >= 5);
+    let blk = |start, words: usize| ReadBlock {
+        start,
+        len: words * 4,
+        members: vec![],
+    };
+    for (label, blocks) in [
+        ("1ch (4B)", vec![blk(0x2000_0994, 1)]),
+        ("4ch contig (16B)", vec![blk(0x2000_0990, 4)]),
+        ("16ch contig (64B)", vec![blk(0x2000_0980, 16)]),
+        ("64ch contig (256B)", vec![blk(0x2000_0900, 64)]),
+        (
+            "4ch dispersed",
+            (0..4).map(|i| blk(0x2000_0900 + i * 0x40, 1)).collect(),
+        ),
+        (
+            "16ch dispersed",
+            (0..16).map(|i| blk(0x2000_0900 + i * 0x40, 1)).collect(),
+        ),
+    ] {
+        let _ = d.batch(&blocks).unwrap().unwrap();
+        let n = 200usize;
+        let t0 = Instant::now();
+        for _ in 0..n {
+            assert_eq!(d.batch(&blocks).unwrap().unwrap().len(), blocks.len());
+        }
+        let dt = t0.elapsed().as_secs_f64();
+        println!(
+            "{label:<20} {:9.1} Hz  ({:.3} ms/poll)",
+            n as f64 / dt,
+            dt * 1000.0 / n as f64
+        );
+    }
+    drop(d);
+    println!("OpenOCD disconnected cleanly");
 }

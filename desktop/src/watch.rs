@@ -19,6 +19,8 @@ pub struct Plan {
     pub device: String,
     pub regions: Vec<Region>,
     pub names: Vec<String>,
+    coalesce_gap: u32,
+    coalesce_span: u32,
     cached_blocks: Vec<ReadBlock>,
     scratch: Vec<u8>,
 }
@@ -100,6 +102,8 @@ impl Plan {
             device,
             regions: vec![],
             names: vec![],
+            coalesce_gap: 64,
+            coalesce_span: 256,
             cached_blocks: vec![],
             scratch: vec![],
         };
@@ -215,8 +219,17 @@ impl Plan {
         plan.rebuild_blocks();
         Ok(plan)
     }
+    pub fn coalesce_limits(&self) -> (u32, usize) {
+        (self.coalesce_gap, self.coalesce_span as usize)
+    }
+    pub fn set_coalesce_limits(&mut self, max_gap: u32, max_span: usize) {
+        self.coalesce_gap = max_gap;
+        self.coalesce_span = max_span.max(4) as u32;
+        self.rebuild_blocks();
+    }
     pub fn rebuild_blocks(&mut self) {
-        self.cached_blocks = coalesce_read_blocks(&self.regions, 64, 256);
+        self.cached_blocks =
+            coalesce_read_blocks(&self.regions, self.coalesce_gap, self.coalesce_span);
         let max_len = self.cached_blocks.iter().map(|b| b.len).max().unwrap_or(0);
         if self.scratch.len() < max_len {
             self.scratch.resize(max_len, 0);
@@ -260,7 +273,7 @@ impl Plan {
         if !self.cached_blocks.is_empty() {
             return self.cached_blocks.len() as u32;
         }
-        coalesce_read_blocks(&self.regions, 64, 256).len() as u32
+        coalesce_read_blocks(&self.regions, self.coalesce_gap, self.coalesce_span).len() as u32
     }
     #[cfg(feature = "probe-rs")]
     fn push(
@@ -580,6 +593,8 @@ impl Plan {
             device,
             regions: vec![],
             names: vec![],
+            coalesce_gap: 64,
+            coalesce_span: 256,
             cached_blocks: vec![],
             scratch: vec![],
         };
