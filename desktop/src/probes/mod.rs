@@ -9,6 +9,8 @@ mod gdb;
 mod launch;
 #[cfg(feature = "probe-rs")]
 mod native;
+#[cfg(target_os = "linux")]
+mod stlink;
 mod tcl;
 #[cfg(test)]
 mod tests;

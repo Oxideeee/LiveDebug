@@ -617,3 +617,41 @@ fn live_openocd_cmsis_dap_readonly_benchmark() {
     drop(d);
     println!("OpenOCD disconnected cleanly");
 }
+
+#[test]
+#[ignore = "需要连接真实 ST-Link 探针与运行中 STM32F407IG 目标板（验证 OpenOCD stlink-dap.cfg 优先修复）"]
+fn live_openocd_stlink_readonly_benchmark() {
+    let startup = Startup::default();
+    let mut d = launch::open("openocd", "target/stm32f4x.cfg", "STM32F407IG", 4000, &startup.clone())
+        .or_else(|_| {
+            launch::open(
+                "openocd",
+                "interface/stlink-dap.cfg+target/stm32f4x.cfg",
+                "STM32F407IG",
+                4000,
+                &startup.clone(),
+            )
+        })
+        .expect("OpenOCD ST-Link 连接失败");
+    let idcode = d.word(0xE004_2000).expect("读取 DBGMCU_IDCODE 失败");
+    println!("OpenOCD ST-Link DBGMCU_IDCODE = 0x{idcode:08x}");
+    let blk = |start, words: usize| ReadBlock {
+        start,
+        len: words * 4,
+        members: vec![],
+    };
+    let blocks = vec![blk(0x2000_0994, 1)];
+    let _ = d.batch(&blocks).unwrap().unwrap();
+    let n = 150usize;
+    let t0 = Instant::now();
+    for _ in 0..n {
+        assert_eq!(d.batch(&blocks).unwrap().unwrap().len(), 1);
+    }
+    let dt = t0.elapsed().as_secs_f64();
+    println!(
+        "OpenOCD stlink-dap 1ch: {:.1} Hz ({:.3} ms/poll)",
+        n as f64 / dt,
+        dt * 1000.0 / n as f64
+    );
+    drop(d);
+}

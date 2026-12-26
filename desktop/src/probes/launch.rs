@@ -305,7 +305,7 @@ fn launch(
             if let Some(cp) = &tools.programmer {
                 cmd.arg("-cp").arg(cp);
             }
-            if !target.is_empty() {
+            if target.len() >= 4 {
                 cmd.args(["-i", target]);
             }
         }
@@ -369,7 +369,8 @@ fn launch(
                 vec![i]
             } else {
                 match kind {
-                    "stlink" => vec!["interface/stlink.cfg", "interface/stlink-dap.cfg"],
+                    // Prefer modern dapdirect_swd first: ST CubeIDE OpenOCD 0.12's hla_swd recurses on stlink.cfg.
+                    "stlink" => vec!["interface/stlink-dap.cfg", "interface/stlink.cfg"],
                     "cmsis-dap" => vec!["interface/cmsis-dap.cfg"],
                     _ => vec![
                         "interface/cmsis-dap.cfg",
@@ -480,6 +481,11 @@ pub(super) fn open(
         match super::cmsis_dap::open(target, device, speed) {
             Ok(d) => return Ok(d),
             Err(e) => errors.push(format!("cmsis-dap-v2 · {e}")),
+        }
+    } else if kind == "stlink" {
+        match super::stlink::open(target, device, speed) {
+            Ok(d) => return Ok(d),
+            Err(e) => errors.push(format!("stlink-usb · {e}")),
         }
     }
     #[cfg(feature = "probe-rs")]

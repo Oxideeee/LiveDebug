@@ -940,7 +940,23 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
        | `64ch dispersed` | 失败 | — | **`750.4 Hz`** (`1.333 ms`) | — |
 
      - **端到端验证与已知边界**：只读 Flash 校验了 8/16/32 位窄读、非对齐多包读与跨 `1 KiB` 边界读；`discover_probes()` 正确识别 `Horco CMSIS-DAP`；`Recording::connect_in_place("cmsis-dap:", ...)` 4 路离散通道实测 **`3,996.8 Hz`**，`uwTick` 单调递增、`f0 = 0x20020000` 校验一致，退出后无残留 `openocd` 进程。Windows/macOS 仍依赖 `probe-rs` / OpenOCD `0.12+`；DAPLink 实机写内存、停核/复位与 RTT 尚未单独实测。
+   - **ST-Link V2/V2-1/V3 原生高速后端与 OpenOCD 回退链修复**：
+     - **定位的 3 处实机坑位**：① STM32CubeIDE OpenOCD `0.12` 中 `interface/stlink.cfg`（`hla_swd`）会与 `target/swj-dp.tcl` 发生 `swj_newdap` ↔ `hla newtap` 无限递归崩溃，而 `launch.rs` 此前将其排在 `stlink-dap.cfg` 之前；② ST-LINK/V2（实测 `0483:3748` `V2J46S7`）空闲态上报 `MODE_MASS (0x01)`，若发送 `0xF9` 退出命令会使 USB 端点挂起直至 USB 复位；同时 `READMEM_8BIT` 读 1 字节时返回 2 字节（首字节有效），短伪造序列号（如 `'w'`）不可传给 `ST-LINK_gdbserver -i`；③ `ST-LINK_gdbserver` 走 TCP+RSP 十六进制编解码开销大，且默认 `(64, 256)` 合并阈值在 ST-Link V2 上会因空洞读显著拖慢离散变量。
+     - **零依赖原生 Linux 后端**：新增 `desktop/src/probes/stlink.rs`（`usbdevfs` 同步 Bulk，实测比异步重叠 URB 更快），支持 V2/V2-1/V3 端点自动解析（兼容 V2 OUT `0x02` 与 V2-1/V3 OUT `0x01`，跳过 Trace/CDC/MSC）、V2 `SWDCLK` 分频（`4 MHz`）与 V3 `COM_FREQ`（最高 `24 MHz`）、`READMEM_8BIT` 1 字节兼容、`GET_LAST_RW_STATUS2` 按需/每 16 批校验以及显式读写与控核全校验；实测 `ST-Link V2J46 @ 4 MHz` 合并盈亏平衡点为 **`24 B`**，故 `coalesce_limits()` 设为 `(24, 256)`（`gap=64B` 时单读分离比合并快 79%）。
+     - **驱动回退链**：`launch.rs` 将 `stlink` 顺序调整为 Linux 原生 USB Bulk → `ST-LINK_gdbserver`（跳过 `<4` 字符伪序列号）→ `probe-rs`（编译启用时）→ OpenOCD（改为优先 `interface/stlink-dap.cfg` `dapdirect_swd`，后备 `stlink.cfg`）。
+     - **实机只读基准（`ST-LINK/V2` `0483:3748` `V2J46S7` + `STM32F407IG` / `HeavyEngineer_Gimbal`，`DBGMCU_IDCODE = 0x101f6413`，`4 MHz`，零停核/零写入）**：
+
+       | 场景 | OpenOCD 0.12 (`stlink.cfg` `hla_swd`) | OpenOCD 0.12 (`stlink-dap.cfg`) | 原默认 (`ST-LINK_gdbserver`) | 原生 Rust `stlink.rs` (USB Bulk) | 相对 `ST-LINK_gdbserver` 提升 |
+       | --- | ---: | ---: | ---: | ---: | ---: |
+       | `1ch (4B)` | 无限递归崩溃 | `2,649.6 Hz` (`0.377 ms`) | `3,538.1 Hz` (`0.283 ms`) | **`5,930.0 Hz`** (`0.169 ms`) | **+68%**（相对 OpenOCD **2.24×**） |
+       | `4ch contig (16B)` | 崩溃 | `2,158.6 Hz` (`0.463 ms`) | `2,901.9 Hz` (`0.345 ms`) | **`4,374.4 Hz`** (`0.229 ms`) | **+51%** |
+       | `16ch contig (64B)` | 崩溃 | `1,342.9 Hz` (`0.745 ms`) | `1,474.5 Hz` (`0.678 ms`) | **`1,973.3 Hz`** (`0.507 ms`) | **+34%** |
+       | `64ch contig (256B)` | 崩溃 | `519.1 Hz` (`1.927 ms`) | `553.2 Hz` (`1.808 ms`) | **`611.1 Hz`** (`1.636 ms`) | **+10%** |
+       | `4ch dispersed` | 崩溃 | `716.2 Hz` (`1.396 ms`) | `927.3 Hz` (`1.078 ms`) | **`1,502.7 Hz`** (`0.665 ms`) | **+62%** |
+       | `16ch dispersed` | 崩溃 | `182.3 Hz` (`5.485 ms`) | `229.5 Hz` (`4.357 ms`) | **`373.9 Hz`** (`2.675 ms`) | **+63%** |
+
+     - **端到端验证与已知边界**：只读 Flash 校验了 8/16/32 位窄读、非对齐与跨 `1 KiB` 边界读；`discover_probes()` 正确识别 `STM32 STLink`（短伪造序列号已归一化为空）；`Recording::connect_in_place("stlink:", ...)` 4 路离散通道实测 **`1,490.4 Hz`**（效率 99.2%），`uwTick` 单调递增、`f0 = 0x20020000` 校验一致；OpenOCD `stlink-dap.cfg` 回退实测 `2,694.9 Hz`（`1ch`），退出后无残留探针进程。Windows/macOS 仍依赖 `ST-LINK_gdbserver` / `probe-rs` / OpenOCD `0.12+`；ST-Link V3 实机高速时钟及 ST-Link 写内存/停核/复位/RTT 尚未单独实测。
 4. **最新全量验证基线**：
-   - `cargo test --locked`：**135 通过，0 失败，6 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets`、`cargo build --release --locked` 与 `git diff --check` 全通过；
+   - `cargo test --locked`：**137 通过，0 失败，8 忽略**；`cargo clippy --all-targets -- -D warnings` 零警告；`cargo check --features probe-rs --all-targets`、`cargo build --release --locked` 与 `git diff --check` 全通过；
    - 离屏 `--release` 烟测全绿（`UserCtl` XY 烟测 `XY rendered: true`；其余 P1–P4 基线含 7 项真实鼠标长按拖放、4 窗口抽屉位置、日志/提示词/目录记忆、Theme、AI 影子通道）；
-   - 真机回归：`Horco CMSIS-DAP` 原生 v2 Bulk 与 OpenOCD 0.12 + `_ld_p` 基准全通过；J-Link `SAM-ICE #29734569` 未改动 `jlink.rs`（上轮基线 `2347.6 Hz`）。
+   - 真机回归：`Horco CMSIS-DAP` 原生 v2 Bulk 与 OpenOCD 0.12 + `_ld_p`、`ST-LINK/V2 V2J46S7` 原生 USB Bulk 与 OpenOCD `stlink-dap.cfg` 基准全通过；J-Link `SAM-ICE #29734569` 未改动 `jlink.rs`（上轮基线 `2347.6 Hz`）。
