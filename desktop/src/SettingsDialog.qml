@@ -4,14 +4,16 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import LiveDebug 1.0
 
-// 1:1 replica of Python live_debug/qt_dialogs.py::SettingsDialog (Screenshots 12, 13, 14)
+// Settings stay local until commitDraft succeeds.
 Dialog {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     title: "设置"
     modal: true
     anchors.centerIn: parent
-    width: Math.min(620, (parent?.width || 720) - 32)
-    height: Math.min(548, (parent?.height || 620) - 32)
+    width: Math.min(720, (parent?.width || 720) - 32)
+    height: Math.min(640, (parent?.height || 620) - 32)
     padding: 0
     header: Item { visible: false; height: 0 }
     footer: Item { visible: false; height: 0 }
@@ -90,9 +92,13 @@ Dialog {
     readonly property var fitKeys: ["cover", "contain", "stretch"]
     readonly property var fitLabels: ["填充裁切 (Cover)", "完整适配 (Contain)", "拉伸填充 (Stretch)"]
 
-    function loadDraft() {
-        const c = Theme.config || ({})
-        draftThemeId = String(c.theme_id || Theme.themeId)
+    function loadDraft(c = Theme.config) {
+        themeError = ""
+        draftCustom = (c.custom_themes || []).slice()
+        draftContrast = c.ui_contrast ?? 100
+        draftGlass = c.glass_opacity ?? 92
+        draftPanelAnimMs = c.panel_anim_ms ?? 240
+        draftThemeId = String(c.theme_id || "dark")
         draftUiFont = String(c.ui_font || "Noto Sans CJK SC")
         draftUiFontSize = Number(c.ui_font_size || 10)
         draftLogFontSize = Number(c.log_font_size || 8)
@@ -105,7 +111,7 @@ Dialog {
         draftBgBlur = Number(c.bg_blur ?? 0)
         draftBgOpacity = Number(c.bg_opacity ?? 0.85)
         draftBgDim = Number(c.bg_dim ?? 0.25)
-        draftWinOpacity = Theme.winOpacity
+        draftWinOpacity = c.win_opacity ?? 1
 
         draftSpeedKhz = Number(c.default_speed_khz || 4000)
         draftPollMs = Number(c.default_poll_ms ?? 0.5)
@@ -124,6 +130,10 @@ Dialog {
     function commitDraft() {
         const patch = {
             theme_id: draftThemeId,
+            custom_themes: draftCustom,
+            ui_contrast: draftContrast,
+            glass_opacity: draftGlass,
+            panel_anim_ms: draftPanelAnimMs,
             ui_font: draftUiFont,
             ui_font_size: draftUiFontSize,
             log_font_size: draftLogFontSize,
@@ -155,22 +165,249 @@ Dialog {
             configApplied(parsed.config)
             return true
         }
+        themeError = parsed.error || "保存失败"
         return false
     }
 
-    function splitThemeName(label) {
-        const parts = String(label || "").split("·")
-        return [parts[0]?.trim() || label, parts[1]?.trim() || ""]
+    onAboutToShow: loadDraft()
+
+    property var draftCustom: []
+    property int draftContrast: 100
+    property int draftGlass: 92
+    property int draftPanelAnimMs: 240
+    property string themeError: ""
+    readonly property var choices: Theme.presets.filter(p => p.builtin).concat(draftCustom)
+    readonly property var current: choices.find(p => p.theme_id === draftThemeId) || choices[0]
+    function nextId() {
+        let n = 1
+        while (choices.some(p => p.theme_id === "custom-" + n)) ++n
+        return "custom-" + n
+    }
+    function themeSeeds(p) {
+        const keys = ["theme_id","label","theme","win_bg","plot_bg","head_bg","fg","primary","primary_container"]
+        const result = {builtin: false}
+        for (const key of keys) result[key] = p[key]
+        return result
+    }
+    function putTheme(p) {
+        p = themeSeeds(p)
+        const next = draftCustom.slice()
+        const i = next.findIndex(t => t.theme_id === p.theme_id)
+        if (i < 0) next.push(p)
+        else next[i] = p
+        draftCustom = next
+        draftThemeId = p.theme_id
+        themeError = ""
+        Qt.callLater(revealSelection)
+    }
+    function revealSelection() {
+        if (!visible || !appearance.visible) return
+        const card = cards.itemAt(choices.findIndex(p => p.theme_id === draftThemeId))
+        if (!card) return
+        const view = appearance.contentItem
+        const top = card.y + themeGrid.y
+        if (top < view.contentY) view.contentY = Math.max(0, top - 8)
+        else if (top + card.height > view.contentY + view.height)
+            view.contentY = top + card.height - view.height + 8
+    }
+    function removeTheme(id) {
+        if (draftThemeId === id) draftThemeId = "dark"
+        draftCustom = draftCustom.filter(p => p.theme_id !== id)
+    }
+    function auditAppearance(name) {
+        if (name === "12_settings_motion") {
+            const view = appearance.contentItem
+            view.contentY = Math.max(0, view.contentHeight - view.height)
+        } else if (name === "12_settings_editor") {
+            editTheme(current, "copy")
+        } else if (name === "12_settings_picker") {
+            seedPicker.key = "primary"
+            seedPicker.selectedColor = editor.seed.primary
+            seedPicker.open()
+        } else {
+            seedPicker.close()
+            editor.close()
+            appearance.contentItem.contentY = 0
+        }
+    }
+    function editTheme(p, action) {
+        editor.seed = Object.assign({}, p, {
+            builtin: false, theme_id: action === "edit" ? p.theme_id : nextId()
+        })
+        editorName.text = action === "new" ? "" : action === "edit" ? p.label : p.label.slice(0,44) + " 副本"
+        editor.open()
+    }
+    ThemedFileDialog {
+        id: themeFile
+        property var exporting: null
+        backend: dlg.backend
+        rememberKey: "project"
+        title: exporting ? "导出主题" : "导入主题"
+        saveMode: !!exporting
+        defaultSuffix: "json"
+        defaultName: exporting ? exporting.theme_id + ".json" : ""
+        filterItems: [{label: "主题 (*.json)", exts: "json"}]
+        onFileAccepted: path => {
+            const result = exporting ? dlg.backend.saveTextFile(path, JSON.stringify(dlg.themeSeeds(exporting),null,2))
+                                     : dlg.backend.importTheme(path)
+            if (result.startsWith("ERROR:")) { dlg.themeError = result.slice(6); return }
+            dlg.themeError = ""
+            if (!exporting) dlg.putTheme(Object.assign(JSON.parse(result), {theme_id: dlg.nextId()}))
+        }
+    }
+    component Orbs: Row {
+        id: orbs
+        required property var paletteData
+        spacing: -5
+        Repeater {
+            model: 2
+            Rectangle {
+                required property int index
+                width: 36; height: 36; radius: 18
+                border.color: Theme.withAlpha(orbs.paletteData.fg || Theme.fg,0.2)
+                gradient: Gradient {
+                    GradientStop { position: 0; color: index ? (orbs.paletteData.primary || Theme.primary) : (orbs.paletteData.head_bg || Theme.headBg) }
+                    GradientStop { position: 1; color: index ? (orbs.paletteData.primary_container || Theme.primaryContainer) : (orbs.paletteData.win_bg || Theme.winBg) }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: editor
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        focus: true
+        padding: 20
+        width: Math.min(476,(parent?.width || 508)-32)
+        header: null
+        footer: null
+        enter: PopupMotion {}
+        exit: PopupMotion { closing: true }
+        background: GlassPanel { underlay: true }
+        property var seed: dlg.current || ({})
+        function change(key, v) {
+            const next = Object.assign({}, seed)
+            next[key] = v
+            seed = next
+        }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Label { text: "自定义主题"; color: Theme.fg; font.bold: true; font.pixelSize: 16 }
+            RowLayout {
+                ThemedTextField { id: editorName; Layout.fillWidth: true; placeholderText: "主题名称"; maximumLength: 48 }
+                ThemedComboBox {
+                    Layout.preferredWidth: 104
+                    model: ["深色","浅色"]
+                    currentIndex: editor.seed.theme === "light" ? 1 : 0
+                    onActivated: i => editor.change("theme", i ? "light" : "dark")
+                }
+            }
+            GridLayout {
+                columns: 2
+                rowSpacing: 8; columnSpacing: 8
+                Layout.fillWidth: true
+                Repeater {
+                    model: [["win_bg","桌面底色"],["plot_bg","画布背景"],["head_bg","面板表面"],
+                            ["fg","文字颜色"],["primary","强调主色"],["primary_container","柔和容器色"]]
+                    Rectangle {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: 44
+                        radius: 12; color: Theme.entryBg
+                        RowLayout {
+                            anchors.fill: parent; anchors.margins: 9
+                            Rectangle { implicitWidth: 24; implicitHeight: 24; radius: 8; color: editor.seed[modelData[0]] || "transparent"; border.color: Theme.border }
+                            Label { text: modelData[1]; color: Theme.fg; font.pixelSize: 12 }
+                            Item { Layout.fillWidth: true }
+                            Label { text: editor.seed[modelData[0]] || ""; color: Theme.muted; font.pixelSize: 11 }
+                        }
+                        MouseArea {
+                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                seedPicker.key = modelData[0]
+                                seedPicker.selectedColor = editor.seed[seedPicker.key]
+                                seedPicker.open()
+                            }
+                        }
+                    }
+                }
+            }
+            Item {
+                Layout.fillWidth: true; implicitHeight: 110
+                AuraBackdrop {
+                    anchors.fill: parent
+                    baseColor: editor.seed.win_bg || Theme.winBg
+                    accent: editor.seed.primary || Theme.primary
+                    container: editor.seed.primary_container || Theme.primaryContainer
+                    dark: editor.seed.theme !== "light"
+                    contrast: dlg.draftContrast/100
+                }
+                Rectangle {
+                    anchors.fill: parent; anchors.margins: 16
+                    radius: 14; color: Theme.withAlpha(editor.seed.head_bg || Theme.headBg, dlg.draftGlass/100)
+                    RowLayout {
+                        anchors.fill: parent; anchors.margins: 14
+                        Orbs { paletteData: editor.seed }
+                        Label {
+                            Layout.fillWidth: true; elide: Text.ElideRight
+                            text: editorName.text || "主题预览"; textFormat: Text.PlainText
+                            color: editor.seed.fg || Theme.fg
+                        }
+                        Rectangle {
+                            implicitWidth: 64; implicitHeight: 30; radius: 15
+                            color: editor.seed.primary || Theme.primary
+                            Label { anchors.centerIn: parent; text: "采集"; color: editor.seed.theme === "dark" ? "#0A101C" : "white" }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Item { Layout.fillWidth: true }
+                PillButton { text: "取消"; variant: "ghost"; onClicked: editor.reject() }
+                PillButton {
+                    text: "保存"; variant: "primary"; enabled: !!editorName.text.trim()
+                    onClicked: {
+                        dlg.putTheme(Object.assign({}, editor.seed, { label: editorName.text.trim() }))
+                        editor.accept()
+                    }
+                }
+            }
+        }
+    }
+    ThemedColorDialog {
+        id: seedPicker
+        property string key
+        onAccepted: editor.change(key, selectedColor.toString())
     }
 
-    onOpened: loadDraft()
-
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.winBg
-        border.width: 1
-        border.color: Theme.glassBorder
+    component Section: Label {
+        Layout.topMargin: 8
+        color: Theme.fg; font.pixelSize: 15; font.bold: true
     }
+    component SettingSlider: RowLayout {
+        required property string caption
+        required property int minimum
+        required property int maximum
+        required property int currentValue
+        required property int initial
+        property string suffix: "%"
+        signal changed(int n)
+        Layout.fillWidth: true
+        Label { Layout.preferredWidth: 110; text: caption; color: Theme.fg; font.pixelSize: 13 }
+        ThemedSlider {
+            Layout.fillWidth: true
+            from: minimum; to: maximum; stepSize: 1; value: currentValue
+            onMoved: parent.changed(Math.round(value))
+        }
+        Rectangle {
+            implicitWidth: 66; implicitHeight: 26; radius: 9; color: Theme.subtleTint
+            Label { anchors.centerIn: parent; text: currentValue + suffix; color: Theme.primary; font.pixelSize: 12 }
+        }
+        PillButton { compact: true; variant: "ghost"; text: "↺"; Accessible.name: "重置" + caption; onClicked: parent.changed(initial) }
+    }
+
+    background: GlassPanel {}
 
     ThemedFileDialog {
         id: bgPicker
@@ -225,132 +462,185 @@ Dialog {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            // Tab 0: 主题与外观 (Screenshot 12)
-            ColumnLayout {
-                spacing: 10
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label { text: "配色主题"; color: Theme.fg; font.pixelSize: 12; font.bold: true }
-                    Item { Layout.fillWidth: true }
-                    Label { text: "UI 精选搭配"; color: Theme.muted; font.pixelSize: 11 }
-                }
-
-                // 3x4 theme grid (matching Screenshot 12)
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: 3
-                    columnSpacing: 8
-                    rowSpacing: 8
-                    Repeater {
-                        model: Theme.presets
-                        delegate: Rectangle {
-                            required property var modelData
-                            readonly property bool active: dlg.draftThemeId === modelData.theme_id
-                            readonly property var names: dlg.splitThemeName(modelData.label)
-                            Layout.fillWidth: true
-                            implicitHeight: 46
-                            radius: 10
-                            color: modelData.head_bg
-                            border.width: active ? 2 : 1
-                            border.color: active ? modelData.primary : modelData.border
-
-                            RowLayout {
-                                anchors { fill: parent; leftMargin: 10; rightMargin: 8 }
-                                spacing: 8
-                                // Dual overlapping dots matching Python ThemeCard
-                                Item {
-                                    width: 24; height: 14
-                                    Rectangle { x: 0; y: 1; width: 12; height: 12; radius: 6; color: modelData.win_bg; border.color: modelData.border }
-                                    Rectangle { x: 9; y: 1; width: 12; height: 12; radius: 6; color: modelData.primary }
+            onCurrentIndexChanged: tabFade.restart()
+            NumberAnimation {
+                id: tabFade
+                target: tabStack; property: "opacity"; from: 0.45; to: 1
+                duration: Theme.microAnimMs; easing.type: Easing.OutCubic
+            }
+            ScrollView {
+                id: appearance
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: appearance.availableWidth - 12
+                    spacing: 10
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Section { text: "主题" }
+                        Item { Layout.fillWidth: true }
+                        PillButton { compact: true; text: "创建主题"; onClicked: dlg.editTheme(dlg.current, "new") }
+                        PillButton { compact: true; text: "+ 导入主题"; onClicked: { themeFile.exporting = null; themeFile.open() } }
+                    }
+                    GridLayout {
+                        id: themeGrid
+                        Layout.fillWidth: true
+                        columns: 3; columnSpacing: 10; rowSpacing: 10
+                        Repeater {
+                            id: cards
+                            model: dlg.choices
+                            delegate: Rectangle {
+                                id: card
+                                required property var modelData
+                                readonly property bool selected: dlg.draftThemeId === modelData.theme_id
+                                Layout.fillWidth: true; Layout.preferredWidth: 1
+                                implicitHeight: 86
+                                radius: 14
+                                color: selected ? Theme.subtleTint : hover.hovered ? Theme.hover : Theme.glassCard
+                                border.width: selected ? 2 : 1
+                                border.color: selected ? Theme.primary : Theme.glassBorder
+                                Behavior on color { ColorAnimation { duration: Theme.microAnimMs } }
+                                HoverHandler { id: hover }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: dlg.draftThemeId = card.modelData.theme_id
                                 }
-                                Column {
-                                    Layout.fillWidth: true
+                                Orbs { anchors.horizontalCenter: parent.horizontalCenter; y: 12; paletteData: card.modelData }
+                                RowLayout {
+                                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 12; rightMargin: 6; bottomMargin: 5 }
                                     spacing: 1
-                                    Label { text: names[0]; color: modelData.fg; font.pixelSize: 12; font.bold: active; elide: Text.ElideRight }
-                                    Label { text: names[1] || modelData.theme_id; color: modelData.muted; font.pixelSize: 10; elide: Text.ElideRight }
+                                    Label {
+                                        Layout.fillWidth: true; elide: Text.ElideRight
+                                        textFormat: Text.PlainText; font.pixelSize: 12
+                                        text: card.modelData.label
+                                        color: card.selected ? Theme.primary : Theme.fg
+                                    }
+                                    Repeater {
+                                        model: card.modelData.builtin ? 1 : 4
+                                        PillButton {
+                                            required property int index
+                                            compact: true; variant: "ghost"
+                                            implicitWidth: 24; implicitHeight: 26
+                                            leftPadding: 0; rightPadding: 0
+                                            text: ["⧉","✎","⇩","×"][index]
+                                            Accessible.name: ["复制","编辑","导出 JSON","删除"][index]
+                                            onClicked: {
+                                                const p = card.modelData
+                                                if (index < 2) dlg.editTheme(p, index ? "edit" : "copy")
+                                                else if (index === 2) { themeFile.exporting = p; themeFile.open() }
+                                                else dlg.removeTheme(p.theme_id)
+                                            }
+                                        }
+                                    }
                                 }
-                                Rectangle {
-                                    visible: active
-                                    width: 6; height: 6; radius: 3
-                                    color: modelData.primary
-                                }
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: dlg.draftThemeId = modelData.theme_id
                             }
                         }
                     }
-                }
-
-                // 字体 + live preview
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 10
-                    Label { Layout.preferredWidth: 56; text: "字体"; color: Theme.muted; font.pixelSize: 12 }
-                    ThemedComboBox {
-                        Layout.fillWidth: true
-                        model: dlg.fontChoices
-                        currentIndex: Math.max(0, dlg.fontChoices.indexOf(dlg.draftUiFont))
-                        onActivated: i => dlg.draftUiFont = dlg.fontChoices[i]
+                    Section { text: "界面" }
+                    SettingSlider {
+                        caption: "对比度"; minimum: 80; maximum: 140; initial: 100
+                        currentValue: dlg.draftContrast; onChanged: n => dlg.draftContrast = n
                     }
-                }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 10
-                    Item { Layout.preferredWidth: 56; height: 1 }
-                    Label {
-                        text: "Aa 123 中文 0x20000000"
-                        font.family: dlg.draftUiFont
-                        font.pixelSize: Math.max(11, dlg.draftUiFontSize + 2)
-                        color: Theme.fg
+                    SettingSlider {
+                        caption: "毛玻璃不透明度"; minimum: 45; maximum: 100; initial: 92
+                        currentValue: dlg.draftGlass; onChanged: n => dlg.draftGlass = n
                     }
-                }
-
-                // 字号 (pt): 界面 10 | 日志 8
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    Label { Layout.preferredWidth: 56; text: "字号 (pt)"; color: Theme.muted; font.pixelSize: 12 }
-                    Label { text: "界面"; color: Theme.muted; font.pixelSize: 12 }
-                    ThemedSpinBox {
-                        Layout.preferredWidth: 84; from: 8; to: 18; stepSize: 1; decimals: 0
-                        value: dlg.draftUiFontSize
-                        onValueEdited: v => dlg.draftUiFontSize = Math.round(v)
-                    }
-                    Label { text: "日志"; color: Theme.muted; font.pixelSize: 12 }
-                    ThemedSpinBox {
-                        Layout.preferredWidth: 84; from: 7; to: 16; stepSize: 1; decimals: 0
-                        value: dlg.draftLogFontSize
-                        onValueEdited: v => dlg.draftLogFontSize = Math.round(v)
-                    }
-                    Item { Layout.fillWidth: true }
-                }
-
-                // 默认波形 + 线宽
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    Label { Layout.preferredWidth: 56; text: "默认波形"; color: Theme.muted; font.pixelSize: 12 }
-                    ThemedComboBox {
-                        Layout.fillWidth: true
-                        model: ["散点", "折线", "阶跃"]
-                        currentIndex: Math.max(0, model.indexOf(dlg.draftWaveStyle))
-                        onActivated: i => dlg.draftWaveStyle = model[i]
-                    }
-                    Label { text: "线宽"; color: Theme.muted; font.pixelSize: 12 }
-                    ThemedSpinBox {
-                        Layout.preferredWidth: 96; from: 0.5; to: 4.0; stepSize: 0.25; decimals: 2; suffix: " px"
-                        value: dlg.draftWaveLineWidth
-                        onValueEdited: v => dlg.draftWaveLineWidth = v
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 10
-                    Item { Layout.preferredWidth: 56; height: 1 }
+                    Section { text: "面板动画" }
                     ThemedCheckBox {
                         text: "启用界面平滑动效"
                         checked: dlg.draftAnimations
                         onToggled: dlg.draftAnimations = checked
                     }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 14
+                        Rectangle {
+                            implicitWidth: 110; implicitHeight: 64; radius: 10
+                            color: Theme.entryBg; border.color: Theme.glassBorder
+                            Rectangle { x: 9; y: 9; width: 60; height: 5; radius: 2; color: Theme.muted }
+                            Rectangle { x: 9; y: 21; width: 92; height: 34; radius: 6; color: Theme.winBg }
+                            Rectangle {
+                                anchors.right: parent.right; anchors.rightMargin: 9
+                                y: 21; height: 34; radius: 6; color: Theme.primary
+                                property bool expanded: true
+                                width: expanded ? 35 : 5
+                                Behavior on width { NumberAnimation { duration: dlg.draftAnimations ? dlg.draftPanelAnimMs : 0; easing.type: Easing.OutCubic } }
+                                Timer {
+                                    interval: dlg.draftPanelAnimMs + 650; repeat: true
+                                    running: dlg.visible && appearance.visible && dlg.draftAnimations && dlg.draftPanelAnimMs > 0
+                                    onTriggered: parent.expanded = !parent.expanded
+                                    onRunningChanged: if (!running) parent.expanded = true
+                                }
+                            }
+                        }
+                        SettingSlider {
+                            caption: "面板动画速度"; minimum: 0; maximum: 600; initial: 240; suffix: " ms"
+                            currentValue: dlg.draftPanelAnimMs; onChanged: n => dlg.draftPanelAnimMs = n
+                        }
+                    }
+                    Section { text: "字体排版" }
+                    // 字体 + live preview
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 10
+                        Label { Layout.preferredWidth: 56; text: "字体"; color: Theme.muted; font.pixelSize: 12 }
+                        ThemedComboBox {
+                            Layout.fillWidth: true
+                            model: dlg.fontChoices
+                            currentIndex: Math.max(0, dlg.fontChoices.indexOf(dlg.draftUiFont))
+                            onActivated: i => dlg.draftUiFont = dlg.fontChoices[i]
+                        }
+                    }
+                    // 字号 (pt): 界面 10 | 日志 8
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        Label { Layout.preferredWidth: 56; text: "字号 (pt)"; color: Theme.muted; font.pixelSize: 12 }
+                        Label { text: "界面"; color: Theme.muted; font.pixelSize: 12 }
+                        ThemedSpinBox {
+                            Layout.preferredWidth: 84; from: 8; to: 18; stepSize: 1; decimals: 0
+                            value: dlg.draftUiFontSize
+                            onValueEdited: v => dlg.draftUiFontSize = Math.round(v)
+                        }
+                        Label { text: "日志"; color: Theme.muted; font.pixelSize: 12 }
+                        ThemedSpinBox {
+                            Layout.preferredWidth: 84; from: 7; to: 16; stepSize: 1; decimals: 0
+                            value: dlg.draftLogFontSize
+                            onValueEdited: v => dlg.draftLogFontSize = Math.round(v)
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true; implicitHeight: 92; radius: 12
+                        color: Theme.isDark ? Theme.plotBg : "#151B29"
+                        Column {
+                            x: 18; anchors.verticalCenter: parent.verticalCenter; spacing: 5
+                            Label { text: "LiveDebug   变量采集"; font.family: dlg.draftUiFont; font.pointSize: dlg.draftUiFontSize; color: "#E6EAF4" }
+                            Label { text: "0x20000000   •   float   12.500"; font.family: dlg.draftUiFont; font.pointSize: dlg.draftLogFontSize; color: "#A8BDD9" }
+                        }
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter
+                            width: 62; height: 26; radius: 9; color: Theme.primary
+                            Label { anchors.centerIn: parent; text: "LIVE"; color: Theme.primaryText; font.bold: true }
+                        }
+                    }
+                    Section { text: "默认波形" }
+                    // 默认波形 + 线宽
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        Label { Layout.preferredWidth: 56; text: "样式"; color: Theme.muted; font.pixelSize: 12 }
+                        ThemedComboBox {
+                            Layout.fillWidth: true
+                            model: ["散点", "折线", "阶跃"]
+                            currentIndex: Math.max(0, model.indexOf(dlg.draftWaveStyle))
+                            onActivated: i => dlg.draftWaveStyle = model[i]
+                        }
+                        Label { text: "线宽"; color: Theme.muted; font.pixelSize: 12 }
+                        ThemedSpinBox {
+                            Layout.preferredWidth: 96; from: 0.5; to: 4.0; stepSize: 0.25; decimals: 2; suffix: " px"
+                            value: dlg.draftWaveLineWidth
+                            onValueEdited: v => dlg.draftWaveLineWidth = v
+                        }
+                    }
+
                 }
             }
 
@@ -365,19 +655,14 @@ Dialog {
                     color: Theme.winBg
                     border.color: Theme.glassBorder
                     clip: true
-                    Canvas {
-                        id: previewAura
+                    AuraBackdrop {
                         anchors.fill: parent
-                        visible: dlg.draftBgImage.length === 0
-                        onVisibleChanged: if (visible) requestPaint()
-                        onPaint: {
-                            const c = getContext("2d")
-                            c.fillStyle = Theme.winBg; c.fillRect(0, 0, width, height)
-                            const g = c.createRadialGradient(width*0.5, height*0.5, 0, width*0.5, height*0.5, width*0.55)
-                            g.addColorStop(0.0, Theme.withAlpha(Theme.primaryContainer, 0.5))
-                            g.addColorStop(1.0, "transparent")
-                            c.fillStyle = g; c.fillRect(0, 0, width, height)
-                        }
+                        visible: !dlg.draftBgImage
+                        baseColor: dlg.current?.win_bg || Theme.winBg
+                        accent: dlg.current?.primary || Theme.primary
+                        container: dlg.current?.primary_container || Theme.primaryContainer
+                        dark: dlg.current?.theme !== "light"
+                        contrast: dlg.draftContrast/100
                     }
                     Image {
                         anchors.fill: parent
@@ -551,23 +836,17 @@ Dialog {
             spacing: 8
             PillButton {
                 compact: true; variant: "ghost"; text: "恢复默认"
-                onClicked: {
-                    const parsed = JSON.parse(dlg.backend.resetUiConfig())
-                    if (parsed.ok) {
-                        Theme.loadPayload(parsed)
-                        dlg.loadDraft()
-                        dlg.backend.setPreferHss(parsed.config.prefer_hss !== false)
-                        dlg.configApplied(parsed.config)
-                    }
-                }
+                onClicked: dlg.loadDraft({custom_themes: dlg.draftCustom})
             }
-            Item { Layout.fillWidth: true }
+            Label {
+                Layout.fillWidth: true; elide: Text.ElideRight; color: Theme.danger
+                text: dlg.themeError; textFormat: Text.PlainText
+            }
             PillButton { compact: true; variant: "ghost"; text: "关闭"; onClicked: dlg.reject() }
             PillButton {
                 compact: true; variant: "primary"; text: "应用"
                 onClicked: {
-                    dlg.commitDraft()
-                    dlg.accept()
+                    if (dlg.commitDraft()) dlg.accept()
                 }
             }
         }

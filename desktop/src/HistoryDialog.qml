@@ -5,6 +5,8 @@ import LiveDebug 1.0
 
 // 1:1 replica of live_debug/qt_dialogs.py::HistoryDialog (virtual paginated viewer + CSV export)
 Dialog {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     title: "实时采样历史"
     modal: false
@@ -47,11 +49,7 @@ Dialog {
 
     onOpened: refresh(true)
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.glassPopup
-        border.color: Theme.glassBorder
-    }
+    background: GlassPanel {}
 
     ThemedFileDialog {
         id: exportDialog

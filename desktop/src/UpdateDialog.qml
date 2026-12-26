@@ -4,6 +4,8 @@ import QtQuick.Layouts
 import LiveDebug 1.0
 
 Dialog {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     required property QtObject backend
     property var info: ({})
@@ -19,11 +21,7 @@ Dialog {
     closePolicy: applyPoll.running ? Popup.NoAutoClose : Popup.CloseOnEscape
     header: Item { visible: false; height: 0 }
     footer: Item { visible: false; height: 0 }
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.winBg
-        border.color: Theme.glassBorder
-    }
+    background: GlassPanel {}
 
     function showUpdate(result) {
         if (visible) return

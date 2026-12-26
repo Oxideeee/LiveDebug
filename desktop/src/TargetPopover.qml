@@ -5,6 +5,8 @@ import LiveDebug 1.0
 
 // 1:1 replica of live_debug/qt_dialogs.py::TargetPopover (Screenshot 1)
 Popup {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -103,12 +105,7 @@ Popup {
         detectedProbes = []
     }
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.winBg
-        border.width: 1
-        border.color: Theme.glassBorder
-    }
+    background: GlassPanel {}
 
     ThemedFileDialog {
         id: elfPicker
@@ -139,12 +136,14 @@ Popup {
     }
 
     Dialog {
+        enter: PopupMotion { }
+        exit: PopupMotion { closing: true }
         id: savePresetDlg
         parent: Overlay.overlay
         anchors.centerIn: parent
         title: "保存工作区预设"
         modal: true
-        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        background: GlassPanel {}
         header: Rectangle {
             implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }

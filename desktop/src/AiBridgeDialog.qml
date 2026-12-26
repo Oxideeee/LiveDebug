@@ -5,6 +5,8 @@ import LiveDebug 1.0
 
 // 1:1 replica of Python live_debug/qt_ai_dialog.py::AiBridgeDialog (Screenshot 11)
 Popup {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -122,12 +124,7 @@ Popup {
         "    {\"command\":\"ld_bind_plots\",\"args\":{\"plot_type\":\"wave\",\"vars\":[\"imu_quat\",\"sin_5hz\"],\"subplot_count\":2,\"subplots\":{\"sin_5hz\":1}}}\n" +
         "  ]}}'"
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.winBg
-        border.width: 1
-        border.color: Theme.glassBorder
-    }
+    background: GlassPanel {}
 
     ColumnLayout {
         anchors.fill: parent

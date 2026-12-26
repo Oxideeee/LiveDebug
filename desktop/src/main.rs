@@ -1,7 +1,7 @@
 mod ai_engine;
 mod config;
 use config::{
-    create_directory, cwd_dir, home_dir, list_directory_json, load_ui_config, reset_ui_config,
+    create_directory, cwd_dir, home_dir, import_theme, list_directory_json, load_ui_config, reset_ui_config,
     save_text_file, save_ui_config,
 };
 #[path = "../../native/src/code.rs"]
@@ -94,6 +94,7 @@ mod ffi {
         fn load_ui_config() -> String;
         fn save_ui_config(patch_json: &str) -> Result<String>;
         fn reset_ui_config() -> Result<String>;
+        fn import_theme(path: &str) -> Result<String>;
         fn save_text_file(path: &str, content: &str) -> Result<String>;
         fn gui_bridge_interval() -> i32;
         fn gui_bridge_poll(r: &mut Recording) -> String;

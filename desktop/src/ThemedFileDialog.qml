@@ -5,6 +5,8 @@ import LiveDebug 1.0
 
 // 1:1 replica of Python live_debug/filedialog_theme.py::ThemedFileDialog
 Popup {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -85,19 +87,14 @@ Popup {
         dlg.fileAccepted(full)
     }
 
-    onOpened: {
+    onAboutToShow: {
         fileNameEdit.text = defaultName
         const startDir = initialDir || (rememberKey ? Theme.lastDir(rememberKey) : "") || currentDir || backend.cwdDir()
         navigate(startDir, true)
         fileNameEdit.forceActiveFocus()
     }
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.winBg
-        border.width: 1
-        border.color: Theme.glassBorder
-    }
+    background: GlassPanel {}
 
     ColumnLayout {
         anchors.fill: parent
@@ -383,6 +380,8 @@ Popup {
     }
 
     Dialog {
+        enter: PopupMotion { }
+        exit: PopupMotion { closing: true }
         id: newDirPopup
         anchors.centerIn: parent
         title: "新建文件夹"

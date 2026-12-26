@@ -4,12 +4,14 @@ import QtQuick.Layouts
 import LiveDebug 1.0
 
 Dialog {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     title: "A/B 区间函数拟合"
     modal: false
     width: Math.min(620, (parent?.width || 660) - 24)
     height: Math.min(540, (parent?.height || 580) - 24)
-    background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+    background: GlassPanel {}
     header: Rectangle {
         implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
         Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }

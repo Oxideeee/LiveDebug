@@ -19,6 +19,6 @@ TextField {
         color: Theme.entryBg
         border.width: 1
         border.color: control.activeFocus ? Theme.primary : Theme.glassBorder
-        Behavior on border.color { ColorAnimation { duration: Theme.animMs } }
+        Behavior on border.color { ColorAnimation { duration: Theme.microAnimMs } }
     }
 }

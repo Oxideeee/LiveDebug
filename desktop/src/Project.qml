@@ -3,7 +3,6 @@ import QtQuick.Effects
 import LiveDebug 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs as Dialogs
 
 ApplicationWindow {
     id: root
@@ -964,7 +963,7 @@ ApplicationWindow {
     function prepareAuditView(name) {
         targetPopover.close()
         symbolPalette.close()
-        settingsDialog.close()
+        if (!name.includes("_settings")) settingsDialog.close()
         aiBridgeDialog.close()
         faultDialog.close()
         saveDialog.close()
@@ -1105,6 +1104,7 @@ ApplicationWindow {
             hudCapsule.collapsed = true
             hudCapsule.savedX = 154; hudCapsule.savedY = 14
             settingsDialog.open()
+            settingsDialog.auditAppearance(name)
             settingsDialog.currentTabIndex = name.startsWith("12_") ? 0 : name.startsWith("13_") ? 1 : 2
             return
         }
@@ -1299,6 +1299,7 @@ ApplicationWindow {
             return "OK:reconnected_hz=" + hz2
         }
         if (step === "drawer_pose_test") {
+            if (!panels.itemAt(0).drawerReady()) return "FAIL:drawer_not_expanded"
             // Test 3D Pose drawerChoices includes VQF_INS.q (no 160-symbol cap!) + open Pose drawer full
             const qChoices = poseDialog.drawerChoices("q")
             if (!qChoices.includes("VQF_INS.q")) return "FAIL:pose_choices_missing_vqf_q:" + qChoices.length
@@ -1310,6 +1311,7 @@ ApplicationWindow {
             return "OK:pose_q_choices=" + qChoices.length
         }
         if (step === "drawer_xy_test") {
+            if (!panels.itemAt(1).drawerReady()) return "FAIL:drawer_not_expanded"
             stage.addXY()
             const xi = panels.count - 1
             for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== xi)
@@ -1321,6 +1323,7 @@ ApplicationWindow {
             return "OK:xy_drawer_open"
         }
         if (step === "drawer_fft_test") {
+            if (!panels.itemAt(panels.count - 1).drawerReady()) return "FAIL:drawer_not_expanded"
             stage.addSpectrum()
             const fi = panels.count - 1
             for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== fi)
@@ -1333,6 +1336,7 @@ ApplicationWindow {
             return "OK:fft_drawer_open"
         }
         if (step === "prep_ab_tm_test") {
+            if (!panels.itemAt(panels.count - 1).drawerReady()) return "FAIL:drawer_not_expanded"
             for (let i = 0; i < panels.count; ++i) panels.itemAt(i).hidden = (i !== 0)
             const wp = panels.itemAt(0)
             wp.zone = "full"
@@ -1350,8 +1354,8 @@ ApplicationWindow {
                 return "FAIL:left_click_created_mark_or_seek:marks=" + wp.markCount() + ",browsing=" + root.browsing
             // Pause MCU -> auto-reveals Time Machine bar in LIVE mode (1:1 Python screenshot!)
             topbarPauseBtn.clicked()
-            if (!topbarRow.hardwarePaused || !tmBar.visible || root.browsing)
-                return "FAIL:pause_tm_state:paused=" + topbarRow.hardwarePaused + ",tm=" + tmBar.visible + ",browsing=" + root.browsing
+            if (!topbarRow.hardwarePaused || !tmBar.expanded || root.browsing)
+                return "FAIL:pause_tm_state:paused=" + topbarRow.hardwarePaused + ",tm=" + tmBar.expanded + ",browsing=" + root.browsing
             // Place A/B cursors at 55% and 78% of view
             wp.placeTestAb(0.55, 0.78)
             if (wp.markCount() !== 2) return "FAIL:ab_not_placed"
@@ -1359,28 +1363,29 @@ ApplicationWindow {
         }
         if (step === "verify_tm_replay_and_resume") {
             root.stepReplaySample(-25)
-            if (!root.browsing || !tmBar.visible) return "FAIL:tm_step_replay"
+            if (!root.browsing || !tmBar.visible || tmBar.tmHeight < 43.5) return "FAIL:tm_step_replay"
             if (!spaceShortcut.enabled) return "FAIL:space_disabled"
             spaceShortcut.activated()
             if (!root.playing) return "FAIL:space_play"
             spaceShortcut.activated()
             if (root.playing) return "FAIL:space_pause"
             tmToggle.clicked()
-            if (tmBar.visible || !tmToggle.visible) return "FAIL:tm_collapse"
+            if (tmBar.expanded || !tmToggle.visible) return "FAIL:tm_collapse"
             tmToggle.clicked()
-            if (!tmBar.visible) return "FAIL:tm_reopen"
+            if (!tmBar.expanded) return "FAIL:tm_reopen"
             root.stepReplaySample(-25)
             return "OK:tm_replay_active"
         }
         if (step === "resume_and_final_disconnect") {
             topbarPauseBtn.clicked()
-            if (topbarRow.hardwarePaused || root.browsing || tmBar.visible)
-                return "FAIL:resume_failed:paused=" + topbarRow.hardwarePaused + ",browsing=" + root.browsing + ",tm=" + tmBar.visible
+            if (topbarRow.hardwarePaused || root.browsing || tmBar.expanded)
+                return "FAIL:resume_failed:paused=" + topbarRow.hardwarePaused + ",browsing=" + root.browsing + ",tm=" + tmBar.expanded
             root.disconnectInPlaceNow()
-            if (root.connected || root.live || root.replay || tmBar.visible) return "FAIL:final_disconnect"
+            if (root.connected || root.live || root.replay || tmBar.expanded) return "FAIL:final_disconnect"
             return "OK:final_disconnected"
         }
         if (step === "open_log_and_prompt") {
+            if (tmBar.visible) return "FAIL:tm_still_visible"
             root.toggleLogDrawer()
             root.notify("重复日志测试")
             root.notify("重复日志测试")
@@ -1429,29 +1434,53 @@ ApplicationWindow {
     function hudCaretPoint(key) { return hudCapsule.caretPointForKey(key) }
     function hudHasKey(key) { return hudCapsule.hasVisibleKey(key) }
     function exerciseTheme() {
-        const before = Theme.themeId
-        settingsDialog.open()
-        settingsDialog.draftThemeId = "cyber"
-        settingsDialog.reject()
-        if (Theme.themeId !== before) return false
-        settingsDialog.open()
-        settingsDialog.draftThemeId = "cyber"
-        settingsDialog.commitDraft()
-        settingsDialog.accept()
-        const ok = Theme.themeId === "cyber"
-        // Restore prior theme cleanly so user's saved theme isn't polluted by smoke test
-        settingsDialog.draftThemeId = before
-        settingsDialog.commitDraft()
+        const saved = Theme.config
+        const dlg = settingsDialog
+        dlg.open()
+        dlg.draftThemeId = "cyber"
+        dlg.draftGlass = 51
+        dlg.reject()
+        if (Theme.themeId !== saved.theme_id || Theme.config.glass_opacity !== saved.glass_opacity) return false
+        dlg.open()
+        let ok = false
+        try {
+            dlg.draftThemeId = "cyber"
+            if (!dlg.commitDraft() || Theme.themeId !== "cyber") return false
+            const id = dlg.nextId()
+            dlg.putTheme(Object.assign({}, dlg.current, {theme_id:id, label:"测试主题", primary:"#33CCAA"}))
+            dlg.draftContrast = 117
+            dlg.draftGlass = 83
+            dlg.draftPanelAnimMs = 324
+            dlg.draftAnimations = true
+            if (Theme.themeId !== "cyber" || !dlg.commitDraft()) return false
+            const cfg = JSON.parse(recording.loadUiConfig()).config
+            if (cfg.theme_id !== id || cfg.ui_contrast !== 117 || cfg.glass_opacity !== 83 ||
+                cfg.panel_anim_ms !== 324 || Theme.animMs !== 324 || Theme.uiContrast !== 1.17 ||
+                Theme.glassOpacity !== 0.83 || Theme.primary.toString() !== "#33ccaa") return false
+            dlg.removeTheme(id)
+            dlg.draftPanelAnimMs = 0
+            ok = dlg.commitDraft() && Theme.themeId === "dark" && Theme.animMs === 0 &&
+                 !Theme.presets.some(p => p.theme_id === id)
+        } finally {
+            dlg.loadDraft(saved)
+            const restored = dlg.commitDraft()
+            dlg.accept()
+            ok = ok && restored && Theme.themeId === saved.theme_id &&
+                Theme.panelAnimMs === saved.panel_anim_ms && Theme.config.glass_opacity === saved.glass_opacity &&
+                Theme.config.ui_contrast === saved.ui_contrast
+        }
         return ok
     }
     Dialog {
+        enter: PopupMotion {}
+        exit: PopupMotion { closing: true }
         id: writeVarDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
         title: "在线写入真机变量"
         modal: true
         property var targetWatch: null
-        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        background: GlassPanel {}
         header: Rectangle {
             implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
@@ -1495,12 +1524,14 @@ ApplicationWindow {
         }
     }
     Dialog {
+        enter: PopupMotion {}
+        exit: PopupMotion { closing: true }
         id: manualWatchDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
         title: "添加手动地址监视"
         modal: true
-        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        background: GlassPanel {}
         header: Rectangle {
             implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
@@ -1605,12 +1636,14 @@ ApplicationWindow {
         filterItems: [{label: "3MF / STL (*.3mf *.stl)", exts: "3mf,stl"}, {label: "所有文件 (*)", exts: ""}]
         onFileAccepted: p => { poseDialog.edit("model", "文件"); poseDialog.edit("file", p) }
     }
-    Dialogs.ColorDialog {
+    ThemedColorDialog {
         id: poseColor
         property string key
         onAccepted: poseDialog.edit(key,selectedColor.toString())
     }
     Dialog {
+        enter: PopupMotion {}
+        exit: PopupMotion { closing: true }
         id: poseDialog
         parent: Overlay.overlay
         title: target ? "3D 对象配置" : "新建 3D 姿态窗口"
@@ -1618,7 +1651,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(root.width-32,510)
         height: Math.min(root.height-32,620)
-        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        background: GlassPanel {}
         header: Rectangle {
             implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
@@ -1840,6 +1873,8 @@ ApplicationWindow {
         }
     }
         Dialog {
+            enter: PopupMotion {}
+            exit: PopupMotion { closing: true }
         id: waveDialog
         parent: Overlay.overlay
         title: "新建波形窗口"
@@ -1847,7 +1882,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(470, root.width-32)
         height: Math.min(490, root.height-32)
-        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        background: GlassPanel {}
         header: Rectangle {
             implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
@@ -2151,6 +2186,8 @@ ApplicationWindow {
         recording.launchSession(snapshot, currentEdits(), mode)
     }
     Dialog {
+        enter: PopupMotion {}
+        exit: PopupMotion { closing: true }
         id: monitorDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -2499,6 +2536,8 @@ ApplicationWindow {
         sourceDialog.open()
     }
     Dialog {
+        enter: PopupMotion {}
+        exit: PopupMotion { closing: true }
         id: sourceDialog
         parent: Overlay.overlay
         title: "声明位置 · 本地源码"
@@ -2506,7 +2545,7 @@ ApplicationWindow {
         width: Math.min(root.width - 24, 920)
         height: Math.min(root.height - 24, 620)
         modal: true
-        background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+        background: GlassPanel {}
         header: Rectangle {
             implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
@@ -3083,33 +3122,9 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 color: Theme.bgImage.length > 0 ? "transparent" : Theme.winBg
                 clip: true
-                // Pure Gemini radial blue-glow desktop aura (1:1 Python paint_desktop_backdrop, NO grid lines)
-                Canvas {
-                    id: geminiBackdrop
+                AuraBackdrop {
                     anchors.fill: parent
-                    visible: Theme.bgImage.length === 0
-                    onVisibleChanged: if (visible) requestPaint()
-                    onWidthChanged: if (visible) requestPaint()
-                    onHeightChanged: if (visible) requestPaint()
-                    Connections {
-                        target: Theme
-                        function onWinBgChanged() { geminiBackdrop.requestPaint() }
-                        function onPrimaryContainerChanged() { geminiBackdrop.requestPaint() }
-                    }
-                    onPaint: {
-                        const c = getContext("2d")
-                        c.clearRect(0, 0, width, height)
-                        c.fillStyle = Theme.winBg
-                        c.fillRect(0, 0, width, height)
-                        const cx = width * 0.5, cy = height * 0.48
-                        const r = Math.max(width, height) * 0.52
-                        const g = c.createRadialGradient(cx, cy, 0, cx, cy, r)
-                        g.addColorStop(0.0, Theme.withAlpha(Theme.primaryContainer, Theme.isDark ? 0.42 : 0.36))
-                        g.addColorStop(0.45, Theme.withAlpha(Theme.primaryContainer, Theme.isDark ? 0.16 : 0.14))
-                        g.addColorStop(1.0, Theme.withAlpha(Theme.winBg, 0.0))
-                        c.fillStyle = g
-                        c.fillRect(0, 0, width, height)
-                    }
+                    visible: !Theme.bgImage.length
                 }
                 property int focused: root.profile.windows.findIndex(w => w.active && !w.minimized)
                 property string preview: ""
@@ -3332,6 +3347,10 @@ ApplicationWindow {
                             body.poseDrawerOpen = open && body.pose
                             body.xyDrawerOpen = open && body.xy
                             body.fftDrawerOpen = open && body.spectrum
+                        }
+                        function drawerReady() {
+                            const drawer = body.wave ? waveDrawer : body.pose ? poseDrawer : body.xy ? xyDrawer : fftDrawer
+                            return drawer.visible && drawer.drawerProgress >= 0.999 && Math.abs(drawer.x + drawer.width - body.width) < 1
                         }
                         function waveDrawerSpan() {
                             return timeline.seconds
@@ -3564,6 +3583,12 @@ ApplicationWindow {
                         }
                         visible: !hidden && !stage.closed.includes(index)
                         x: box.x; y: box.y; width: box.width; height: box.height
+                        property bool dragging: false
+                        readonly property bool animateBounds: !dragging && Theme.animMs > 0
+                        Behavior on x { enabled: panel.animateBounds; NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+                        Behavior on y { enabled: panel.animateBounds; NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+                        Behavior on width { enabled: panel.animateBounds; NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+                        Behavior on height { enabled: panel.animateBounds; NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
                         z: stage.focused === index ? 2 : 1
                         radius: zone === "full" ? 0 : Theme.radiusMd
                         color: Theme.glassSurface
@@ -3612,6 +3637,7 @@ ApplicationWindow {
                                     cursorShape: Qt.OpenHandCursor
                                     property point origin
                                     onPressed: event => {
+                                        panel.dragging = true
                                         cursorShape = Qt.ClosedHandCursor
                                         stage.activate(panel.index)
                                         origin = Qt.point(event.x,event.y)
@@ -3627,6 +3653,7 @@ ApplicationWindow {
                                         stage.preview = barZone || stage.edge(p)
                                     }
                                     onReleased: {
+                                        panel.dragging = false
                                         cursorShape = Qt.OpenHandCursor
                                         if (stage.preview) panel.zone = stage.preview
                                         stage.preview = ""
@@ -3634,12 +3661,13 @@ ApplicationWindow {
                                         topSnapBar.hoverZone = ""
                                     }
                                     onCanceled: {
+                                        panel.dragging = false
                                         cursorShape = Qt.OpenHandCursor
                                         stage.preview = ""
                                         topSnapBar.shown = false
                                         topSnapBar.hoverZone = ""
                                     }
-                                    onDoubleClicked: panel.zone = panel.zone === "full" ? "" : "full"
+                                    onDoubleClicked: { panel.dragging = false; stage.snap(panel.index, panel.zone === "full" ? "" : "full") }
                                 }
                             }
                             PillButton {
@@ -3669,6 +3697,8 @@ ApplicationWindow {
                             }
                         }
                         Dialog {
+                            enter: PopupMotion {}
+                            exit: PopupMotion { closing: true }
                             id: fft
                             parent: Overlay.overlay
                             anchors.centerIn: parent
@@ -3676,7 +3706,7 @@ ApplicationWindow {
                             height: Math.min(root.height-24,680)
                             title: "A/B 区间频谱分析 (FFT)"
                             modal: true
-                            background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+                            background: GlassPanel {}
                             header: Rectangle {
                                 implicitHeight: 38; radius: Theme.radiusLg; color: Theme.headBg
                                 Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
@@ -4115,26 +4145,27 @@ ApplicationWindow {
                                 root.pruneWatches()
                                 stage.dirty = true
                             }
-                            Dialogs.ColorDialog {
+                            ThemedColorDialog {
                                 id: xyColorPicker
                                 title: "选择 XY 轨迹颜色"
                                 onAccepted: body.updateXy({color: selectedColor.toString()})
                             }
                             PillButton {
                                 visible: body.xy
-                                anchors { top: parent.top; right: xyDrawer.visible ? xyDrawer.left : parent.right; topMargin: 10; rightMargin: xyDrawer.visible ? -1 : 12 }
+                                anchors { top: parent.top; right: xyDrawer.left; topMargin: 10; rightMargin: 12 - 13*xyDrawer.drawerProgress }
                                 z: 20; compact: true; implicitHeight: 28
                                 text: body.xyDrawerOpen ? "收起 ▸" : "⚙ XY"
                                 onClicked: body.xyDrawerOpen = !body.xyDrawerOpen
                             }
-                            Rectangle {
+                            GlassPanel {
                                 id: xyDrawer
-                                visible: body.xy && body.xyDrawerOpen
-                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                property real drawerProgress: body.xy && body.xyDrawerOpen ? 1 : 0
+                                Behavior on drawerProgress { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+                                visible: drawerProgress > 0.001
+                                opacity: drawerProgress
+                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; rightMargin: -width*(1-drawerProgress) }
                                 width: Math.max(220, Math.min(326, Math.max(220, body.width - 56)))
                                 z: 19; radius: 14
-                                color: Theme.glassPopup
-                                border.color: Theme.glassBorder
                                 Rectangle {
                                     anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
                                     width: 14; color: Theme.glassPopup; z: -1
@@ -4290,19 +4321,20 @@ ApplicationWindow {
                             property bool fftDrawerOpen: false
                             PillButton {
                                 visible: body.spectrum
-                                anchors { top: parent.top; right: fftDrawer.visible ? fftDrawer.left : parent.right; topMargin: 10; rightMargin: fftDrawer.visible ? -1 : 12 }
+                                anchors { top: parent.top; right: fftDrawer.left; topMargin: 10; rightMargin: 12 - 13*fftDrawer.drawerProgress }
                                 z: 20; compact: true; implicitHeight: 28
                                 text: body.fftDrawerOpen ? "收起 ▸" : "⚙ 频谱"
                                 onClicked: body.fftDrawerOpen = !body.fftDrawerOpen
                             }
-                            Rectangle {
+                            GlassPanel {
                                 id: fftDrawer
-                                visible: body.spectrum && body.fftDrawerOpen
-                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                property real drawerProgress: body.spectrum && body.fftDrawerOpen ? 1 : 0
+                                Behavior on drawerProgress { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+                                visible: drawerProgress > 0.001
+                                opacity: drawerProgress
+                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; rightMargin: -width*(1-drawerProgress) }
                                 width: Math.max(220, Math.min(320, Math.max(220, body.width - 56)))
                                 z: 19; radius: 14
-                                color: Theme.glassPopup
-                                border.color: Theme.glassBorder
                                 Rectangle {
                                     anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
                                     width: 14; color: Theme.glassPopup; z: -1
@@ -4526,12 +4558,14 @@ ApplicationWindow {
                                 return [a.lo/factor,a.hi/factor].concat(scales.raw[i] || [])
                             }
                             Dialog {
+                                enter: PopupMotion {}
+                                exit: PopupMotion { closing: true }
                                 id: limitsDialog
                                 parent: Overlay.overlay
                                 anchors.centerIn: parent
                                 title: "锁定纵轴范围"
                                 modal: true
-                                background: Rectangle { radius: Theme.radiusLg; color: Theme.winBg; border.color: Theme.glassBorder }
+                                background: GlassPanel {}
                                 header: Rectangle {
                                     implicitHeight: 36; radius: Theme.radiusLg; color: Theme.headBg
                                     Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 10; color: Theme.headBg }
@@ -5605,7 +5639,7 @@ ApplicationWindow {
                                 filterItems: [{label: "3MF / STL (*.3mf *.stl)", exts: "3mf,stl"}, {label: "所有文件 (*)", exts: ""}]
                                 onFileAccepted: p => body.editPoseObj("file", p)
                             }
-                            Dialogs.ColorDialog {
+                            ThemedColorDialog {
                                 id: poseDrawerColorPicker
                                 property string key: "color"
                                 title: "选择颜色"
@@ -5613,19 +5647,20 @@ ApplicationWindow {
                             }
                             PillButton {
                                 visible: body.pose
-                                anchors { top: parent.top; right: poseDrawer.visible ? poseDrawer.left : parent.right; topMargin: 10; rightMargin: poseDrawer.visible ? -1 : 12 }
+                                anchors { top: parent.top; right: poseDrawer.left; topMargin: 10; rightMargin: 12 - 13*poseDrawer.drawerProgress }
                                 z: 20; compact: true; implicitHeight: 28
                                 text: body.poseDrawerOpen ? "收起 ▸" : "⚙ 姿态"
                                 onClicked: body.poseDrawerOpen = !body.poseDrawerOpen
                             }
-                            Rectangle {
+                            GlassPanel {
                                 id: poseDrawer
-                                visible: body.pose && body.poseDrawerOpen
-                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                property real drawerProgress: body.pose && body.poseDrawerOpen ? 1 : 0
+                                Behavior on drawerProgress { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+                                visible: drawerProgress > 0.001
+                                opacity: drawerProgress
+                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; rightMargin: -width*(1-drawerProgress) }
                                 width: Math.max(220, Math.min(340, Math.max(220, body.width - 56)))
                                 z: 19; radius: 14
-                                color: Theme.glassPopup
-                                border.color: Theme.glassBorder
                                 Rectangle {
                                     anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
                                     width: 14; color: Theme.glassPopup; z: -1
@@ -5870,7 +5905,7 @@ ApplicationWindow {
                             }
                             // Floating top-right "⚙ 波形" / "收起 ▸" toggle & collapsible right frosted drawer ("波形窗口设置", Screenshot 4)
                             property bool waveDrawerOpen: false
-                            Dialogs.ColorDialog {
+                            ThemedColorDialog {
                                 id: waveVarColorPicker
                                 property string targetName: ""
                                 title: "通道颜色: " + targetName
@@ -5883,22 +5918,23 @@ ApplicationWindow {
                             }
                             PillButton {
                                 visible: body.wave
-                                anchors { top: parent.top; right: waveDrawer.visible ? waveDrawer.left : parent.right; topMargin: 10; rightMargin: waveDrawer.visible ? -1 : 12 }
+                                anchors { top: parent.top; right: waveDrawer.left; topMargin: 10; rightMargin: 12 - 13*waveDrawer.drawerProgress }
                                 z: 20
                                 compact: true
                                 implicitHeight: 28
                                 text: body.waveDrawerOpen ? "收起 ▸" : "⚙ 波形"
                                 onClicked: body.waveDrawerOpen = !body.waveDrawerOpen
                             }
-                            Rectangle {
+                            GlassPanel {
                                 id: waveDrawer
-                                visible: body.wave && body.waveDrawerOpen
-                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                                property real drawerProgress: body.wave && body.waveDrawerOpen ? 1 : 0
+                                Behavior on drawerProgress { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+                                visible: drawerProgress > 0.001
+                                opacity: drawerProgress
+                                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; rightMargin: -width*(1-drawerProgress) }
                                 width: Math.max(220, Math.min(340, Math.max(220, body.width - 56)))
                                 z: 19
                                 radius: 14
-                                color: Theme.glassPopup
-                                border.color: Theme.glassBorder
                                 Rectangle {
                                     anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
                                     width: 14; color: Theme.glassPopup; z: -1
@@ -6173,9 +6209,12 @@ ApplicationWindow {
                                 z: 25
                                 cursorShape: modelData.cur
                                 property var startRect: [0, 0, 0, 0]
+                                onReleased: panel.dragging = false
+                                onCanceled: panel.dragging = false
                                 property point startStagePt
                                 onPressed: event => {
                                     stage.activate(panel.index)
+                                    panel.dragging = true
                                     startRect = [panel.x, panel.y, panel.width, panel.height]
                                     startStagePt = mapToItem(stage, event.x, event.y)
                                 }
@@ -6794,9 +6833,13 @@ ApplicationWindow {
         // 2.5 Time Machine historical review / replay bar (1:1 Python qt_app.py::_build_time_machine_bar)
         Rectangle {
             id: tmBar
-            visible: root.reviewing || root.tmBarVisible
+            readonly property bool expanded: root.reviewing || root.tmBarVisible
+            property real tmHeight: expanded ? 44 : 0
+            Behavior on tmHeight { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
+            visible: tmHeight > 0.5
+            clip: true
             Layout.fillWidth: true
-            implicitHeight: 44
+            Layout.preferredHeight: tmHeight
             color: Theme.headBg
             Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: Theme.border }
             readonly property color tmAccent: Theme.isDark ? "#C084FC" : "#7C3AED"
@@ -7012,9 +7055,9 @@ ApplicationWindow {
                         const tick = root.slowTick
                         return root.recording.duration() > 0.002 || root.browsing || root.tmBarVisible
                     }
-                    variant: tmBar.visible ? "tonal" : "ghost"
+                    variant: tmBar.expanded ? "tonal" : "ghost"
                     onClicked: {
-                        if (tmBar.visible) root.exitTimeMachine(true)
+                        if (tmBar.expanded) root.exitTimeMachine(true)
                         else root.tmBarVisible = true
                     }
                 }

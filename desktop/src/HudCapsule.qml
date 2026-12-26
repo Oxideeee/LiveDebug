@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs as Dialogs
 import LiveDebug 1.0
 
 // 1:1 replica of live_debug/qt_hud.py::HudWatchOverlay (Screenshots 0, 4, 5, 6, 7)
@@ -325,7 +324,7 @@ Rectangle {
     width: collapsed ? 150 : expandedWidth
     height: collapsed ? 36 : expandedHeight
     radius: 16
-    color: Theme.withAlpha(Theme.headBg, Theme.isDark ? 0.94 : 0.97)
+    color: Theme.glassPopup
     border.width: 1
     border.color: aiMode ? Theme.withAlpha(Theme.primary,0.65) : Theme.glassBorder
     clip: true
@@ -334,7 +333,7 @@ Rectangle {
     Behavior on height { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
     Behavior on color { ColorAnimation { duration: Theme.animMs } }
 
-    Dialogs.ColorDialog {
+    ThemedColorDialog {
         id: rowColorDialog
         title: "选择曲线颜色"
         onAccepted: {
@@ -392,6 +391,7 @@ Rectangle {
             onTriggered: {
                 if (!hud.menuTargetRow) return
                 hud.colorTargetWatch = rowMenu.targetW
+                rowColorDialog.selectedColor = rowMenu.targetW.color || Theme.primary
                 rowColorDialog.open()
             }
         }

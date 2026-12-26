@@ -165,6 +165,10 @@ pub fn default_config() -> Map<String, Value> {
     ] {
         m.insert(key.into(), json!(""));
     }
+    m.insert("custom_themes".into(), json!([]));
+    m.insert("ui_contrast".into(), json!(100));
+    m.insert("glass_opacity".into(), json!(92));
+    m.insert("panel_anim_ms".into(), json!(240));
     m.insert("theme_id".into(), json!("dark"));
     m.insert("bg_image".into(), json!(""));
     m.insert("bg_fit".into(), json!("cover"));
@@ -400,6 +404,104 @@ fn merge_config(merged: &mut Map<String, Value>, patch: &Map<String, Value>) {
     }
 }
 
+fn custom_theme(raw: &Value) -> Result<Value, String> {
+    let field = |key: &str| {
+        raw[key]
+            .as_str()
+            .ok_or_else(|| format!("缺少主题字段 {key}"))
+    };
+    let id = field("theme_id")?;
+    let label = field("label")?.trim();
+    let mode = field("theme")?;
+    if id.is_empty()
+        || id.len() > 96
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        || label.is_empty()
+        || label.chars().count() > 48
+        || label.chars().any(char::is_control)
+        || !matches!(mode, "dark" | "light")
+    {
+        return Err("主题标识、名称或模式无效".into());
+    }
+    let color = |key: &str| {
+        let s = field(key)?;
+        if s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(s)
+        } else {
+            Err(format!("主题颜色 {key} 必须为 #RRGGBB"))
+        }
+    };
+    let mut theme = build_theme(
+        id,
+        label,
+        mode,
+        color("win_bg")?,
+        color("plot_bg")?,
+        color("head_bg")?,
+        color("fg")?,
+        color("primary")?,
+        color("primary_container")?,
+    );
+    // Validate optional palette entries too, but always derive them from the seeds.
+    for key in theme.as_object().unwrap().keys() {
+        if !matches!(key.as_str(), "theme_id" | "label" | "theme") && raw.get(key).is_some() {
+            color(key)?;
+        }
+    }
+    theme["builtin"] = json!(false);
+    Ok(theme)
+}
+
+pub fn import_theme(path: &str) -> Result<String, String> {
+    use std::io::Read;
+    if !Path::new(path)
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= 65536)
+    {
+        return Err("请选择不超过 64 KiB 的主题文件".into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let raw =
+        serde_json::from_reader(file.take(65537)).map_err(|e| format!("主题 JSON 无效: {e}"))?;
+    Ok(custom_theme(&raw)?.to_string())
+}
+
+fn normalize(config: &mut Map<String, Value>, strict: bool) -> Result<Vec<Value>, String> {
+    for (key, min, max, default) in [
+        ("ui_contrast", 80, 140, 100),
+        ("glass_opacity", 45, 100, 92),
+        ("panel_anim_ms", 0, 600, 240),
+    ] {
+        let n = config[key].as_i64().unwrap_or(default).clamp(min, max);
+        config.insert(key.into(), json!(n));
+    }
+    let mut presets = theme_presets();
+    for p in &mut presets {
+        p["builtin"] = json!(true);
+    }
+    let count = presets.len();
+    let mut ids: std::collections::HashSet<Value> =
+        presets.iter().map(|p| p["theme_id"].clone()).collect();
+    if strict && !config["custom_themes"].is_array() {
+        return Err("自定义主题必须为数组".into());
+    }
+    for raw in config["custom_themes"].as_array().into_iter().flatten() {
+        match custom_theme(raw) {
+            Ok(p) if ids.insert(p["theme_id"].clone()) => presets.push(p),
+            Ok(_) if strict => return Err("主题标识重复".into()),
+            Err(e) if strict => return Err(e),
+            _ => (),
+        }
+    }
+    config.insert("custom_themes".into(), json!(&presets[count..]));
+    if !ids.contains(&config["theme_id"]) {
+        config.insert("theme_id".into(), json!("dark"));
+    }
+    Ok(presets)
+}
+
 fn load_from(path: &Path) -> Value {
     let mut merged = default_config();
     if let Ok(raw) = std::fs::read_to_string(path) {
@@ -407,9 +509,10 @@ fn load_from(path: &Path) -> Value {
             merge_config(&mut merged, &obj);
         }
     }
+    let presets = normalize(&mut merged, false).expect("lenient configuration recovery");
     json!({
         "config": Value::Object(merged),
-        "presets": theme_presets(),
+        "presets": presets,
     })
 }
 
@@ -424,18 +527,19 @@ fn save_to(path: &Path, patch_json: &str) -> Result<Value, String> {
         _ => default_config(),
     };
     merge_config(&mut merged, obj);
+    let presets = normalize(&mut merged, true)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
     }
     let tmp = path.with_extension("json.tmp");
-    let text = serde_json::to_string_pretty(&Value::Object(merged.clone()))
-        .map_err(|e| e.to_string())?;
+    let text =
+        serde_json::to_string_pretty(&Value::Object(merged.clone())).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, text).map_err(|e| format!("写入配置失败: {e}"))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("替换配置文件失败: {e}"))?;
     Ok(json!({
         "ok": true,
         "config": Value::Object(merged),
-        "presets": theme_presets(),
+        "presets": presets,
     }))
 }
 
@@ -450,6 +554,63 @@ pub fn save_ui_config(patch_json: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_theme_roundtrip_and_limits() {
+        let dir = std::env::temp_dir().join(format!("ld_custom_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let file = dir.join("theme.json");
+        let mut seed = json!({"theme_id":"custom-1","label":"薄荷","theme":"dark","win_bg":"#101010","plot_bg":"#111111","head_bg":"#222222","fg":"#FFFFFF","primary":"#99FFCC","primary_container":"#334455"});
+        let patch = json!({"theme_id":"custom-1","custom_themes":[seed],"ui_contrast":145,"glass_opacity":20,"panel_anim_ms":800});
+        save_to(&path, &patch.to_string()).unwrap();
+        let loaded = load_from(&path);
+        let c = &loaded["config"];
+        assert_eq!(c["theme_id"], "custom-1");
+        assert_eq!(
+            (&c["ui_contrast"], &c["glass_opacity"], &c["panel_anim_ms"]),
+            (&json!(140), &json!(45), &json!(600))
+        );
+        assert_eq!(loaded["presets"][0]["builtin"], true);
+        let p = &loaded["presets"][12];
+        assert_eq!(p["builtin"], false);
+        assert!(p["border"].is_string());
+        save_text_file(file.to_str().unwrap(), &p.to_string()).unwrap();
+        assert_eq!(import_theme(file.to_str().unwrap()).unwrap(), p.to_string());
+        seed["primary"] = json!("#abcdef");
+        let updated = save_to(
+            &path,
+            &json!({"custom_themes":[seed],"ui_contrast":0,"glass_opacity":101,"panel_anim_ms":-1})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(updated["presets"][12]["accent"], "#abcdef");
+        let c = &updated["config"];
+        assert_eq!(
+            (&c["ui_contrast"], &c["glass_opacity"], &c["panel_anim_ms"]),
+            (&json!(80), &json!(100), &json!(0))
+        );
+        for bad in [json!("red"), json!("#12zz99"), json!("#汉字"), Value::Null] {
+            seed["primary"] = bad;
+            save_text_file(file.to_str().unwrap(), &seed.to_string()).unwrap();
+            assert!(import_theme(file.to_str().unwrap()).is_err());
+            assert!(save_to(&path, &json!({"custom_themes":[seed]}).to_string()).is_err());
+        }
+        save_text_file(file.to_str().unwrap(), "{broken").unwrap();
+        assert!(import_theme(file.to_str().unwrap()).is_err());
+        assert!(save_to(&path, r#"{"custom_themes":{}}"#).is_err());
+        assert!(save_to(&path, &json!({"custom_themes":[p,p]}).to_string()).is_err());
+        assert_eq!(load_from(&path)["config"]["theme_id"], "custom-1");
+        let removed = save_to(&path, r#"{"custom_themes":[]}"#).unwrap();
+        assert_eq!(removed["config"]["theme_id"], "dark");
+        assert_eq!(removed["presets"].as_array().unwrap().len(), 12);
+        let corrupt = json!({"custom_themes":[null,seed,p],"theme_id":"missing"});
+        std::fs::write(&path, corrupt.to_string()).unwrap();
+        let recovered = load_from(&path);
+        assert_eq!(recovered["config"]["theme_id"], "dark");
+        assert_eq!(recovered["presets"].as_array().unwrap().len(), 13);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn persists_export_and_display_settings_and_limits_recent_svds() {

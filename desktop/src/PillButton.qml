@@ -58,7 +58,7 @@ Button {
                     : control.variant === "ok" ? Theme.withAlpha(Theme.ok, 0.55)
                     : control.highlighted ? Theme.withAlpha(Theme.primary, 0.48)
                     : Theme.glassBorder
-        Behavior on color { ColorAnimation { duration: Theme.animMs } }
-        Behavior on border.color { ColorAnimation { duration: Theme.animMs } }
+        Behavior on color { ColorAnimation { duration: Theme.microAnimMs } }
+        Behavior on border.color { ColorAnimation { duration: Theme.microAnimMs } }
     }
 }

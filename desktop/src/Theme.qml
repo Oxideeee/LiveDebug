@@ -83,7 +83,11 @@ QtObject {
     property int logFontSize: 8
     property string defaultWaveStyle: "散点"
     property real waveLineWidth: 1.0
-    readonly property int animMs: animations ? 160 : 0
+    readonly property real uiContrast: Math.max(80, Math.min(140, config.ui_contrast ?? 100)) / 100
+    readonly property real glassOpacity: Math.max(45, Math.min(100, config.glass_opacity ?? 92)) / 100
+    readonly property int panelAnimMs: config.panel_anim_ms ?? 240
+    readonly property int animMs: animations ? Math.max(0, Math.min(600, panelAnimMs)) : 0
+    readonly property int microAnimMs: animations ? Math.min(140, Math.round(animMs * 0.6)) : 0
     readonly property int radiusSm: 8
     readonly property int radiusMd: 12
     readonly property int radiusLg: 16
@@ -93,11 +97,19 @@ QtObject {
         const q = Qt.color(c)
         return Qt.rgba(q.r, q.g, q.b, Math.max(0, Math.min(1, a)))
     }
-    readonly property color glassSurface: bgImage.length > 0 ? withAlpha(headBg, Math.max(0.76, winOpacity)) : headBg
-    readonly property color glassTopBar: withAlpha(statusBg, isDark ? 0.88 : 0.92)
-    readonly property color glassCard: withAlpha(headBg, isDark ? 0.86 : 0.91)
-    readonly property color glassPopup: withAlpha(headBg, isDark ? 0.94 : 0.96)
-    readonly property color glassBorder: withAlpha(border, isDark ? 0.72 : 0.85)
+    function mix(a, b, t) {
+        const u = Qt.color(a), v = Qt.color(b)
+        return Qt.rgba(u.r+(v.r-u.r)*t, u.g+(v.g-u.g)*t, u.b+(v.b-u.b)*t, 1)
+    }
+    function contrastColor(c) {
+        return uiContrast < 1 ? mix(c, headBg, 1-uiContrast) : mix(c, fg, (uiContrast-1)*0.65)
+    }
+    readonly property real surfaceAlpha: glassOpacity * (bgImage.length ? winOpacity : 1)
+    readonly property color glassSurface: withAlpha(headBg, surfaceAlpha)
+    readonly property color glassTopBar: withAlpha(statusBg, surfaceAlpha)
+    readonly property color glassCard: withAlpha(mix(headBg, fg, 0.04*uiContrast), surfaceAlpha)
+    readonly property color glassPopup: withAlpha(headBg, glassOpacity)
+    readonly property color glassBorder: withAlpha(border, (isDark ? 0.72 : 0.85)*uiContrast)
     readonly property color subtleTint: withAlpha(primary, isDark ? 0.14 : 0.12)
 
     function loadPayload(payload) {
@@ -167,8 +179,8 @@ QtObject {
         selBg = p.sel_bg
         statusBg = p.status_bg
         hover = p.hover
-        muted = p.muted
-        border = p.border
+        muted = contrastColor(p.muted)
+        border = contrastColor(p.border)
         ok = p.ok
         warn = p.warn
         danger = p.danger

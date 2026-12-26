@@ -17,7 +17,7 @@ CheckBox {
         color: control.checked ? Theme.primary : Theme.entryBg
         border.width: 1
         border.color: control.checked ? Theme.primary : (control.hovered ? Theme.primary : Theme.glassBorder)
-        Behavior on color { ColorAnimation { duration: Theme.animMs } }
+        Behavior on color { ColorAnimation { duration: Theme.microAnimMs } }
 
         Text {
             anchors.centerIn: parent

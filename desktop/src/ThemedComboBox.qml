@@ -81,10 +81,12 @@ ComboBox {
         color: control.down ? Theme.btnActive : (control.hovered ? Theme.hover : Theme.entryBg)
         border.width: 1
         border.color: control.activeFocus || control.popup.visible ? Theme.primary : Theme.glassBorder
-        Behavior on color { ColorAnimation { duration: Theme.animMs } }
+        Behavior on color { ColorAnimation { duration: Theme.microAnimMs } }
     }
 
     popup: Popup {
+        enter: PopupMotion { compact: true }
+        exit: PopupMotion { compact: true; closing: true }
         y: control.height + 4
         x: Math.min(0, control.width - width)
         width: Math.max(control.width, control.popupMinWidth)
@@ -98,9 +100,9 @@ ComboBox {
             currentIndex: control.highlightedIndex
             ScrollIndicator.vertical: ScrollIndicator {}
         }
-        background: Rectangle {
+        background: GlassPanel {
             radius: Theme.radiusMd
-            color: Theme.glassPopup
+            underlay: true
             border.width: 1
             border.color: Theme.glassBorder
         }

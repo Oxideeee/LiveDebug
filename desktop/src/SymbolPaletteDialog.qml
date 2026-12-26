@@ -5,6 +5,8 @@ import LiveDebug 1.0
 
 // 1:1 replica of Python live_debug/qt_dialogs.py::SymbolPaletteDialog (Screenshot 5)
 Popup {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -293,12 +295,7 @@ Popup {
         searchField.selectAll()
     }
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.winBg
-        border.width: 1
-        border.color: Theme.glassBorder
-    }
+    background: GlassPanel {}
 
     ColumnLayout {
         anchors.fill: parent

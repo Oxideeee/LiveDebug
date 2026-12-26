@@ -161,6 +161,13 @@ public:
             return QStringLiteral("{\"ok\":false,\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
         }
     }
+    Q_INVOKABLE QString importTheme(const QString &path) const {
+        try {
+            return text(import_theme(path.toStdString()));
+        } catch (const std::exception &e) {
+            return QStringLiteral("ERROR:") + QString::fromUtf8(e.what());
+        }
+    }
     Q_INVOKABLE QString saveTextFile(const QString &path, const QString &content) const {
         try {
             return text(save_text_file(path.toStdString(), content.toStdString()));
@@ -751,6 +758,10 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedTextField.qml")), "LiveDebug", 1, 0, "ThemedTextField");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedSpinBox.qml")), "LiveDebug", 1, 0, "ThemedSpinBox");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedSlider.qml")), "LiveDebug", 1, 0, "ThemedSlider");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedColorDialog.qml")), "LiveDebug", 1, 0, "ThemedColorDialog");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/GlassPanel.qml")), "LiveDebug", 1, 0, "GlassPanel");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/PopupMotion.qml")), "LiveDebug", 1, 0, "PopupMotion");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AuraBackdrop.qml")), "LiveDebug", 1, 0, "AuraBackdrop");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedMenu.qml")), "LiveDebug", 1, 0, "ThemedMenu");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedMenuItem.qml")), "LiveDebug", 1, 0, "ThemedMenuItem");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ThemedMenuSeparator.qml")), "LiveDebug", 1, 0, "ThemedMenuSeparator");
@@ -1060,7 +1071,7 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     {"send_plain_left_click_wave", 160, nullptr},
                     {"verify_no_left_click_and_open_ab_tm", 320, "blank_11_ab_timemachine_live.png"},
                     {"verify_tm_replay_and_resume", 260, "blank_12_ab_timemachine_replay.png"},
-                    {"resume_and_final_disconnect", 220, nullptr},
+                    {"resume_and_final_disconnect", 340, nullptr},
                     {"open_log_and_prompt", 350, nullptr},
                     {"verify_log_and_prompt", 100, nullptr}
                 };
@@ -1212,7 +1223,8 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     "00_empty", "01_target", "02_filedlg", "04_wave_drawer",
                     "05_symbol_palette", "06_pose3d_drawer", "07_xy_drawer",
                     "08_fft_drawer", "09_svd", "10_mem", "11_aibridge",
-                    "12_settings_theme", "13_settings_bg", "14_settings_acq", "15_fault"
+                    "12_settings_theme", "12_settings_motion", "12_settings_editor",
+                    "12_settings_picker", "13_settings_bg", "14_settings_acq", "15_fault"
                 };
                 auto idx = std::make_shared<int>(0);
                 auto step = std::make_shared<std::function<void()>>();
@@ -1223,7 +1235,7 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     }
                     const auto name = views.at(*idx);
                     QMetaObject::invokeMethod(window, "prepareAuditView", Q_ARG(QVariant, QVariant(name)));
-                    const int delayMs = (name == "09_svd" || name == "08_fft_drawer" || name == "15_fault") ? 450 : 220;
+                    const int delayMs = (name == "09_svd" || name == "08_fft_drawer" || name == "15_fault") ? 450 : 350;
                     QTimer::singleShot(delayMs, window, [window, dir, name, idx, step]() {
                         const auto path = dir + "/" + name + ".png";
                         const bool ok = window->grabWindow().save(path);

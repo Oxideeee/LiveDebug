@@ -5,6 +5,8 @@ import LiveDebug 1.0
 
 // 1:1 replica of Python live_debug/qt_dialogs.py::FaultDiagnosisDialog (Screenshot 15)
 Dialog {
+    enter: PopupMotion { }
+    exit: PopupMotion { closing: true }
     id: dlg
     title: "HardFault 一键诊断"
     modal: false
@@ -105,12 +107,7 @@ Dialog {
 
     onOpened: runDiagnose()
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.winBg
-        border.width: 1
-        border.color: Theme.glassBorder
-    }
+    background: GlassPanel {}
 
     ThemedFileDialog {
         id: exportReportDlg
