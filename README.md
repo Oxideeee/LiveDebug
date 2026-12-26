@@ -35,7 +35,7 @@
 
 **LiveDebug** is a standalone, zero-instrumentation embedded live variable debugger, high-speed oscilloscope, GPU-accelerated 3D attitude visualizer, and AI closed-loop debugging workbench built with **Rust**, **Qt Quick 6.9**, and **C++17** (zero Python runtime required). It parses `.elf` / `.axf` DWARF symbols directly and samples target RAM over SWD (`J-Link`, `CMSIS-DAP`, `ST-LINK`, `probe-rs`, `OpenOCD`, `pyOCD`, `GDB Server`) — plus a built-in `Mock` mode for offline exploration.
 
-**[Quick Install](#-installation)** · **[Benchmarks](#-benchmarks)** · **[Controls & Shortcuts](#%EF%B8%8F-controls--shortcuts)** · **[Structure & Tests](#-project-structure--tests)** · **[Changelog](CHANGELOG.md)**
+**[Quick Install](#-installation)** · **[Benchmarks](#-benchmarks)** · **[Controls & Shortcuts](#%EF%B8%8F-controls--shortcuts)** · **[Structure & Tests](#-project-structure--tests)** · **[Roadmap](HANDOVER.md#roadmap)** · **[Dev log](开发日志/README.md)** · **[Changelog](CHANGELOG.md)**
 
 Like LiveDebug? Give it a star to follow upcoming updates!
 
@@ -253,8 +253,9 @@ LiveDebug/
 │       └── *.qml            # Modular UI (Project, WaveView, PoseView, XyView, FftView...)
 ├── media/                   # Showcase screenshots
 ├── Makefile                 # build / run / test / clippy / desktop / bundle-linux
+├── 开发日志/                # Dated implementation and test records (Chinese)
 ├── CHANGELOG.md             # Release history
-└── HANDOVER.md              # Engineering notes, roadmap & benchmark logs
+└── HANDOVER.md              # Engineering notes, roadmap and validation baseline
 ```
 
 Run the automated offline verification suite from `desktop/` (zero hardware required):

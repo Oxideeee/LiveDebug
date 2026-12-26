@@ -35,7 +35,7 @@
 
 **LiveDebug** 是一款基于 **Rust**、**Qt Quick 6.9** 与 **C++17** 的独立桌面嵌入式实时变量调试器、高频示波器、GPU 加速 3D 姿态可视化与 AI 闭环调试工作台（运行时零 Python 依赖）。直接解析 `.elf` / `.axf` 的 DWARF 符号布局，通过 SWD 探针（`J-Link`、`CMSIS-DAP`、`ST-LINK`、`probe-rs`、`OpenOCD`、`pyOCD`、`GDB Server`）免改固件实时读写芯片 RAM；无真机时亦可启用内置 `Mock` 模式完整体验。
 
-**[快速安装](#-快速安装)** · **[实测基准](#-实测基准)** · **[操作速查](#%EF%B8%8F-操作速查)** · **[目录与测试](#-目录结构与测试)** · **[更新日志](CHANGELOG.md)**
+**[快速安装](#-快速安装)** · **[实测基准](#-实测基准)** · **[操作速查](#%EF%B8%8F-操作速查)** · **[目录与测试](#-目录结构与测试)** · **[功能规划](HANDOVER.md#roadmap)** · **[开发日志](开发日志/README.md)** · **[更新日志](CHANGELOG.md)**
 
 觉得好用的话，欢迎点亮右上角 Star 支持持续更新！
 
@@ -253,8 +253,9 @@ LiveDebug/
 │       └── *.qml            # 模块化界面（Project、WaveView、PoseView、XyView、FftView 等）
 ├── media/                   # 界面展示截图
 ├── Makefile                 # build / run / test / clippy / desktop / bundle-linux
+├── 开发日志/                # 按日期归档的开发进度与验证记录
 ├── CHANGELOG.md             # 更新日志
-└── HANDOVER.md              # 工程交接、路线图与实测记录
+└── HANDOVER.md              # 工程交接、功能规划与验证基线
 ```
 
 在 `desktop/` 目录运行完整离线门禁（无需真机探针）：
