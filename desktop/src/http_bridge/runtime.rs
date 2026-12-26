@@ -110,6 +110,7 @@ impl Runtime {
         self.valid = Arc::new(AtomicBool::new(true));
     }
     fn stop_all(&mut self, r: &mut Recording) -> Value {
+        self.dispatcher.cancel_injections();
         self.cancel();
         let (n, safe) = self.hub.emergency_stop();
         self.fallback(r, safe);
@@ -237,6 +238,7 @@ impl Runtime {
         }
         let t = now.duration_since(self.start).as_secs_f64();
         let mut expired = vec![];
+        let mut failures = vec![];
         let mut outputs = vec![];
         for (id, b) in &mut self.hub.injectors {
             if b.expired(t) {
@@ -251,6 +253,14 @@ impl Runtime {
                 continue;
             }
             let values = b.evaluate(t, &x.unwrap_or_else(|| vec![0.; b.binding.inputs.len()]));
+            let values = match values {
+                Ok(v) => v,
+                Err(e) => {
+                    failures.push(format!("注入失败 · {id} · {e}"));
+                    expired.push(id.clone());
+                    continue;
+                }
+            };
             if values.is_empty() {
                 expired.push(id.clone());
                 continue;
@@ -274,6 +284,9 @@ impl Runtime {
             }
         }
         self.apply(r, items, None, false);
+        for msg in failures {
+            self.log(msg)
+        }
         for id in expired {
             let b = self.hub.injectors.remove(&id).unwrap();
             self.log(format!("注入已结束 · {id}"));
@@ -286,6 +299,7 @@ impl Runtime {
         a: &Value,
         ctx: &Value,
         external: bool,
+        mut injector: Option<InternalInjectorBinding>,
     ) -> Result<Value, String> {
         let id = a["id"]
             .as_str()
@@ -336,15 +350,12 @@ impl Runtime {
                 }
             }
         }
-        let injector = if external {
-            None
-        } else {
-            Some(InternalInjectorBinding::new(
-                b.clone(),
-                a,
-                self.start.elapsed().as_secs_f64(),
-            )?)
-        };
+        let start = self.start.elapsed().as_secs_f64();
+        if let Some(i) = injector.as_mut() {
+            i.restart(start)
+        } else if !external {
+            injector = Some(InternalInjectorBinding::new(b.clone(), a, start)?)
+        }
         for n in &ns {
             r.ensure_ai(n)?
         }
@@ -595,6 +606,9 @@ impl Runtime {
         if req.deadline <= Instant::now() && req.command != "ld_emergency_stop" {
             return Err("expired request".into());
         }
+        if req.injector.is_some() && req.stop_generation != queue.stop_generation() {
+            return Err("injection cancelled by emergency stop".into());
+        }
         if ctx["ok"] == false {
             queue.finish(id, ctx);
             return Ok(());
@@ -616,9 +630,13 @@ impl Runtime {
                 out
             }
             "ld_probe_control" => return self.control(r, &req, ctx),
-            "ld_inject_signal" | "ld_bind_external_policy" => {
-                self.bind(r, a, &ctx, req.command == "ld_bind_external_policy")?
-            }
+            "ld_inject_signal" | "ld_bind_external_policy" => self.bind(
+                r,
+                a,
+                &ctx,
+                req.command == "ld_bind_external_policy",
+                req.injector,
+            )?,
             "ld_emergency_stop" => self.stop_all(r),
             "controller/step" => return self.step(r, &req),
             "ld_write_vars" => {
@@ -871,7 +889,7 @@ pub fn gui_bridge_emergency_stop(r: &mut Recording) -> String {
 pub fn gui_bridge_inject_shadow(r: &mut Recording) -> String {
     RT.with_borrow_mut(|rt| {
         let a = json!({"id":"demo_sine","kind":"sine","virtual_name":"ai.demo_sine.ref","params":{"freq":1.5}});
-        if let Err(e) = rt.bind(r, &a, &Value::Null, false) { return error(e).to_string(); }
+        if let Err(e) = rt.bind(r, &a, &Value::Null, false, None) { return error(e).to_string(); }
         rt.log("已插入影子波形 · ai.demo_sine.ref");
         rt.tick(r);
         rt.status().to_string()

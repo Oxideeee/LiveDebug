@@ -432,14 +432,51 @@ mod tests {
                 cmd("ld_read_snapshot", json!({}))["values"]["ai.u"]["value"],
                 -0.5
             );
-            let rpc = request(
-                "/mcp",
-                json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ld_inject_signal","arguments":{"kind":"ramp"}}}),
+            let model = ai_engine::policy_tests::http_model();
+            assert_eq!(
+                cmd(
+                    "ld_inject_signal",
+                    json!({"id":"math","kind":"expr","params":{"expr":"3+t"},"max":2})
+                )["ok"],
+                true
             );
-            assert_eq!(rpc["id"], 7);
-            assert_eq!(rpc["result"]["isError"], false);
-            assert_eq!(state()["injection_count"], 1);
-            assert_eq!(cmd("ld_emergency_stop", json!({}))["stopped"], 1);
+            assert_eq!(
+                cmd(
+                    "ld_inject_signal",
+                    json!({"id":"net","kind":"mlp","model_path":model.0,"inputs":["ai.math.out0"],"max":3})
+                )["ok"],
+                true
+            );
+            drop(model);
+            std::thread::sleep(Duration::from_millis(65));
+            let snap = cmd("ld_read_snapshot", json!({}));
+            for (channel, value) in [("ai.math.out0", 2.), ("ai.net.out0", 3.)] {
+                assert_eq!(snap["values"][channel]["value"], value, "{snap}");
+                assert!(snap["values"][channel]["samples"].as_u64().unwrap() >= 2);
+            }
+            let list = cmd("ld_inject_signal", json!({"action":"list"}));
+            assert!(list["injectors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["saturation_count"].as_u64().unwrap() > 0));
+            assert_eq!(cmd("ld_emergency_stop", json!({}))["stopped"], 2);
+            assert_eq!(state()["injection_count"], 0);
+            let model = ai_engine::policy_tests::http_model();
+            for args in [
+                json!({"kind":"ramp"}),
+                json!({"kind":"expr","expr":"sin(t)"}),
+                json!({"kind":"mlp","params":{"model_path":model.0}}),
+            ] {
+                let rpc = request(
+                    "/mcp",
+                    json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ld_inject_signal","arguments":args}}),
+                );
+                assert_eq!(rpc["id"], 7);
+                assert_eq!(rpc["result"]["isError"], false);
+                assert_eq!(state()["injection_count"], 1);
+                assert_eq!(cmd("ld_emergency_stop", json!({}))["stopped"], 1);
+            }
             assert_eq!(write()["error"], "write_locked");
             assert_eq!(cmd("ld_emergency_stop", json!({}))["ok"], true);
         });
@@ -463,6 +500,37 @@ mod tests {
         }
         gui_bridge_stop(&mut rec);
         client.join().unwrap();
+    }
+
+    #[test]
+    fn emergency_stop_invalidates_pending_model() {
+        let mut rec = crate::Recording::default();
+        let started: Value = serde_json::from_str(&gui_bridge_start(&mut rec, 0, false)).unwrap();
+        let addr =
+            std::net::SocketAddr::from(([127, 0, 0, 1], started["port"].as_u64().unwrap() as u16));
+        let client = std::thread::spawn(move || {
+            let model = ai_engine::policy_tests::http_model();
+            let body =
+                json!({"command":"ld_inject_signal","args":{"kind":"mlp","model_path":model.0}})
+                    .to_string();
+            send_raw(
+                addr,
+                &format!(
+                    "POST /command HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        });
+        let start = std::time::Instant::now();
+        while gui_bridge_poll(&mut rec).is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::yield_now();
+        }
+        gui_bridge_emergency_stop(&mut rec);
+        gui_bridge_reply(&mut rec, r#"{"ok":true}"#);
+        let reply = client.join().unwrap();
+        gui_bridge_stop(&mut rec);
+        assert!(reply.contains("cancelled by emergency stop"), "{reply}");
     }
 
     #[test]

@@ -30,8 +30,10 @@ fn tools(active: bool) -> Value {
         {"name":"ld_read_rtt","description":"查看 _SEGGER_RTT 控制块信息并读取模拟 RTT 日志与二进制流预览（只读）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "proto":{"type":"string","enum":["justfloat","fixed"],"default":"justfloat"},"channels":{"type":"integer","minimum":1,"maximum":16,"default":3}
         }}},
-        {"name":"ld_eval_shadow","description":"安全影子计算引擎：求值信号发生器(const/sine/square/triangle/step/chirp)、LQR 矩阵控制律或 MLP 策略，带硬限幅，不写入目标内存","inputSchema":{"type":"object","additionalProperties":true,"properties":{
-            "mode":{"type":"string","enum":["signal","lqr","mlp"],"default":"signal"}
+        {"name":"ld_eval_shadow","description":"安全影子计算引擎：求值信号发生器(const/sine/square/triangle/step/chirp)、expr 表达式、LQR 矩阵控制律或 MLP 策略（layers 或 .npz/.json model_path，linear/none/identity、tanh、relu、sigmoid、gelu），带硬限幅，不写入目标内存","inputSchema":{"type":"object","additionalProperties":true,"properties":{
+            "mode":{"type":"string","enum":["signal","lqr","mlp","expr"],"default":"signal"},
+            "inputs":{"type":"array","items":{"type":"string"}},"state":{"type":"array","items":{"type":"number"}},"t":{"type":"number"},
+            "expr":{"type":"string"},"exprs":{"type":"array","items":{"type":"string"},"maxItems":64},"model_path":{"type":"string"},"layers":{"type":"array","items":{"type":"object"}},"params":{"type":"object"}
         }}},
         {"name":"ld_discover_probes","description":"扫描本机已连接的 USB 调试探针（J-Link、ST-Link、CMSIS-DAP 及可选 probe-rs 探针，只读不占用）","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}},
         {"name":"ld_read_memory","description":"只读查看指定地址段的内存十六进制与 ASCII 转储（模拟模式，支持 8/16/32-bit LE）","inputSchema":{"type":"object","additionalProperties":false,"properties":{
@@ -230,9 +232,16 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
                         .as_array()
                         .is_none_or(|options| options.contains(v))
             }
-            Some("array") => v
-                .as_array()
-                .is_some_and(|names| names.len() <= 64 && names.iter().all(Value::is_string)),
+            Some("object") => v.is_object(),
+            Some("array") => v.as_array().is_some_and(|items| {
+                items.len() as u64 <= field["maxItems"].as_u64().unwrap_or(u64::MAX)
+                    && items.iter().all(|item| match field["items"]["type"].as_str() {
+                        Some("number") => item.is_number(),
+                        Some("object") => item.is_object(),
+                        Some("string") => item.is_string(),
+                        _ => false,
+                    })
+            }),
             Some("boolean") => v.is_boolean(),
             Some("integer") => v.as_u64().is_some_and(|n| {
                 n >= field["minimum"].as_u64().unwrap_or(0)
@@ -664,5 +673,12 @@ bad
         let shadow = call(&data, &code, None, &json!({"name":"ld_eval_shadow","arguments":{"mode":"lqr","K":[[1.0,2.0]],"state":[1.0,0.5]}})).unwrap();
         assert_eq!(shadow["ok"], true);
         assert_eq!(shadow["output"][0], -2.0);
+        for args in [
+            json!({"mode":"expr","params":{"expr":"2*x0"},"state":[2]}),
+            json!({"mode":"mlp","layers":[{"W":[[2]]}],"state":[2]}),
+        ] {
+            let result = call(&data, &code, None, &json!({"name":"ld_eval_shadow","arguments":args})).unwrap();
+            assert_eq!(result["output"][0], 4.);
+        }
     }
 }

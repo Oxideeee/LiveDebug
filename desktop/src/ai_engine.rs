@@ -100,60 +100,59 @@ fn eval_lqr(spec: &Value, state: &[f64]) -> Result<Vec<f64>, String> {
     Ok(out)
 }
 
-fn eval_mlp(spec: &Value, input: &[f64]) -> Result<Vec<f64>, String> {
-    let layers = spec["layers"]
-        .as_array()
-        .filter(|l| !l.is_empty())
-        .ok_or("MLP requires non-empty layers array")?;
-    let mut cur = input.to_vec();
-    for (li, layer) in layers.iter().enumerate() {
-        let weights = layer["w"]
-            .as_array()
-            .or_else(|| layer["W"].as_array())
-            .ok_or("MLP layer missing w")?;
-        let zero = vec![json!(0); weights.len()];
-        let biases = layer["b"].as_array().unwrap_or(&zero);
-        if weights.len() != biases.len() {
-            return Err(format!("MLP layer {li} w/b length mismatch"));
-        }
-        let act = layer["act"].as_str().unwrap_or("linear");
-        let mut next = Vec::with_capacity(weights.len());
-        for (r, (w_row_v, b_v)) in weights.iter().zip(biases).enumerate() {
-            let w_row = w_row_v.as_array().ok_or("MLP invalid weight row")?;
-            if w_row.len() != cur.len() {
-                return Err(format!(
-                    "MLP layer {li} row {r} expected {} inputs, got {}",
-                    w_row.len(),
-                    cur.len()
-                ));
-            }
-            let mut z = b_v.as_f64().ok_or("MLP non-numeric bias")?;
-            for (wv, &xv) in w_row.iter().zip(&cur) {
-                z += wv.as_f64().ok_or("MLP non-numeric weight")? * xv;
-            }
-            let y = match act {
-                "relu" => z.max(0.0),
-                "tanh" => z.tanh(),
-                "sigmoid" => 1.0 / (1.0 + (-z).exp()),
-                "linear" | "" => z,
-                other => return Err(format!("unsupported activation: {other}")),
-            };
-            if !y.is_finite() {
-                return Err("non-finite MLP output".into());
-            }
-            next.push(y);
-        }
-        cur = next;
+mod expr;
+mod mlp;
+
+fn merged(a: &Value) -> Value {
+    let mut spec = a.clone();
+    if let (Some(obj), Some(params)) = (spec.as_object_mut(), a["params"].as_object()) {
+        obj.extend(params.clone())
     }
-    let lo = spec["min"].as_f64();
-    let hi = spec["max"].as_f64();
-    for v in &mut cur {
-        *v = clamp_opt(*v, lo, hi);
-    }
-    Ok(cur)
+    spec
 }
 
-/// Evaluate a shadow-only signal generator, LQR gain, or MLP policy.
+enum Policy {
+    Expressions(Vec<expr::Expr>),
+    Network(Vec<mlp::Layer>),
+}
+impl Policy {
+    fn prepare(mode: &str, spec: &Value, inputs: &[String]) -> Result<Self, String> {
+        match mode {
+            "expr" => Ok(Self::Expressions(expr::compile(spec, inputs)?)),
+            "mlp" => Ok(Self::Network(mlp::load(spec)?)),
+            _ => Err("invalid policy".into()),
+        }
+    }
+    fn run(&self, t: f64, x: &[f64], count: Option<usize>) -> Result<Vec<f64>, String> {
+        match self {
+            Self::Expressions(es) => (0..count.unwrap_or(es.len()))
+                .map(|i| es[i.min(es.len() - 1)].eval(t, x))
+                .collect(),
+            Self::Network(layers) => {
+                let mut y = mlp::eval(layers, x)?;
+                if let Some(n) = count {
+                    y.resize(n, 0.)
+                }
+                Ok(y)
+            }
+        }
+    }
+}
+fn shadow_policy(mode: &str, a: &Value) -> Result<Vec<f64>, String> {
+    let s = merged(a);
+    let x: Vec<f64> = serde_json::from_value(s.get("state").cloned().unwrap_or(json!([])))
+        .map_err(|_| "expected numeric state")?;
+    let inputs: Vec<String> = serde_json::from_value(s.get("inputs").cloned().unwrap_or(json!([])))
+        .map_err(|_| "invalid inputs")?;
+    let policy = Policy::prepare(mode, &s, &inputs)?;
+    let mut y = policy.run(s["t"].as_f64().unwrap_or(0.), &x, None)?;
+    for v in &mut y {
+        *v = clamp_opt(*v, s["min"].as_f64(), s["max"].as_f64())
+    }
+    Ok(y)
+}
+
+/// Evaluate a shadow-only signal, expression, LQR gain, or MLP policy.
 pub fn eval_shadow(args: &Value) -> Value {
     let mode = args["mode"].as_str().unwrap_or("signal");
     match mode {
@@ -178,18 +177,10 @@ pub fn eval_shadow(args: &Value) -> Value {
                 Err(e) => json!({"ok": false, "error": e}),
             }
         }
-        "mlp" => {
-            let Some(input) = args["state"]
-                .as_array()
-                .and_then(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
-            else {
-                return json!({"ok": false, "error": "MLP requires numeric state array"});
-            };
-            match eval_mlp(args, &input) {
-                Ok(u) => json!({"ok": true, "shadow": true, "mode": "mlp", "output": u}),
-                Err(e) => json!({"ok": false, "error": e}),
-            }
-        }
+        "expr" | "mlp" => match shadow_policy(mode, args) {
+            Ok(output) => json!({"ok":true,"shadow":true,"mode":mode,"output":output}),
+            Err(e) => json!({"ok":false,"error":e}),
+        },
         _ => json!({"ok": false, "error": format!("unsupported shadow mode: {mode}")}),
     }
 }
@@ -345,6 +336,8 @@ impl Binding {
 pub struct InternalInjectorBinding {
     pub binding: Binding,
     spec: Value,
+    policy: Option<Policy>,
+    saturation_count: u64,
     start: f64,
     next: f64,
     period: f64,
@@ -352,12 +345,11 @@ pub struct InternalInjectorBinding {
 }
 impl InternalInjectorBinding {
     pub fn new(binding: Binding, a: &Value, start: f64) -> Result<Self, String> {
-        let mut spec = a.clone();
-        if let Some(p) = a["params"].as_object() {
-            spec.as_object_mut()
-                .ok_or("invalid params")?
-                .extend(p.clone())
-        }
+        let mut spec = merged(a);
+        let policy = match spec["kind"].as_str() {
+            Some(mode @ ("expr" | "mlp")) => Some(Policy::prepare(mode, &spec, &binding.inputs)?),
+            _ => None,
+        };
         let rate = spec["rate_hz"].as_f64().unwrap_or(100.);
         let duration = spec["duration_s"].as_f64();
         if !(0.0..=1000.).contains(&rate) || rate == 0. || duration.is_some_and(|d| d <= 0.) {
@@ -400,19 +392,33 @@ impl InternalInjectorBinding {
         if spec["u_ff"].is_number() {
             spec["u_ff"] = json!([spec["u_ff"]]);
         }
+        // The prepared policy owns the decoded weights and expressions.
+        if policy.is_some() {
+            spec = json!({"kind":spec["kind"]});
+        }
         let b = Self {
             binding,
             spec,
+            policy,
+            saturation_count: 0,
             start,
             next: start,
             period: 1. / rate,
             duration,
         };
-        b.raw(start, &vec![0.; b.binding.inputs.len()])?;
+        // A valid expression such as 1/x0 need not be defined at a synthetic zero state.
+        if b.policy.is_none() {
+            b.raw(start, &vec![0.; b.binding.inputs.len()])?;
+        }
         Ok(b)
+    }
+    pub fn restart(&mut self, start: f64) {
+        self.start = start;
+        self.next = start;
     }
     pub fn info(&self) -> Value {
         let mut v = self.binding.info();
+        v["saturation_count"] = json!(self.saturation_count);
         v["kind"] = self.spec["kind"].clone();
         v["rate_hz"] = json!(1. / self.period);
         v["duration_s"] = json!(self.duration);
@@ -426,9 +432,11 @@ impl InternalInjectorBinding {
     }
     fn raw(&self, now: f64, x: &[f64]) -> Result<Vec<f64>, String> {
         let n = self.binding.outputs.len();
+        if let Some(policy) = &self.policy {
+            return policy.run((now - self.start).max(0.), x, Some(n));
+        }
         let y = match self.spec["kind"].as_str() {
             Some("lqr") => eval_lqr(&self.spec, x)?,
-            Some("mlp") => eval_mlp(&self.spec, x)?,
             _ => vec![eval_signal(&self.spec, (now - self.start).max(0.))?; n],
         };
         if y.len() != n {
@@ -436,18 +444,21 @@ impl InternalInjectorBinding {
         }
         Ok(y)
     }
-    pub fn evaluate(&mut self, now: f64, x: &[f64]) -> Vec<(String, f64, bool)> {
+    pub fn evaluate(&mut self, now: f64, x: &[f64]) -> Result<Vec<(String, f64, bool)>, String> {
         if self.expired(now) || !self.due(now) {
-            return vec![];
+            return Ok(vec![]);
         }
         // Skip missed deadlines rather than burst stale hardware writes.
         self.next = self.start + (((now - self.start) / self.period).floor() + 1.) * self.period;
-        self.binding
+        let outputs: Vec<_> = self
+            .binding
             .outputs
             .iter()
-            .zip(self.raw(now, x).unwrap_or_default())
+            .zip(self.raw(now, x)?)
             .map(|(o, y)| o.clamp(y))
-            .collect()
+            .collect();
+        self.saturation_count += outputs.iter().filter(|o| o.2).count() as u64;
+        Ok(outputs)
     }
 }
 pub struct ExternalPolicyBinding {
@@ -503,12 +514,12 @@ mod live_tests {
             let a = json!({"kind":kind,"min":-0.1,"max":0.1,"inputs":["x"],"K":[2],"layers":[{"W":[[2]]}],"rate_hz":10,"duration_s":1,"offset":3,"value":3});
             let mut i =
                 InternalInjectorBinding::new(Binding::parse(&a, false).unwrap(), &a, 1.).unwrap();
-            let y = i.evaluate(1., &[1.]);
+            let y = i.evaluate(1., &[1.]).unwrap();
             assert_eq!(y[0].1.abs(), 0.1);
             assert!(y[0].2);
-            assert!(i.evaluate(1.01, &[1.]).is_empty());
-            assert_eq!(i.evaluate(1.2, &[1.]).len(), 1);
-            assert!(i.expired(2.) && i.evaluate(2., &[1.]).is_empty());
+            assert!(i.evaluate(1.01, &[1.]).unwrap().is_empty());
+            assert_eq!(i.evaluate(1.2, &[1.]).unwrap().len(), 1);
+            assert!(i.expired(2.) && i.evaluate(2., &[1.]).unwrap().is_empty());
         }
     }
     #[test]
@@ -548,3 +559,6 @@ mod live_tests {
         assert_eq!(h.emergency_stop().0, 0);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod policy_tests;

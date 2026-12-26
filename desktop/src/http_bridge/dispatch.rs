@@ -1,4 +1,4 @@
-// Only request metadata and one-shot senders cross the HTTP/Qt boundary.
+// Prepare immutable controller programs on the HTTP worker before handing them to Qt.
 // The Qt thread owns Recording and the controller hub exclusively.
 use super::*;
 use std::collections::{HashMap, VecDeque};
@@ -13,6 +13,7 @@ pub(super) struct Dispatcher {
 struct Queue {
     closed: bool,
     next: u64,
+    stop_generation: u64,
     requests: VecDeque<Request>,
     waiting: HashMap<u64, mpsc::Sender<Value>>,
     completed: VecDeque<Value>,
@@ -22,6 +23,8 @@ pub(super) struct Request {
     pub command: String,
     pub args: Value,
     pub deadline: Instant,
+    pub stop_generation: u64,
+    pub injector: Option<ai_engine::InternalInjectorBinding>,
 }
 pub(super) fn error(e: impl ToString) -> Value {
     json!({"ok":false,"error":e.to_string()})
@@ -46,6 +49,12 @@ fn canonical(name: &str) -> &str {
         .unwrap_or(name)
 }
 impl Dispatcher {
+    pub fn cancel_injections(&self) {
+        self.queue.lock().unwrap().stop_generation += 1;
+    }
+    pub fn stop_generation(&self) -> u64 {
+        self.queue.lock().unwrap().stop_generation
+    }
     pub fn close(&self) {
         let mut q = self.queue.lock().unwrap();
         q.closed = true;
@@ -147,6 +156,24 @@ impl Dispatcher {
         if name != "ld_emergency_stop" && !args.is_null() && !args.is_object() {
             return error("expected arguments object");
         }
+        // A slow model load must not restart an injector after emergency stop.
+        let stop_generation = self.stop_generation();
+        let injector = if name == "ld_inject_signal"
+            && matches!(
+                args["params"].get("kind").unwrap_or(&args["kind"]).as_str(),
+                Some("mlp" | "expr")
+            )
+            && !matches!(args["action"].as_str(), Some("list" | "remove" | "stop"))
+        {
+            match ai_engine::Binding::parse(args, false)
+                .and_then(|b| ai_engine::InternalInjectorBinding::new(b, args, 0.))
+            {
+                Ok(i) => Some(i),
+                Err(e) => return error(e),
+            }
+        } else {
+            None
+        };
         let (tx, rx) = mpsc::channel();
         let timeout = Duration::from_secs(5);
         let id = {
@@ -161,6 +188,8 @@ impl Dispatcher {
             let id = q.next;
             q.waiting.insert(id, tx);
             let req = Request {
+                stop_generation,
+                injector,
                 id,
                 command: name.into(),
                 args: if args.is_null() {

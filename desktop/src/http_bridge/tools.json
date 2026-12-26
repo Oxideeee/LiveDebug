@@ -503,7 +503,7 @@
       "inject"
     ],
     "permission": "shadow_or_write",
-    "description": "内置信号、LQR 或内联 MLP 注入。支持影子模式和限幅写入。",
+    "description": "内置信号、expr 数学表达式、LQR 或 MLP 注入（layers 或 .npz/.json model_path，支持 linear/none/identity、tanh、relu、sigmoid、gelu）。支持影子模式和限幅写入。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -531,6 +531,7 @@
             "const",
             "lqr",
             "mlp",
+            "expr",
             "ramp"
           ],
           "default": "sine"
@@ -566,9 +567,13 @@
             }
           }
         },
+        "expr": {"type":"string","description":"可用 t、x[i]、x0 和清洗后的输入名称"},
+        "exprs": {"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},
+        "layers": {"type":"array","items":{"type":"object"}},
+        "model_path": {"type":"string","description":"本地 .npz 或 .json 权重文件"},
         "params": {
           "type": "object",
-          "description": "amp/freq/offset/K/ref/layers"
+          "description": "amp/freq/offset/K/ref/layers/model_path/expr/exprs"
         },
         "mode": {
           "type": "string",
