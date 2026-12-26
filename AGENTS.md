@@ -41,8 +41,8 @@
 - 真机只读/实测验证统一由协调者在合入主工作区后串行执行，测试结束后必须保持 MCU 正常运行且清理残留后台进程（使用 `pkill -x JLinkGUIServerExe`，禁止 `pkill -f`）。
 
 ### 3.4 模型路由与额度兜底
-- 实现子智能体默认优先使用 **CodexO**（`providerInstanceId: "codex_codexo"`, `model: "gpt-6.3-astra"`, `reasoningEffort: "medium"`）。
-- 当 `CodexO` 额度见底或触发限流时，自动切换至 **Codex**（`providerInstanceId: "codex"`, `model: "gpt-6.3-astra"`, `reasoningEffort: "medium"`）。
+- 实现子智能体默认在 **CodexO**（`providerInstanceId: "codex_codexo"`）与 **Codex**（`providerInstanceId: "codex"`）之间**按任务交替分配**（均使用 `model: "gpt-6.3-astra"`, `reasoningEffort: "medium"`），以均衡两侧额度消耗。
+- 当当前轮次分配的一侧额度见底或触发限流时，自动切换至另一侧继续完成任务。
 - 若 `CodexO` 与 `Codex` 均额度耗尽，**立即暂停派发并通知用户**，不得擅自切换至其他未授权模型。
 
 ### 3.5 代码规范与五关验收标准
