@@ -69,9 +69,11 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 - 🧩 **Bitfields, Enums & Number Formats**: Automatic DWARF2–5 bitfield & enum decoding; switch per-variable display across `Auto / Dec / Hex / Bin / ASCII / Q15 / Q24 / Q31` with lossless scaling.
 - ✏️ **Safe Inline RAM Write**: Double-click values in the floating variable capsule to write scalars, hex/binary, enums, or bitfields (Read-Modify-Write without disturbing adjacent bits).
 - 🔄 **ELF Hot-Reload & Source Locations**: Watches firmware rebuilds automatically, migrates active addresses and offsets while preserving history, and jumps straight to variable declarations (`DW_AT_decl_file` / `DW_AT_decl_line`).
+- 🔎 **Target inspection (main)** With a single STM32F405/407/415/417 connected, open 目标与工程配置 → 目标检查 to view the core, device ID, Flash size, UID and probe link. A read-only background check compares 2–4 samples of 32 bytes each against the selected ELF. A match covers only those samples. Check again after rebuilding or changing firmware.
 
 ## High-Speed Oscilloscope & Analysis
 
+- **Independent refresh rates (main)** Hiding a curve or reducing its plot refresh rate keeps its underlying watch sampling and recording. The sidebar and HUD refresh at about 20 Hz, with structure previews at about 5 Hz.
 - ⚡ **Up to 11,450+ Hz Polling**: Native Linux zero-dependency `usbdevfs` backends for CMSIS-DAP v2 Bulk (URB pipeline) and ST-LINK synchronous USB Bulk, plus `J-Link HSS` and contiguous block coalescing with dynamic per-probe thresholds.
 - 📈 **Lossless Multi-Million-Point Rendering**: Keeps raw samples by default (up to 1.5 GiB memory budget) with L1(64) / L2(1024) Min/Max mipmap pyramids and million-fold zoom without losing transient spikes.
 - 📐 **A/B Cursors, Curve Fitting & FFT**: Measure `Δt`, `1/Δt`, `B - A`, `RMS / Mean / Vpp`, fit 8 mathematical time-domain models, or inspect live `FFT` spectrum and `XY` phase plots.

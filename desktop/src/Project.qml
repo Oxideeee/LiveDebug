@@ -119,21 +119,44 @@ ApplicationWindow {
         ++root.slowTick
         ++root.statusTick
     }
-    Timer {
-        // Cap live UI paint timer at monitor-friendly 60 Hz (16 ms) while pump() drains up to 16k frames/tick.
-        interval: Math.max(16, Math.min(1000, Math.round(1000 / Math.max(1, Math.min(60, Number(Theme.config.wave_max_hz || 60))))))
-        repeat: true
-        running: root.collecting
-        onTriggered: {
-            root.failure = root.recording.pump()
-            if (root.failure) root.collecting = false
-            ++root.tick
-            if ((root.tick % 4) === 0) ++root.slowTick
-            if ((root.tick % 12) === 0) ++root.statusTick
-            ++root.frameCounter
-            root.syncReview()
+    component LiveRefresh: Item {
+        id: clock
+        required property QtObject project
+        required property real waveHz
+        Timer {
+            // Drain the bounded recording queue even when every curve is hidden.
+            interval: 16
+            repeat: true
+            running: clock.project.collecting
+            onTriggered: {
+                clock.project.failure = clock.project.recording.pump()
+                if (clock.project.failure) {
+                    clock.project.collecting = false
+                    clock.project.bumpAllTicks()
+                }
+            }
+        }
+        Timer {
+            interval: Math.max(16, Math.round(1000 / Math.max(1, clock.waveHz)))
+            repeat: true
+            running: clock.project.collecting || clock.project.aiHasChannels
+            onTriggered: {
+                ++clock.project.tick
+                ++clock.project.frameCounter
+            }
+        }
+        Timer {
+            interval: 50
+            repeat: true
+            running: clock.project.collecting || clock.project.aiHasChannels
+            onTriggered: {
+                clock.project.syncReview()
+                ++clock.project.slowTick
+                if (clock.project.slowTick % 4 === 0) ++clock.project.statusTick
+            }
         }
     }
+    LiveRefresh { project: root; waveHz: Number(Theme.config.wave_max_hz) || 1000 }
     required property string snapshot
     property var docOverride: null
     readonly property var data: docOverride !== null ? docOverride : JSON.parse(snapshot)
@@ -676,6 +699,7 @@ ApplicationWindow {
     }
     TargetPopover {
         id: targetPopover
+        hardwareConnected: root.connected && root.isHardware
         backend: root.recording
         projectPath: root.projectSource
         elfPath: root.targetElf
@@ -920,12 +944,6 @@ ApplicationWindow {
         } catch (err) {
             recording.guiBridgeReply(JSON.stringify({ok:false,error:String(err)}))
         }
-    }
-    Timer {
-        interval: 16
-        running: !root.collecting && root.aiHasChannels
-        repeat: true
-        onTriggered: { ++root.tick; if (root.tick%4===0) ++root.slowTick }
     }
     AiBridgeDialog {
         id: aiBridgeDialog
@@ -3456,7 +3474,7 @@ ApplicationWindow {
                 readonly property var ids: monitoring ? root.channelIds(modelData) : []
                 readonly property var samples: {
                     if (!monitoring || !list.visible) return []
-                    const frame = root.tick
+                    const frame = root.slowTick
                     return ids.map(i => i<0 ? NaN : root.recording.at(i,root.fraction))
                 }
                 readonly property string displayValue: root.valueText(modelData,samples,true)

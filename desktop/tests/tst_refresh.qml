@@ -1,0 +1,111 @@
+import QtQuick
+import QtTest
+import LiveDebug 1.0
+
+Item {
+    id: panel
+    width: 640
+    height: 480
+    property QtObject projectWindow: session
+    property Item dropCanvas: panel
+    property bool wave: true
+    property var bound: [0]
+    property var owners: [{name:"sensor",color:"red"}]
+    property var groups: []
+    property var stateData: ({})
+    property int panes: 1
+    property real paneHeight: 450
+    property string style: "line"
+    function multiplier(i) { return 1 }
+
+    QtObject {
+        id: session
+        property bool collecting: false
+        property bool aiHasChannels: false
+        property bool live: true
+        property bool replay: false
+        property bool browsing: false
+        property real fraction: 1
+        property var names: ["sensor"]
+        property int tick: 0
+        property int slowTick: 0
+        property int statusTick: 0
+        property int frameCounter: 0
+        property string failure: ""
+        property QtObject recording: backend
+        function syncReview() {}
+        function bumpAllTicks() { ++tick; ++slowTick; ++statusTick }
+        function fmtAxisTick(v, span) { return String(v) }
+    }
+    QtObject {
+        id: backend
+        // Plain JS fields keep instrumentation out of QML binding dependencies.
+        property var calls: ({pump:0, bounds:0, duration:0})
+        property string error: ""
+        function pump() { ++calls.pump; return error }
+        function bounds() { ++calls.bounds; return [0,1] }
+        function duration() { ++calls.duration; return calls.pump + 1 }
+        function start() { return 0 }
+    }
+    Project.LiveRefresh { id: clock; project: session; waveHz: 10 }
+    WaveView { id: view; hostPanel: panel; fft: null }
+    TestCase {
+        name: "Refresh"
+        when: windowShown
+        function cleanup() {
+            session.collecting=false
+            clock.waveHz=10
+            session.aiHasChannels=false
+            backend.error=""
+            session.failure=""
+            view.visible=true
+            panel.bound=[0]
+        }
+        function test_hidden_data() {
+            return [{tag:"panel",hidePanel:true},{tag:"curves",hidePanel:false}]
+        }
+        function test_hidden(data) {
+            if (data.hidePanel) view.visible=false
+            else panel.bound=[]
+            const reads=backend.calls.duration, bounds=backend.calls.bounds
+            const pumps=backend.calls.pump, waves=session.tick, values=session.slowTick
+            session.collecting=true
+            tryVerify(()=>session.tick-waves>=3)
+            session.collecting=false
+            verify(session.slowTick-values>session.tick-waves)
+            verify(backend.calls.pump-pumps>session.slowTick-values)
+            compare(backend.calls.bounds,bounds)
+            compare(backend.calls.duration,reads)
+            view.menuTimeline.reset()
+            compare(view.menuTimeline.duration,backend.calls.pump+1)
+            compare(backend.calls.bounds,bounds)
+            backend.pump()
+            view.visible=true
+            panel.bound=[0]
+            compare(view.menuTimeline.duration,backend.calls.pump+1)
+            verify(backend.calls.bounds>bounds)
+            const stopped=backend.calls.pump
+            wait(120)
+            compare(backend.calls.pump,stopped)
+        }
+        function test_fastWave() {
+            clock.waveHz=1000
+            const waves=session.tick, values=session.slowTick, bounds=backend.calls.bounds
+            session.collecting=true
+            tryVerify(()=>session.slowTick-values>=5)
+            verify(session.tick-waves>session.slowTick-values)
+            verify(backend.calls.bounds>bounds)
+            compare(view.displayTick,session.tick)
+        }
+        function test_failureAndAiOnly() {
+            backend.error="offline"
+            session.collecting=true
+            tryCompare(session,"collecting",false)
+            compare(session.failure,"offline")
+            const pumps=backend.calls.pump, waves=session.tick
+            session.aiHasChannels=true
+            tryVerify(()=>session.tick>waves)
+            compare(backend.calls.pump,pumps)
+        }
+    }
+}

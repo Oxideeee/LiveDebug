@@ -13,7 +13,19 @@ mkdir "$temp/LiveDebug"
         if [[ $type == Theme ]]; then printf 'singleton '; fi
         echo "$type 1.0 $type.qml"
     done
+    echo "PoseGeometry 1.0 PoseGeometry.qml"
+    echo "Wave 1.0 Wave.qml"
 } > "$temp/LiveDebug/qmldir"
+echo "import QtQuick; Item {}" > "$temp/LiveDebug/PoseGeometry.qml"
+cat > "$temp/LiveDebug/Wave.qml" <<'QML'
+import QtQuick
+Item {
+    function setStyle(style) {}
+    function setLineWidth(width) {}
+    function attach(recording, tint) {}
+    function selectAxis(channel, zoom, pan, range) {}
+}
+QML
 export QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-offscreen}
 export QT_QUICK_BACKEND=${QT_QUICK_BACKEND:-software}
 runner=${QMLTESTRUNNER:-}
@@ -22,4 +34,4 @@ if [[ -z $runner ]]; then
         if [[ -x "$dir/qmltestrunner" ]]; then runner="$dir/qmltestrunner"; break; fi
     done
 fi
-timeout 45 "${runner:-qmltestrunner}" -import "$temp" -input tests/tst_hud.qml "$@"
+timeout 45 "${runner:-qmltestrunner}" -import "$temp" -input tests "$@"

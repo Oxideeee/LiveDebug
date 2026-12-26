@@ -700,17 +700,17 @@ Rectangle {
                     color: rowHover.hovered ? Theme.withAlpha(Theme.hover, 0.72) : "transparent"
                     HoverHandler { id: rowHover }
 
-                    // Poll struct raw hex and expanded child values every 3rd slowTick (~5Hz, non-blocking async cache)
-                    readonly property int liveBucket: Math.floor(hud.tick / 3)
+                    // Poll struct raw hex and expanded child values every fourth value update (~5Hz, non-blocking async cache)
+                    readonly property int liveBucket: hud.visible && !hud.collapsed ? Math.floor(hud.tick / 4) : 0
                     readonly property string valText: {
-                        if (hud.collapsed) return ""
+                        if (!hud.visible || hud.collapsed) return ""
                         if (!hud.live) return hud.typeFormatter(w)
                         if (isRoot) {
-                            const _t = hud.tick
                             if (w.is_struct) {
                                 const _b = liveBucket
                                 return hud.readStructHexPreview(w)
                             }
+                            const _t = hud.tick
                             return hud.valueFormatter(w)
                         }
                         if (watchedSub) {

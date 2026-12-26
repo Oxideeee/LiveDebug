@@ -237,11 +237,14 @@ Item {
         next[n]=!normalized(owner)
         editAxis({channel_norm:next})
     }
+    // Drop the clock dependency while hidden. Rebinding on show reads the latest archive.
+    readonly property bool showingCurves: body.wave && visible && body.bound.length > 0
+    readonly property int displayTick: showingCurves ? root.tick : -1
     readonly property var scales: {
-        const frame=root.tick
+        const frame=displayTick
         const axes=Array.from({length:body.panes},()=>({lo:Infinity,hi:-Infinity,all:true}))
         const raw={}
-        if (body.wave && visible && root.live) for (const i of body.bound) {
+        if (showingCurves && root.live) for (const i of body.bound) {
             const w=body.owners[i]
             if (!w) continue
             const a=axes[paneFor(w.watch_name || w.name)]
@@ -427,16 +430,16 @@ Item {
         }
         Connections {
             target: root
-            function onSlowTickChanged() {
-                if (!waveOverlay.visible) return
-                if (timeline.marks.length > 0 || waveMouse.containsMouse || root.browsing)
-                    waveOverlay.requestPaint()
-            }
             function onFractionChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
             function onBrowsingChanged() { if (waveOverlay.visible) waveOverlay.requestPaint() }
         }
         Connections {
             target: view
+            function onDisplayTickChanged() {
+                if (!view.showingCurves) return
+                if (timeline.marks.length > 0 || waveMouse.containsMouse || root.browsing)
+                    waveOverlay.requestPaint()
+            }
             function onScalesChanged() { waveOverlay.requestSmartPaint(false) }
         }
         Connections {
@@ -771,15 +774,11 @@ Item {
                 setStyle(body.style)
                 setLineWidth(Theme.waveLineWidth)
                 attach(root.recording, tint)
-                selectAxis(modelData,timeline.zoom,timeline.pan,view.rangeFor(modelData))
+                refreshView()
             }
             Connections {
                 target: Theme
                 function onWaveLineWidthChanged() { curve.setLineWidth(Theme.waveLineWidth) }
-            }
-            Connections {
-                target: root
-                function onTickChanged() { Qt.callLater(curve.refreshView) }
             }
             Connections {
                 target: view
@@ -831,8 +830,12 @@ Item {
                 return true
             return Math.abs(mx - pointer * width) <= 8
         }
-        readonly property real duration: { const tick = root.tick; return Math.max(1e-12,root.recording.duration()) }
-        readonly property real start: { const tick = root.tick; return root.recording.start() }
+        // An empty plot still supports zoom, markers and time-machine seeking.
+        property int interactionTick: -1
+        readonly property int timeTick: view.showingCurves ? view.displayTick : interactionTick
+        function syncForInput() { if (!view.showingCurves) --interactionTick }
+        readonly property real duration: { const tick = timeTick; return Math.max(1e-12,root.recording.duration()) }
+        readonly property real start: { const tick = timeTick; return root.recording.start() }
         readonly property real zoom: seconds > 0 ? Math.min(1e6,Math.max(1,duration/seconds)) : 1
         readonly property real span: duration/zoom
         readonly property real viewStart: start+(duration-span)*pan
@@ -842,8 +845,9 @@ Item {
         function seek(t) {
             root.seekTime(t)
         }
-        function reset() { seconds = 0; pan = 1 }
+        function reset() { syncForInput(); seconds = 0; pan = 1 }
         function resizeAt(x, factor) {
+            syncForInput()
             const t = timeAt(x)
             const atEnd = (duration-span)*(1-pan) <= span*0.02
             const lockEnd = atEnd && (x >= 0.85 || (x >= 0.5 && width > 0 && (1-x)*width <= 48))
@@ -945,6 +949,7 @@ Item {
                 hostPanel.storeWave()
             }
             onPressed: mouse => {
+                timeline.syncForInput()
                 origin = mouse.x
                 initialPan = timeline.pan
                 seeking = false
@@ -1275,7 +1280,10 @@ Item {
                     PillButton {
                         compact: true; variant: "ghost"
                         text: timeline.marks.length >= 2 ? "清除标尺" : "A/B 标尺"
-                        onClicked: timeline.marks = timeline.marks.length >= 2 ? [] : [timeline.timeAt(0.25), timeline.timeAt(0.75)]
+                        onClicked: {
+                            timeline.syncForInput()
+                            timeline.marks = timeline.marks.length >= 2 ? [] : [timeline.timeAt(0.25), timeline.timeAt(0.75)]
+                        }
                     }
                 }
             }

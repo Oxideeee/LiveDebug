@@ -206,6 +206,15 @@ public:
         }
         return res;
     }
+    Q_INVOKABLE QString inspectTarget(const QString &source, const QString &elf) {
+        try {
+            data.inspect_target(source.toStdString(), elf.toStdString());
+            return {};
+        } catch (const std::exception &e) {
+            return QString::fromUtf8(e.what());
+        }
+    }
+    Q_INVOKABLE QString takeInspection() { return text(data.take_inspection()); }
     Q_INVOKABLE void disconnectInPlace() { data.disconnect_from_ui(); }
     Q_INVOKABLE QString finishDisconnect() { return text(data.finish_disconnect()); }
     Q_INVOKABLE void setLivePace(double pollMs, bool adaptivePace) { data.set_live_pace(pollMs, adaptivePace); }

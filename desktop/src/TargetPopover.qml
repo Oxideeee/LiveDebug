@@ -26,6 +26,8 @@ Popup {
     required property real pollMs
     required property bool autoReloadElf
     property bool adaptivePollPace: true
+    property bool hardwareConnected: false
+    onHardwareConnectedChanged: if (!hardwareConnected) inspection.close()
 
     signal targetApplied(var state)
     signal openProjectRequested(string path)
@@ -106,6 +108,96 @@ Popup {
     }
 
     background: GlassPanel {}
+
+    // Check the selected file against the attached session, even if the user
+    // has not applied the draft connection settings in this popup.
+    Popup {
+        id: inspection
+        objectName: "targetInspection"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, (parent?.width || 640) - 32)
+        padding: 20
+        modal: true
+        focus: true
+        enter: PopupMotion {}
+        exit: PopupMotion { closing: true }
+        background: GlassPanel {}
+        property var info: ({})
+        property string checkedFile: ""
+        readonly property var check: info.check || ({})
+        function run() {
+            checkedFile = elfEdit.text.trim()
+            info = ({})
+            const error = dlg.backend.inspectTarget(dlg.projectPath, checkedFile)
+            if (error) info = {check: {status: "unknown", message: error}}
+            else inspectionTimer.start()
+        }
+        Timer {
+            id: inspectionTimer
+            interval: 50
+            repeat: true
+            onTriggered: {
+                const value = dlg.backend.takeInspection()
+                if (!value) return
+                stop()
+                inspection.info = JSON.parse(value)
+            }
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label { text: "已连接目标 · 只读快照"; color: Theme.fg; font.pixelSize: 16; font.bold: true }
+            Repeater {
+                model: [
+                    ["连接配置", inspection.info.device], ["链路", inspection.info.link],
+                    ["采集状态", inspection.info.state], ["内核", inspection.info.core], ["Device ID", inspection.info.id],
+                    ["Flash", inspection.info.flash], ["UID", inspection.info.uid],
+                    ["ELF", inspection.checkedFile || "未选择"]
+                ]
+                delegate: RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Label { Layout.preferredWidth: 86; text: modelData[0]; color: Theme.muted }
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData[1] || "—"
+                        textFormat: Text.PlainText
+                        color: Theme.fg
+                        elide: Text.ElideMiddle
+                    }
+                }
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: inspection.check.status === "match" ? Theme.ok :
+                       inspection.check.status === "mismatch" ? Theme.danger : Theme.warn
+                text: inspectionTimer.running ? "正在读取目标…" :
+                      (inspection.check.status === "match" ? "片段匹配" :
+                       inspection.check.status === "mismatch" ? "固件不匹配" : "无法验证") +
+                      " · " + (inspection.check.message || "")
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "只抽查部分 Flash 数据。更换固件或重新构建后请再次检查。"
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: Theme.muted
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                PillButton {
+                    text: "重新检查"
+                    compact: true
+                    enabled: dlg.hardwareConnected && !inspectionTimer.running
+                    onClicked: inspection.run()
+                }
+                PillButton { compact: true; variant: "primary"; text: "关闭"; onClicked: inspection.close() }
+            }
+        }
+    }
 
     ThemedFileDialog {
         id: elfPicker
@@ -331,6 +423,16 @@ Popup {
                         placeholderText: "固件 .elf / .axf"
                     }
                     PillButton { compact: true; text: "浏览…"; onClicked: elfPicker.open() }
+                    PillButton {
+                        objectName: "inspectTargetButton"
+                        compact: true
+                        text: "目标检查"
+                        enabled: dlg.hardwareConnected && !inspectionTimer.running
+                        onClicked: {
+                            inspection.run()
+                            inspection.open()
+                        }
+                    }
                     PillButton {
                         compact: true; variant: "ghost"; text: "重载"
                         enabled: elfEdit.text.trim().length > 0 && !mockChk.checked

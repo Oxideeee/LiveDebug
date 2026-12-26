@@ -7,6 +7,7 @@ use config::{
 mod code;
 mod dwarf;
 mod fault;
+mod firmware;
 use fault::diagnose_demo;
 mod http_bridge;
 use http_bridge::{
@@ -189,6 +190,8 @@ mod ffi {
         fn end_capture(&mut self) -> Result<()>;
         fn capture_path(&self) -> String;
         fn capture_rows(&self) -> u64;
+        fn inspect_target(&mut self, source: &str, elf: &str) -> Result<()>;
+        fn take_inspection(&mut self) -> String;
         fn pump(&mut self) -> String;
         fn run(&mut self, enabled: bool);
         fn archive_end(&self) -> f64;

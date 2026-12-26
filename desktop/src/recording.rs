@@ -1,6 +1,7 @@
 mod archive;
 pub(crate) mod fit;
 mod interval;
+mod inspection;
 mod mipmap;
 pub(crate) mod spectrum;
 mod xy;
@@ -214,6 +215,7 @@ const MAX_LOSSLESS_RAW_BYTES: usize = 1536 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Recording {
+    inspection: inspection::Session,
     rtt: crate::rtt::Session,
     // [probe plan][AI][RTT]. Only the first range may consume shared_t.
     ai_count: usize,
@@ -489,6 +491,7 @@ impl Recording {
             rtt_count: 0,
             rtt_last: None,
             releasing: None,
+            inspection: Default::default(),
             hex_cache: Default::default(),
             demo_stream: false,
             shared_t: Vec::new(),
@@ -574,6 +577,7 @@ impl Recording {
         self.keep_history = true;
         self.start = 0.;
         self.end = 0.001;
+        self.inspection = inspection::Session::new(&device, mode, speed_khz);
         self.stream = Some(stream);
         self.live_plan_slot = Some(slot);
         self.swd_block_count = swd_blocks;
@@ -608,6 +612,7 @@ impl Recording {
     pub fn disconnect_in_place(&mut self) {
         let _ = self.end_capture();
         self.rtt = Default::default();
+        self.inspection = Default::default();
         self.ai_count = 0;
         self.ai_epoch = None;
         self.rtt_count = 0;
@@ -1631,6 +1636,7 @@ impl Recording {
             rtt_count: 0,
             rtt_last: None,
             releasing: None,
+            inspection: Default::default(),
             hex_cache: Default::default(),
             demo_stream: false,
             shared_t,

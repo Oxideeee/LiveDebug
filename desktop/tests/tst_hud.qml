@@ -8,7 +8,8 @@ Item {
     HudCapsule {
         id: hud
         backend: QtObject {
-            function readRawHex(addr, len) { return "00000000" }
+            property var reads: ({count:0})
+            function readRawHex(addr, len) { ++reads.count; return "00000000" }
         }
         collapsed: false
         live: true
@@ -126,6 +127,26 @@ Item {
             wait(35)
             checkAnchor(offset)
             verify(!list.itemAtIndex(54).watchedSub)
+        }
+        function test_structPreviewRate() {
+            hud.tick=0
+            const before=hud.backend.reads.count
+            for (let i=1;i<=3;i++) hud.tick=i
+            compare(hud.backend.reads.count,before)
+            hud.tick=4
+            verify(hud.backend.reads.count>before)
+            hud.collapsed=true
+            const folded=hud.backend.reads.count
+            hud.tick=8
+            compare(hud.backend.reads.count,folded)
+            hud.collapsed=false
+            verify(hud.backend.reads.count>folded)
+            hud.visible=false
+            const hidden=hud.backend.reads.count
+            hud.tick=12
+            compare(hud.backend.reads.count,hidden)
+            hud.visible=true
+            verify(hud.backend.reads.count>hidden)
         }
         function test_rapidClicks() {
             const offset=list.contentY-list.originY
