@@ -1,6 +1,7 @@
 //! Build and validate the entire watch list before opening USB.
 use serde_json::Value;
 
+#[derive(Clone)]
 pub struct Region {
     pub address: u32,
     pub bytes: Vec<u8>,
@@ -13,6 +14,7 @@ pub struct Region {
     dtype: String,
     width: usize,
 }
+#[derive(Clone)]
 pub struct Plan {
     pub device: String,
     pub regions: Vec<Region>,
@@ -33,6 +35,7 @@ pub fn is_valid_pointer_addr(addr: u32) -> bool {
     )
 }
 
+#[derive(Clone)]
 pub struct ReadBlock {
     pub start: u32,
     pub len: usize,
@@ -218,6 +221,37 @@ impl Plan {
         if self.scratch.len() < max_len {
             self.scratch.resize(max_len, 0);
         }
+    }
+    pub fn has_dynamic(&self) -> bool {
+        self.regions.iter().any(|r| !r.deref_offsets.is_empty())
+    }
+    pub fn hss_blocks(&self) -> &[ReadBlock] {
+        &self.cached_blocks
+    }
+    /// Keep the SWD layout untouched for fallback.
+    pub fn hss_plan(&self, limit: usize) -> Self {
+        let mut plan = self.clone();
+        if plan.cached_blocks.len() > limit {
+            plan.cached_blocks = coalesce_read_blocks(&plan.regions, 256, 1024);
+        }
+        plan
+    }
+    pub fn unpack_hss_payload(&mut self, mut payload: &[u8]) -> Result<Vec<f64>, String> {
+        if self.has_dynamic() {
+            return Err("dynamic HSS plan".into());
+        }
+        let frame = self.sample_coalesced(|_, out| {
+            let (block, rest) = payload
+                .split_at_checked(out.len())
+                .ok_or("short HSS record")?;
+            out.copy_from_slice(block);
+            payload = rest;
+            Ok(())
+        })?;
+        if !payload.is_empty() {
+            return Err("long HSS record".into());
+        }
+        Ok(frame)
     }
     pub fn swd_block_count(&self) -> u32 {
         if self.regions.is_empty() {

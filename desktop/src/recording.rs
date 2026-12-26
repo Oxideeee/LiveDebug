@@ -226,6 +226,7 @@ pub struct Recording {
     trail_history: f64,
     stream: Option<crate::stream::Stream>,
     live_plan_slot: Option<std::sync::Arc<crate::jlink::PlanSlot>>,
+    prefer_hss: bool,
     swd_block_count: u32,
     hex_cache: std::sync::Arc<std::sync::Mutex<HexCacheMap>>,
     demo_stream: bool,
@@ -477,6 +478,7 @@ impl Recording {
             trail_history: 0.,
             stream: Some(stream),
             live_plan_slot: None,
+            prefer_hss: true,
             swd_block_count: block_cnt,
             rtt: Default::default(),
             rtt_count: 0,
@@ -539,6 +541,7 @@ impl Recording {
                     poll_ms,
                     adaptive_pace,
                     start_running: auto_run,
+                    prefer_hss: self.prefer_hss,
                 },
             )?
         } else {
@@ -586,12 +589,16 @@ impl Recording {
         let Some(stream) = self.stream.as_ref() else {
             return;
         };
-        let effective = if stream.hardware && adaptive_pace && poll_ms <= 0.15 {
-            0.0
-        } else {
-            poll_ms.clamp(0.1, 5000.0)
-        };
-        stream.set_poll_ms(effective);
+        stream.set_poll_ms(poll_ms.clamp(0.1, 5000.), adaptive_pace);
+    }
+    pub fn set_prefer_hss(&mut self, prefer: bool) {
+        self.prefer_hss = prefer;
+        if let Some(s) = &self.stream {
+            s.set_prefer_hss(prefer);
+        }
+    }
+    pub fn hss_active(&self) -> bool {
+        self.stream.as_ref().is_some_and(|s| s.hss_active())
     }
     /// Hot-swap the active watch list on an open live session without disconnecting the probe.
     pub fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>, String> {
@@ -1443,6 +1450,7 @@ impl Recording {
             trail_history: 0.,
             stream: None,
             live_plan_slot: None,
+            prefer_hss: true,
             swd_block_count: 0,
             rtt: Default::default(),
             rtt_count: 0,

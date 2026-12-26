@@ -120,6 +120,8 @@ public:
             return QStringLiteral("ERROR:") + QString::fromUtf8(e.what());
         }
     }
+    Q_INVOKABLE bool hssActive() const { return data.hss_active(); }
+    Q_INVOKABLE void setPreferHss(bool prefer) { data.set_prefer_hss(prefer); }
     Q_INVOKABLE int swdBlocks() const { return int(data.swd_blocks()); }
     Q_INVOKABLE QString readRawHex(double addr, int len) const {
         return text(data.read_raw_hex(quint32(addr), quint32(qMax(1, len))));

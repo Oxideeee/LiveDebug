@@ -205,6 +205,7 @@ ApplicationWindow {
             Number(Theme.config.exact_cache_s || 300),
             !!Theme.config.archive_compress
         )
+        root.recording.setPreferHss(Theme.config.prefer_hss !== false)
         const res = root.recording.connectInPlace(
             mode,
             buildLiveProjectJson(),
@@ -558,6 +559,7 @@ ApplicationWindow {
                     Number(payload.config.exact_cache_s || 300),
                     !!payload.config.archive_compress
                 )
+                root.recording.setPreferHss(payload.config.prefer_hss !== false)
             }
         } catch (e) {}
     }
@@ -6437,7 +6439,7 @@ ApplicationWindow {
                         const hz = Math.round(root.recording.rate())
                         const blks = root.recording.swdBlocks()
                         if (root.replay) return "FPS " + fps + " · 回放 " + hz + " Hz"
-                        return "FPS " + fps + " · " + hz + " Hz" + (blks > 0 ? (" · SWD×" + blks) : "")
+                        return "FPS " + fps + " · " + hz + " Hz" + (root.recording.hssActive() ? " · HSS" : blks > 0 ? (" · SWD×" + blks) : "")
                     }
                 }
                 PillButton {

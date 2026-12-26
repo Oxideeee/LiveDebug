@@ -126,6 +126,8 @@ mod ffi {
         fn set_retention(&mut self, exact_cache_secs: f64, archive_compress: bool);
         fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>>;
         fn clear_samples(&mut self);
+        fn hss_active(&self) -> bool;
+        fn set_prefer_hss(&mut self, prefer: bool);
         fn swd_blocks(&self) -> u32;
         fn read_raw_hex(&self, addr: u32, len: u32) -> String;
         fn write_svd_register(&self, addr: u32, value: u32) -> Result<()>;

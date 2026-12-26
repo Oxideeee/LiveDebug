@@ -40,7 +40,8 @@ pub enum ProbeOp {
 enum Command {
     Run(u64),
     SwapGeneration(u64),
-    SetPollMs(f64),
+    SetPollMs(f64, bool),
+    PreferHss(bool),
     Stop,
     StopAndConfirm,
     Pause,
@@ -49,6 +50,7 @@ enum Command {
 }
 pub struct Stream {
     pub frames: Receiver<Frame>,
+    hss: std::sync::Arc<std::sync::atomic::AtomicBool>,
     commands: std::sync::Arc<Sender<Command>>,
     worker: Option<JoinHandle<()>>,
     pub generation: u64,
@@ -90,6 +92,30 @@ impl MemoryPort {
             .map_err(|_| "probe worker stopped".to_owned())?;
         rx.recv_timeout(Duration::from_secs(2))
             .map_err(|_| "probe write timeout".to_owned())?
+    }
+}
+
+pub enum Samples {
+    Single(Vec<f64>),
+    Batch(Vec<(f64, Vec<f64>)>),
+    Wait(Duration),
+}
+
+/// Owned by the worker. No UI thread ever calls a sampling or stop function.
+pub trait Sampler {
+    fn poll(&mut self, t: f64, poll_ms: f64, last: f64) -> Result<Samples, String>;
+    fn interrupt(&mut self, _new_run: bool) {}
+    fn prefer_hss(&mut self, _prefer: bool) {}
+    fn op(&mut self, op: ProbeOp);
+}
+
+struct Callbacks<S, O>(S, O);
+impl<S: FnMut(f64) -> Result<Vec<f64>, String>, O: FnMut(ProbeOp)> Sampler for Callbacks<S, O> {
+    fn poll(&mut self, t: f64, _: f64, _: f64) -> Result<Samples, String> {
+        self.0(t).map(Samples::Single)
+    }
+    fn op(&mut self, op: ProbeOp) {
+        self.1(op);
     }
 }
 
@@ -160,110 +186,91 @@ impl Stream {
             true,
         )
     }
-    pub fn hardware_unpaced(
-        sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
-        on_op: impl FnMut(ProbeOp) + Send + 'static,
-    ) -> Self {
-        Self::worker_with_ops(sample, on_op, false, true, 0.0, true)
-    }
-    #[allow(dead_code)]
-    pub fn hardware_paced(
-        sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
-        on_op: impl FnMut(ProbeOp) + Send + 'static,
-        poll_ms: f64,
-    ) -> Self {
-        Self::hardware_paced_with_start(sample, on_op, poll_ms, true)
-    }
+    #[cfg(test)]
     pub fn hardware_paced_with_start(
         sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
         on_op: impl FnMut(ProbeOp) + Send + 'static,
         poll_ms: f64,
         start_running: bool,
     ) -> Self {
-        Self::worker_with_ops(
-            sample,
-            on_op,
-            poll_ms > 0.0,
-            true,
-            poll_ms.clamp(0.0, 5000.0),
+        Self::worker_with_ops(sample, on_op, poll_ms > 0., true, poll_ms, start_running)
+    }
+    fn worker_with_ops(
+        sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
+        on_op: impl FnMut(ProbeOp) + Send + 'static,
+        paced: bool,
+        hardware: bool,
+        poll_ms: f64,
+        start_running: bool,
+    ) -> Self {
+        Self::with_sampler(
+            move |_| Ok(Callbacks(sample, on_op)),
+            paced,
+            hardware,
+            poll_ms,
             start_running,
         )
     }
-    fn worker_with_ops(
-        mut sample: impl FnMut(f64) -> Result<Vec<f64>, String> + Send + 'static,
-        mut on_op: impl FnMut(ProbeOp) + Send + 'static,
+
+    pub fn with_sampler<S: Sampler>(
+        init: impl FnOnce(std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<S, String>
+            + Send
+            + 'static,
         mut paced: bool,
         hardware: bool,
         mut poll_ms: f64,
         start_running: bool,
     ) -> Self {
+        let hss = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let active = hss.clone();
         let (commands, control) = mpsc::channel::<Command>();
         let (tx, frames) = mpsc::sync_channel(16384);
         let worker = thread::spawn(move || {
+            let mut sampler = match init(active) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            let mut last: Option<f64> = None;
+            // At most one read remains pending under UI backpressure.
+            let mut pending = std::collections::VecDeque::<(f64, Vec<f64>)>::new();
+            let mut wait = Duration::ZERO;
             let mut generation = if start_running { 1u64 } else { 0u64 };
             let mut paused = false;
             let mut paused_at: Option<Instant> = None;
             let mut paused_total = Duration::ZERO;
             let mut start = Instant::now();
             'outer: loop {
-                let idle = generation == 0 || paused;
-                if idle {
-                    match control.recv() {
-                        Ok(cmd) => match cmd {
-                            Command::Run(id) => {
-                                generation = id;
-                                paused = false;
-                                paused_at = None;
-                                paused_total = Duration::ZERO;
-                                start = Instant::now();
-                            }
-                            Command::SwapGeneration(id) => {
-                                generation = id;
-                            }
-                            Command::SetPollMs(ms) => {
-                                poll_ms = ms;
-                                paced = ms > 0.0;
-                            }
-                            Command::Stop => {
-                                generation = 0;
-                                paused = false;
-                                paused_at = None;
-                            }
-                            Command::StopAndConfirm => {
-                                generation = 0;
-                                paused = false;
-                                paused_at = None;
-                                if tx.send(Ok((0, 0., vec![]))).is_err() {
-                                    break 'outer;
-                                }
-                            }
-                            Command::Pause => {
-                                if !paused {
-                                    paused = true;
-                                    paused_at = Some(Instant::now());
-                                }
-                            }
-                            Command::Unpause => {
-                                if paused {
-                                    if let Some(at) = paused_at.take() {
-                                        paused_total += at.elapsed();
-                                    }
-                                    paused = false;
-                                }
-                            }
-                            Command::Op(op) => {
-                                on_op(op);
-                            }
-                        },
-                        Err(_) => break 'outer,
+                // A command also wakes long polling waits and empty HSS reads.
+                let next = if generation == 0 || paused {
+                    control
+                        .recv()
+                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                } else {
+                    control.recv_timeout(wait)
+                };
+                wait = Duration::ZERO;
+                let mut next = match next {
+                    Ok(cmd) => Some(cmd),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                while let Some(cmd) = next.take().or_else(|| control.try_recv().ok()) {
+                    if matches!(
+                        cmd,
+                        Command::Run(_)
+                            | Command::SwapGeneration(_)
+                            | Command::Stop
+                            | Command::StopAndConfirm
+                    ) {
+                        pending.clear();
                     }
-                    continue;
-                }
-                // Drain all pending side-channel commands before polling the next sample so
-                // high-rate unpaced loops never starve Stop/Pause/ReadMem/HUD preview requests.
-                while let Ok(cmd) = control.try_recv() {
                     match cmd {
                         Command::Run(id) => {
+                            sampler.interrupt(true);
+                            last = None;
                             generation = id;
                             paused = false;
                             paused_at = None;
@@ -271,18 +278,25 @@ impl Stream {
                             start = Instant::now();
                         }
                         Command::SwapGeneration(id) => {
+                            sampler.interrupt(false);
                             generation = id;
                         }
-                        Command::SetPollMs(ms) => {
+                        Command::PreferHss(prefer) => sampler.prefer_hss(prefer),
+                        Command::SetPollMs(ms, pace) => {
+                            if poll_ms != ms {
+                                sampler.interrupt(false);
+                            }
                             poll_ms = ms;
-                            paced = ms > 0.0;
+                            paced = pace;
                         }
                         Command::Stop => {
+                            sampler.interrupt(false);
                             generation = 0;
                             paused = false;
                             paused_at = None;
                         }
                         Command::StopAndConfirm => {
+                            sampler.interrupt(false);
                             generation = 0;
                             paused = false;
                             paused_at = None;
@@ -291,6 +305,7 @@ impl Stream {
                             }
                         }
                         Command::Pause => {
+                            sampler.interrupt(false);
                             if !paused {
                                 paused = true;
                                 paused_at = Some(Instant::now());
@@ -305,45 +320,51 @@ impl Stream {
                             }
                         }
                         Command::Op(op) => {
-                            on_op(op);
+                            sampler.op(op);
                         }
                     }
                 }
                 if generation == 0 || paused {
                     continue;
                 }
+                while let Some((ts, y)) = pending.pop_front() {
+                    let ts = last.map_or(ts, |prev| ts.max(prev));
+                    match tx.try_send(Ok((generation, ts, y))) {
+                        Ok(()) => last = Some(ts),
+                        Err(mpsc::TrySendError::Full(Ok((_, _, y)))) => {
+                            pending.push_front((ts, y));
+                            wait = Duration::from_millis(1);
+                            continue 'outer;
+                        }
+                        Err(_) => break 'outer,
+                    }
+                }
                 let iter_start = Instant::now();
                 let t = start.elapsed().saturating_sub(paused_total).as_secs_f64();
-                let frame = sample(t).map(|y| {
-                    let ts = if paced && !hardware {
-                        t
-                    } else {
-                        start.elapsed().saturating_sub(paused_total).as_secs_f64()
-                    };
-                    (generation, ts, y)
-                });
-                let failed = frame.is_err();
-                match tx.try_send(frame) {
-                    Ok(()) => {
-                        if failed {
+                match sampler.poll(t, poll_ms, last.unwrap_or(0.0)) {
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        break;
+                    }
+                    Ok(Samples::Wait(delay)) => wait = delay,
+                    Ok(Samples::Batch(batch)) => pending = batch.into(),
+                    Ok(Samples::Single(y)) => {
+                        let ts = if paced && !hardware {
+                            t
+                        } else {
+                            start.elapsed().saturating_sub(paused_total).as_secs_f64()
+                        };
+                        let stamped = last.map_or(ts, |prev| ts.max(prev + 1e-6));
+                        last = Some(stamped);
+                        // Preserve bounded, non-blocking delivery for a slow UI.
+                        if let Err(mpsc::TrySendError::Disconnected(_)) =
+                            tx.try_send(Ok((generation, stamped, y)))
+                        {
                             break;
                         }
-                    }
-                    Err(mpsc::TrySendError::Full(err_frame)) => {
-                        // Never block the probe worker thread on a full UI queue, or side-channel
-                        // Stop/Pause/Reset/ReadMem commands would time out.
-                        if failed {
-                            let _ = tx.send(err_frame);
-                            break;
-                        }
-                    }
-                    Err(mpsc::TrySendError::Disconnected(_)) => break,
-                }
-                if paced && poll_ms > 0.0 {
-                    let period = Duration::from_secs_f64(poll_ms / 1000.0);
-                    if let Some(rem) = period.checked_sub(iter_start.elapsed()) {
-                        if rem >= Duration::from_micros(50) {
-                            thread::sleep(rem);
+                        if paced && poll_ms > 0.0 {
+                            wait = Duration::from_secs_f64(poll_ms / 1000.)
+                                .saturating_sub(iter_start.elapsed());
                         }
                     }
                 }
@@ -351,6 +372,7 @@ impl Stream {
         });
         Self {
             frames,
+            hss,
             commands: commands.into(),
             worker: Some(worker),
             generation: 1,
@@ -360,13 +382,22 @@ impl Stream {
             error: String::new(),
         }
     }
-    pub fn set_poll_ms(&self, poll_ms: f64) {
+    pub fn hss_active(&self) -> bool {
+        self.hss.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn set_prefer_hss(&self, prefer: bool) {
+        let _ = self.commands.send(Command::PreferHss(prefer));
+    }
+    pub fn set_poll_ms(&self, poll_ms: f64, adaptive: bool) {
         let clamped = if self.hardware {
             poll_ms.clamp(0.0, 5000.0)
         } else {
             poll_ms.clamp(0.1, 5000.0)
         };
-        let _ = self.commands.send(Command::SetPollMs(clamped));
+        let _ = self.commands.send(Command::SetPollMs(
+            clamped,
+            !(self.hardware && adaptive && clamped <= 0.15),
+        ));
     }
     pub fn read_mem_async(
         &self,

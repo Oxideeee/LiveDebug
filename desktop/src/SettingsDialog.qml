@@ -147,6 +147,7 @@ Dialog {
         const parsed = JSON.parse(backend.saveUiConfig(JSON.stringify(patch)))
         if (parsed.ok) {
             Theme.loadPayload(parsed)
+            backend.setPreferHss(parsed.config.prefer_hss !== false)
             configApplied(parsed.config)
             return true
         }
@@ -550,6 +551,7 @@ Dialog {
                     if (parsed.ok) {
                         Theme.loadPayload(parsed)
                         dlg.loadDraft()
+                        dlg.backend.setPreferHss(parsed.config.prefer_hss !== false)
                         dlg.configApplied(parsed.config)
                     }
                 }
