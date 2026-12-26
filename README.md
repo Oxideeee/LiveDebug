@@ -219,6 +219,7 @@ Covers **SEGGER J-Link** (`1366:*`), listed **ST-LINK/V2, V2-1 & V3** PIDs (`048
 | :--- | :--- | :--- |
 | **Global** | `Ctrl+K` / `Ctrl+L` / `Space` | Open Symbol Palette / Toggle Log Drawer / Toggle Replay |
 | **Top Bar** | Target Pill / `+` / `Reset ▾` / `Fault` / `AI` | Switch probe/project, spawn views, Reset Run/Halt, HardFault diagnosis, or open AI/MCP Bridge |
+| **Variable Capsule** | Click the arrow or variable name | Expand or collapse a struct or array while keeping the clicked row in place, within scroll limits |
 | **Variable Capsule** | Drag `⋮⋮` / Long-press & Drag Out | Move capsule / Drag variables or sub-members across Wave, FFT, XY, and 3D views |
 | **Variable Capsule** | Drag Rows / Double-click Value / Right-click | Reorder / Inline RAM write / Format (`Hex`/`Bin`/`Q15`...), SVD/Hex jump, 3D bind |
 | **Waveform** | Left-drag / Wheel / Double-click / Right-click | Pan / Zoom (snaps to live edge) / Fit all / Open Replay or manage subplots & A/B rulers |

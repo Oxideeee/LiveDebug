@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# Mirror the application's C++ registrations for the isolated Qt Quick test.
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+mkdir "$temp/LiveDebug"
+{
+    echo 'module LiveDebug'
+    for src in src/*.qml; do
+        type=$(basename "$src" .qml)
+        cp "$src" "$temp/LiveDebug/"
+        if [[ $type == Theme ]]; then printf 'singleton '; fi
+        echo "$type 1.0 $type.qml"
+    done
+} > "$temp/LiveDebug/qmldir"
+export QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-offscreen}
+export QT_QUICK_BACKEND=${QT_QUICK_BACKEND:-software}
+runner=${QMLTESTRUNNER:-}
+if [[ -z $runner ]]; then
+    for dir in "${LIVEDEBUG_QT_RUNTIME:-$HOME/anaconda3}/lib/qt6/bin" /usr/lib/qt6/bin; do
+        if [[ -x "$dir/qmltestrunner" ]]; then runner="$dir/qmltestrunner"; break; fi
+    done
+fi
+timeout 45 "${runner:-qmltestrunner}" -import "$temp" -input tests/tst_hud.qml "$@"

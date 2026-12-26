@@ -979,3 +979,8 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
   - **ST-LINK/V2 (`0483:3748` `V2J46S7` 原生同步 USB Bulk)**：写读回全位一致；500 ms `1000 Hz` 注入实测 **`1,001.16 Hz`**（`503` 次、`P95=1.226 ms`、`Max=1.368 ms`、`late=0`、`sat=0`）；急停写回 `0.0`；Halt `34834→34834` / Resume `34835→34886`（`Δ=51`）；Reset `34886→174→225`（`Δ=51`）；RTT 扫描优雅返回未找到；无残留进程。
 - **SEGGER J-Link (`SAM-ICE #29734569`, 4 MHz `ReadMemEx`) 同口径 6 场景只读基准**（`jlink::live_jlink_readonly_benchmark`，`DBGMCU_IDCODE = 0x101f6413`）：`1ch (4B)` **`4,622.9 Hz`** (`0.216 ms`)、`4ch contig (16B)` **`3,767.9 Hz`** (`0.265 ms`)、`16ch contig (64B)` **`1,920.4 Hz`** (`0.521 ms`)、`64ch contig (256B)` **`689.6 Hz`** (`1.450 ms`)、`4ch dispersed` **`1,152.3 Hz`** (`0.868 ms`)、`16ch dispersed` **`292.1 Hz`** (`3.424 ms`)；无残留 `JLinkGUIServerExe`。
 - **未覆盖边界**：`HeavyEngineer_Gimbal.elf` 未编译 `_SEGGER_RTT`，故真机双向 RTT 数据流尚待在含 RTT 控制块的固件上实测；ST-Link V3 高速时钟、J-Link HSS 高速机型与 Windows / macOS 安装包及实机验证留待后续版本。
+
+### v1.0.0 后续修复 · 变量胶囊滚动位置
+
+- Qt Quick 的 ListView 在替换 JS 数组模型时会重置滚动位置。HudCapsule 在换表前保存相对 originY 的偏移，按根监视项、层级和成员键定位点击行。子成员同时单独监视时，上方新增的行也要计入偏移。收起后按固定行高与间距限制滚动范围。
+- 在仓库根目录运行 `desktop/tests/run_hud.sh`（Qt 6 Quick Test，可设 `QMLTESTRUNNER`）。覆盖普通与 AI 胶囊、嵌套数组、重复成员、监视增删、底部收起及快速点击。旧版离屏烟测只验证子项存在，不能替代这里的像素位置断言。

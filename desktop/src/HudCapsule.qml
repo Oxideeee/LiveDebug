@@ -270,10 +270,12 @@ Rectangle {
         return rows
     }
 
-    function toggleExpand(key) {
+    function toggleExpand(key, index = -1) {
         const copy = Object.assign({}, expandedMap)
         copy[key] = !copy[key]
+        treeList.anchorIndex = index
         expandedMap = copy
+        treeList.anchorIndex = -1
     }
     function openRowMenu(idx) {
         treeList.forceLayout()
@@ -614,13 +616,36 @@ Rectangle {
 
             ListView {
                 id: treeList
+                objectName: "hudTreeList"
                 anchors.fill: parent
                 anchors.leftMargin: 6
                 anchors.rightMargin: 6
                 visible: hud.flatRows.length > 0
                 clip: true
                 spacing: 2
-                model: hud.flatRows
+                // Replacing a JS array resets ListView to the beginning. Capture
+                // the viewport before installing the new rows, in the same event.
+                property int anchorIndex: -1
+                function replaceRows(rows) {
+                    const anchor = anchorIndex >= 0 ? model[anchorIndex] : null
+                    let offset = contentY - originY
+                    if (anchor) {
+                        // The same member may also be watched above its parent.
+                        const next = rows.findIndex(r => r.rootIdx === anchor.rootIdx
+                            && r.key === anchor.key && r.depth === anchor.depth)
+                        if (next >= 0) offset += (next - anchorIndex) * (rowHeight + spacing)
+                    }
+                    model = rows
+                    if (offset > 0 && rows.length) {
+                        const extent = rows.length * (rowHeight + spacing) - spacing
+                        contentY = originY + Math.min(offset, Math.max(0, extent - height))
+                    }
+                }
+                Component.onCompleted: model = hud.flatRows
+                Connections {
+                    target: hud
+                    function onFlatRowsChanged() { treeList.replaceRows(hud.flatRows) }
+                }
                 readonly property int rowHeight: 28
                 property int dragFrom: -1
                 property int dragTo: -1
@@ -740,7 +765,7 @@ Rectangle {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: if (!dragged) hud.toggleExpand(modelData.key)
+                                onClicked: if (!dragged) hud.toggleExpand(modelData.key, rowItem.index)
                             }
                         }
 
@@ -755,7 +780,7 @@ Rectangle {
                             RowMouseArea {
                                 row: rowItem
                                 anchors.fill: parent
-                                onClicked: if (!dragged && modelData.expandable) hud.toggleExpand(modelData.key)
+                                onClicked: if (!dragged && modelData.expandable) hud.toggleExpand(modelData.key, rowItem.index)
                             }
                         }
 
