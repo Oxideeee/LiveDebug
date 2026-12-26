@@ -12,7 +12,8 @@ QtObject {
         bg_blur: 0,
         bg_opacity: 0.85,
         bg_dim: 0.25,
-        bg_win_opacity: 1.0,
+        win_opacity: 1.0,
+        recent_svds: [],
         animations: true,
         ui_font: "Noto Sans CJK SC",
         ui_font_size: 10,
@@ -71,6 +72,10 @@ QtObject {
     property string bgFit: "cover"
     property real bgOpacity: 0.85
     property real bgDim: 0.25
+    property int bgBlur: 0
+    property string csvMode: "等间隔重采样 (Ozone)"
+    property int csvDecimals: 9
+    property var recentSvds: []
     property real winOpacity: 1.0
     property bool animations: true
     property string uiFont: "Noto Sans CJK SC"
@@ -108,9 +113,13 @@ QtObject {
         bgFit = String(config.bg_fit || "cover")
         bgOpacity = Number(config.bg_opacity ?? 0.85)
         bgDim = Number(config.bg_dim ?? 0.25)
-        winOpacity = Number(config.bg_win_opacity ?? 1.0)
+        bgBlur = Math.max(0, Math.min(40, Number(config.bg_blur ?? 0)))
+        winOpacity = Number(cfg.win_opacity ?? cfg.bg_win_opacity ?? winOpacity)
+        csvMode = String(config.csv_mode || "等间隔重采样 (Ozone)")
+        csvDecimals = Math.max(3, Math.min(15, Number(config.csv_decimals ?? 9)))
+        recentSvds = Array.isArray(config.recent_svds) ? config.recent_svds : []
         animations = config.animations !== false
-        uiFont = String(config.ui_font || "Noto Sans CJK SC")
+        uiFont = String(config.ui_font ?? "Noto Sans CJK SC")
         uiFontSize = Math.max(8, Math.min(18, Number(config.ui_font_size || 10)))
         logFontSize = Math.max(7, Math.min(16, Number(config.log_font_size || 8)))
         defaultWaveStyle = String(config.wave_style || "散点")

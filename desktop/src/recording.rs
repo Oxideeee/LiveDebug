@@ -236,6 +236,27 @@ pub struct Recording {
     end: f64,
 }
 
+fn csv_num(v: f64, precision: usize) -> String {
+    if !v.is_finite() {
+        return String::new();
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    if v.abs() < 10f64.powi(-(precision.min(9) as i32)) {
+        let s = format!("{:.*e}", precision - 1, v);
+        let (mantissa, exponent) = s.split_once('e').unwrap();
+        return format!(
+            "{}e{exponent}",
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        );
+    }
+    format!("{v:.precision$}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
 struct Capture {
     path: String,
     writer: csv::Writer<std::fs::File>,
@@ -748,9 +769,13 @@ impl Recording {
         .to_string())
     }
     pub fn history_summary(&self) -> String {
+        let exportable = self.channels.iter().any(|c| {
+            !c.y.is_empty() || !c.archive.range(f64::NEG_INFINITY, f64::INFINITY).is_empty()
+        });
         let rows = self.channels.first().map_or(0, |c| c.y.len());
         let cols: Vec<&str> = self.channels.iter().map(|c| c.name.as_str()).collect();
         serde_json::json!({
+            "exportable": exportable,
             "rows": rows,
             "columns": cols,
             "start": self.start,
@@ -787,16 +812,74 @@ impl Recording {
         }
         serde_json::Value::Array(out).to_string()
     }
+    // Only copy sample storage. The worker must never borrow the live recorder or its probe.
+    pub fn history_snapshot(&self) -> Box<Recording> {
+        Box::new(Self {
+            shared_t: self.shared_t.clone(),
+            channels: self
+                .channels
+                .iter()
+                .map(|c| Channel {
+                    name: c.name.clone(),
+                    synced: c.synced,
+                    t_offset: c.t_offset,
+                    t_own: c.t_own.clone(),
+                    y: c.y.clone(),
+                    archive: c.archive.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
     pub fn export_history_csv(&self, path: &str) -> Result<u64, String> {
-        let Some(first) = self.channels.first() else {
-            return Err("暂无采样历史可导出".into());
-        };
-        let first_ts = first.times(&self.shared_t);
-        if first_ts.is_empty() {
-            return Err("暂无采样历史可导出".into());
+        self.export_history_csv_with_options(path, "raw", 9)
+    }
+
+    pub fn export_history_csv_with_options(
+        &self,
+        path: &str,
+        mode: &str,
+        decimals: u32,
+    ) -> Result<u64, String> {
+        let precision = decimals.clamp(3, 15) as usize;
+        let times: Vec<_> = self
+            .channels
+            .iter()
+            .map(|c| c.times(&self.shared_t))
+            .collect();
+        let archives: Vec<_> = self
+            .channels
+            .iter()
+            .map(|c| c.archive.range(f64::NEG_INFINITY, f64::INFINITY))
+            .collect();
+        let base = times
+            .iter()
+            .rev()
+            .max_by_key(|ts| ts.len())
+            .copied()
+            .unwrap_or_default();
+        if base.is_empty() && archives.iter().all(|a| a.is_empty()) {
+            return Err("暂无可导出样本".into());
         }
-        let file = std::fs::File::create_new(path).map_err(|e| format!("创建 CSV 失败: {e}"))?;
-        let mut writer = csv::Writer::from_writer(std::io::BufWriter::with_capacity(64 * 1024, file));
+        let rate = |ts: &[f64]| {
+            if ts.len() >= 2 && ts[ts.len() - 1] > ts[0] {
+                (ts.len() - 1) as f64 / (ts[ts.len() - 1] - ts[0])
+            } else {
+                0.0
+            }
+        };
+        let hz = rate(base);
+        let file = std::fs::File::create_new(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "文件已存在，请另选文件名".to_owned()
+            } else {
+                format!("创建 CSV 失败: {e}")
+            }
+        })?;
+        let mut writer =
+            csv::Writer::from_writer(std::io::BufWriter::with_capacity(64 * 1024, file));
         writer
             .write_record(
                 ["Index", "Time"]
@@ -804,27 +887,83 @@ impl Recording {
                     .chain(self.channels.iter().map(|c| c.name.as_str())),
             )
             .map_err(|e| e.to_string())?;
-        for (i, &t) in first_ts.iter().enumerate() {
+        let mut rows = 0;
+        let mut write = |t: f64, digits: usize, cells: &[String]| -> Result<(), String> {
+            let index = rows.to_string();
+            let time = format!("{t:.digits$}");
             writer
-                .write_record(
-                    [i.to_string(), t.to_string()]
-                        .into_iter()
-                        .chain(self.channels.iter().map(|c| {
-                            let v = if first.synced && c.synced {
-                                (first.t_offset + i)
-                                    .checked_sub(c.t_offset)
-                                    .and_then(|j| c.y.get(j).copied())
-                            } else {
-                                c.y.get(i).copied()
-                            };
-                            v.filter(|v| v.is_finite())
-                                .map_or_else(String::new, |v| v.to_string())
-                        })),
-                )
+                .write_record([&index, &time].into_iter().chain(cells))
                 .map_err(|e| e.to_string())?;
+            rows += 1;
+            Ok(())
+        };
+        let mut cells = vec![String::new(); times.len()];
+        let mut cursors = vec![0; times.len()];
+        if matches!(mode, "resample" | "等间隔重采样 (Ozone)") && hz.is_finite() && hz > 0.0 {
+            let f = hz.max(1.0);
+            let n = if hz >= 1.0 {
+                base.len()
+            } else {
+                (base[base.len() - 1] - base[0]) as usize + 1
+            };
+            for k in 0..n {
+                let t = if k + 1 == n && hz >= 1.0 {
+                    base[n - 1]
+                } else {
+                    base[0] + k as f64 / f
+                };
+                for (i, ts) in times.iter().enumerate() {
+                    if ts.is_empty() {
+                        continue;
+                    }
+                    let j = &mut cursors[i];
+                    let old = *j;
+                    while *j + 1 < ts.len() && ts[*j + 1] <= t {
+                        *j += 1;
+                    }
+                    if k == 0 || old != *j {
+                        cells[i] = csv_num(self.channels[i].y[*j], precision);
+                    }
+                }
+                write(t, if f <= 2000.0 { 6 } else { 7 }, &cells)?;
+            }
+        } else {
+            // Merge archived bucket tails first, then the union of exact channel timestamps.
+            let digits = if times.iter().any(|ts| rate(ts) > 1500.0) {
+                7
+            } else {
+                6
+            };
+            for archived in [true, false] {
+                cursors.fill(0);
+                cells.fill(String::new());
+                let sample = |i: usize, j: usize| {
+                    if archived {
+                        archives[i].get(j).map(|b| b.last)
+                    } else {
+                        times[i].get(j).map(|&t| (t, self.channels[i].y[j]))
+                    }
+                };
+                while let Some(t) = cursors
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &j)| sample(i, j).map(|p| p.0))
+                    .min_by(f64::total_cmp)
+                {
+                    for (i, j) in cursors.iter_mut().enumerate() {
+                        if let Some((ts, v)) = sample(i, *j) {
+                            if ts.total_cmp(&t).is_le() {
+                                cells[i] = csv_num(v, precision);
+                                *j += 1;
+                            }
+                        }
+                    }
+                    write(t, if archived { 6 } else { digits }, &cells)?;
+                }
+            }
         }
         writer.flush().map_err(|e| e.to_string())?;
-        Ok(first_ts.len() as u64)
+        Ok(rows)
     }
     pub fn retain_trail(&mut self, seconds: f64) {
         if seconds.is_finite() {
@@ -1750,6 +1889,69 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn export_csv(rec: &Recording, mode: &str, decimals: u32) -> String {
+        let path = std::env::temp_dir().join(format!(
+            "ld_csv_{}_{:?}.csv",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let file = path.to_str().unwrap();
+        let rows = rec
+            .history_snapshot()
+            .export_history_csv_with_options(file, mode, decimals)
+            .unwrap();
+        assert!(rec.export_history_csv(file).unwrap_err().contains("已存在"));
+        let csv = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(rows as usize, csv.lines().count() - 1);
+        csv
+    }
+
+    #[test]
+    fn csv_raw_merges_timestamps_and_preserves_small_values() {
+        let rec = Recording::read(&b"Index,Time,A,B\n0,0,-0,\n1,0.25,,1.23456\n2,1,1.2e-12,4"[..])
+            .unwrap();
+        let expected = "Index,Time,A,B\n0,0.000000,0,\n1,0.250000,0,1.235\n2,1.000000,1.2e-12,4\n";
+        assert_eq!(export_csv(&rec, "raw", 1), expected);
+        assert_eq!(export_csv(&rec, "原始采样时间戳", 3), expected);
+        assert_eq!(csv_num(1.234567890123456, 15), "1.234567890123456");
+    }
+
+    #[test]
+    fn csv_resamples_densest_channel_and_holds_left_values() {
+        let rec =
+            Recording::read(&b"Index,Time,A,B\n0,1,,2.34567\n1,1.125,8,3\n2,1.75,9,4\n3,2,,5"[..])
+                .unwrap();
+        let expected =
+            "Index,Time,A,B\n0,1.000000,8,2.3457\n1,1.333333,8,3\n2,1.666667,8,3\n3,2.000000,9,5\n";
+        assert_eq!(export_csv(&rec, "resample", 4), expected);
+        assert_eq!(export_csv(&rec, "等间隔重采样 (Ozone)", 4), expected);
+        let fast = Recording::read(&b"Index,Time,A\n0,0,1\n1,0.00025,2"[..]).unwrap();
+        assert!(export_csv(&fast, "resample", 16).ends_with("1,0.0002500,2\n"));
+    }
+
+    #[test]
+    fn csv_empty_single_and_zero_span_fall_back_safely() {
+        let mut rec = Recording::default();
+        assert!(rec
+            .export_history_csv_with_options("", "resample", 9)
+            .unwrap_err()
+            .contains("暂无"));
+        rec.channels.push(Channel {
+            name: "Y".into(),
+            t_own: vec![1.0],
+            y: vec![2.0],
+            ..Default::default()
+        });
+        assert_eq!(
+            export_csv(&rec, "resample", 9),
+            "Index,Time,Y\n0,1.000000,2\n"
+        );
+        rec.channels[0].t_own.push(1.0);
+        rec.channels[0].y.push(3.0);
+        assert_eq!(export_csv(&rec, "resample", 9), export_csv(&rec, "raw", 9));
+    }
+
     #[test]
     fn sparse_channels_share_time() {
         let r = Recording::read(&b"Index,Time,A,\"B,C\"\n0,0,5,\n1,1,-1,\n2,2,,7"[..]).unwrap();

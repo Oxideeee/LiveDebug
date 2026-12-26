@@ -41,7 +41,7 @@ impl Bucket {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Archive {
     bins: Vec<Bucket>,
     level: u32,

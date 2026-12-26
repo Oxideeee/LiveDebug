@@ -55,7 +55,7 @@ Rectangle {
             color: hot ? Theme.withAlpha(Theme.primary, 0.85) : Theme.withAlpha(Theme.btnBg, 0.86)
             border.width: hot ? 1.5 : 1
             border.color: hot ? Theme.primary : Theme.border
-            Behavior on color { ColorAnimation { duration: 90 } }
+            Behavior on color { ColorAnimation { duration: Theme.animations ? 90 : 0 } }
         }
     }
 }

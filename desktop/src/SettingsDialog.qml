@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Controls
 import QtQuick.Layouts
 import LiveDebug 1.0
@@ -33,7 +34,7 @@ Dialog {
     property int draftBgBlur: Number(Theme.config.bg_blur ?? 0)
     property real draftBgOpacity: Number(Theme.config.bg_opacity ?? 0.85)
     property real draftBgDim: Number(Theme.config.bg_dim ?? 0.25)
-    property real draftWinOpacity: Number(Theme.config.bg_win_opacity ?? 1.0)
+    property real draftWinOpacity: Theme.winOpacity
 
     property int draftSpeedKhz: Number(Theme.config.default_speed_khz || 4000)
     property real draftPollMs: Number(Theme.config.default_poll_ms ?? 0.5)
@@ -71,7 +72,7 @@ Dialog {
         draftBgBlur = Number(c.bg_blur ?? 0)
         draftBgOpacity = Number(c.bg_opacity ?? 0.85)
         draftBgDim = Number(c.bg_dim ?? 0.25)
-        draftWinOpacity = Number(c.bg_win_opacity ?? 1.0)
+        draftWinOpacity = Theme.winOpacity
 
         draftSpeedKhz = Number(c.default_speed_khz || 4000)
         draftPollMs = Number(c.default_poll_ms ?? 0.5)
@@ -101,7 +102,7 @@ Dialog {
             bg_blur: draftBgBlur,
             bg_opacity: Math.round(draftBgOpacity * 100) / 100,
             bg_dim: Math.round(draftBgDim * 100) / 100,
-            bg_win_opacity: Math.round(draftWinOpacity * 100) / 100,
+            win_opacity: Math.round(draftWinOpacity * 100) / 100,
             default_speed_khz: draftSpeedKhz,
             default_poll_ms: Math.round(draftPollMs * 100) / 100,
             prefer_hss: draftPreferHss,
@@ -348,6 +349,12 @@ Dialog {
                         visible: dlg.draftBgImage.length > 0
                         source: dlg.draftBgImage ? dlg.backend.localFile(dlg.draftBgImage) : ""
                         opacity: dlg.draftBgOpacity
+                        layer.enabled: visible && dlg.draftBgBlur > 0
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 64
+                            blur: Math.min(1.0, dlg.draftBgBlur / 40.0)
+                        }
                         fillMode: dlg.draftBgFit === "contain" ? Image.PreserveAspectFit : dlg.draftBgFit === "stretch" ? Image.Stretch : Image.PreserveAspectCrop
                     }
                     Rectangle {
@@ -470,7 +477,7 @@ Dialog {
                         ThemedComboBox {
                             Layout.fillWidth: true
                             model: ["等间隔重采样 (Ozone)", "原始采样时间戳"]
-                            currentIndex: Math.max(0, model.indexOf(dlg.draftCsvMode))
+                            currentIndex: dlg.draftCsvMode === "raw" ? 1 : Math.max(0, model.indexOf(dlg.draftCsvMode))
                             onActivated: i => dlg.draftCsvMode = model[i]
                         }
                     }

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import LiveDebug 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -520,6 +521,11 @@ ApplicationWindow {
     property bool showHudCapsule: true
     property bool writeUnlocked: false
     property bool logDrawerOpen: false
+    function toggleLogDrawer() {
+        logDrawerOpen = !logDrawerOpen
+        if (logDrawerOpen) unreadLogs = 0
+    }
+    Shortcut { sequence: "Ctrl+L"; onActivated: root.toggleLogDrawer() }
     property var logEntries: ["就绪"]
     function appendLog(msg) {
         if (!msg) return
@@ -595,6 +601,7 @@ ApplicationWindow {
     }
     HistoryDialog {
         id: historyDialog
+        onExportStatus: message => root.notice = message
         parent: Overlay.overlay
         backend: root.recording
     }
@@ -1835,6 +1842,7 @@ ApplicationWindow {
     visible: true
     title: "LiveDebug · " + profile.name
     color: Theme.winBg
+    opacity: Math.max(0.6, Math.min(1.0, Theme.winOpacity))
     font.family: Theme.uiFont.length > 0 ? Theme.uiFont : Qt.application.font.family
     font.pointSize: Theme.uiFontSize
     Behavior on color { ColorAnimation { duration: Theme.animMs } }
@@ -1855,6 +1863,12 @@ ApplicationWindow {
         visible: Theme.bgImage.length > 0
         source: Theme.bgImage ? root.recording.localFile(Theme.bgImage) : ""
         opacity: Theme.bgOpacity
+        layer.enabled: visible && Theme.bgBlur > 0
+        layer.effect: MultiEffect {
+            blurEnabled: true
+            blurMax: 64
+            blur: Math.min(1.0, Theme.bgBlur / 40.0)
+        }
         fillMode: Theme.bgFit === "contain" ? Image.PreserveAspectFit
                 : Theme.bgFit === "stretch" ? Image.Stretch : Image.PreserveAspectCrop
         asynchronous: true
@@ -6034,8 +6048,9 @@ ApplicationWindow {
                     }
                     onImportCsvRequested: csvImportDialog.open()
                     onExportCsvRequested: {
-                        if (root.connected) recordBtn.clicked()
-                        else historyDialog.open()
+                        if (!JSON.parse(root.recording.historySummary()).exportable)
+                            root.notice = "暂无可导出样本"
+                        else historyDialog.openExport()
                     }
                     onPositionCommitted: (hx, hy, col) => {
                         root.recording.saveUiConfig(JSON.stringify({hud_x: hx, hud_y: hy, hud_collapsed: col}))
@@ -6392,10 +6407,7 @@ ApplicationWindow {
                     variant: "ghost"
                     implicitHeight: 22
                     text: (root.unreadLogs > 0 ? "● " : "") + (root.logDrawerOpen ? "日志 ▾" : "日志 ▴")
-                    onClicked: {
-                        root.logDrawerOpen = !root.logDrawerOpen
-                        if (root.logDrawerOpen) root.unreadLogs = 0
-                    }
+                    onClicked: root.toggleLogDrawer()
                     contentItem: Row {
                         spacing: 4
                         Rectangle {

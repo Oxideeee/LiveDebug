@@ -228,6 +228,23 @@ public:
             return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
         }
     }
+    Q_SIGNAL void historyCsvFinished(const QString &message);
+    Q_INVOKABLE void exportHistoryCsvOpts(const QUrl &url, const QString &mode, int decimals) {
+        auto *watcher = new QFutureWatcher<QString>(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
+            emit historyCsvFinished(watcher->result());
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([snapshot = data.history_snapshot(), path = url.toLocalFile(), mode, decimals] {
+            try {
+                const auto rows = snapshot->export_history_csv_with_options(
+                    path.toStdString(), mode.toStdString(), quint32(qBound(3, decimals, 15)));
+                return QStringLiteral("已导出 %1 行 -> %2").arg(qulonglong(rows)).arg(path);
+            } catch (const std::exception &e) {
+                return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
+            }
+        }));
+    }
     Q_INVOKABLE bool isHardware() const { return data.is_hardware(); }
     Q_INVOKABLE bool isPaused() const { return data.paused(); }
     Q_INVOKABLE QString setPaused(bool paused) {

@@ -135,6 +135,13 @@ mod ffi {
         ) -> Result<String>;
         fn history_summary(&self) -> String;
         fn history_slice(&self, offset: usize, limit: usize) -> String;
+        fn history_snapshot(&self) -> Box<Recording>;
+        fn export_history_csv_with_options(
+            &self,
+            path: &str,
+            mode: &str,
+            decimals: u32,
+        ) -> Result<u64>;
         fn export_history_csv(&self, path: &str) -> Result<u64>;
         fn is_hardware(&self) -> bool;
         fn paused(&self) -> bool;

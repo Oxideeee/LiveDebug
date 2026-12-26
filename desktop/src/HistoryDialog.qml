@@ -21,6 +21,9 @@ Dialog {
 
     required property QtObject backend
 
+    signal exportStatus(string message)
+    function openExport() { exportDialog.open() }
+    property bool exportable: false
     property int totalRows: 0
     property var columns: []
     property int pageOffset: 0
@@ -31,6 +34,7 @@ Dialog {
     function refresh(jumpEnd) {
         try {
             const sum = JSON.parse(backend.historySummary())
+            exportable = !!sum.exportable
             totalRows = Number(sum.rows || 0)
             columns = sum.columns || []
             if (jumpEnd) pageOffset = Math.max(0, totalRows - pageSize)
@@ -51,12 +55,25 @@ Dialog {
 
     ThemedFileDialog {
         id: exportDialog
+        parent: dlg.parent
         backend: dlg.backend
         title: "导出历史采样到 CSV"
         saveMode: true
+        defaultName: "Ozone_DataSampling.csv"
         defaultSuffix: "csv"
         filterItems: [{label: "CSV (*.csv)", exts: "csv"}, {label: "所有文件 (*)", exts: ""}]
-        onFileAccepted: p => dlg.statusMsg = dlg.backend.exportHistoryCsv(dlg.backend.localFile(p))
+        onFileAccepted: p => {
+            dlg.statusMsg = "正在导出 CSV…"
+            dlg.exportStatus(dlg.statusMsg)
+            dlg.backend.exportHistoryCsvOpts(dlg.backend.localFile(p), Theme.csvMode, Theme.csvDecimals)
+        }
+    }
+    Connections {
+        target: dlg.backend
+        function onHistoryCsvFinished(message) {
+            dlg.statusMsg = message
+            dlg.exportStatus(message)
+        }
     }
 
     contentItem: ColumnLayout {
@@ -80,7 +97,7 @@ Dialog {
             PillButton { compact: true; text: "◀ 上页"; enabled: dlg.pageOffset > 0; onClicked: { dlg.pageOffset = Math.max(0, dlg.pageOffset - dlg.pageSize); dlg.refresh(false) } }
             PillButton { compact: true; text: "下页 ▶"; enabled: dlg.pageOffset + dlg.pageSize < dlg.totalRows; onClicked: { dlg.pageOffset = Math.min(Math.max(0, dlg.totalRows - dlg.pageSize), dlg.pageOffset + dlg.pageSize); dlg.refresh(false) } }
             PillButton { compact: true; text: "最新"; enabled: dlg.totalRows > 0; onClicked: dlg.refresh(true) }
-            PillButton { compact: true; variant: "primary"; text: "导出 CSV…"; enabled: dlg.totalRows > 0; onClicked: exportDialog.open() }
+            PillButton { compact: true; variant: "primary"; text: "导出 CSV…"; enabled: dlg.exportable; onClicked: dlg.openExport() }
         }
 
         // Table header

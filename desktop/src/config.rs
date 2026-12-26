@@ -161,6 +161,8 @@ pub fn default_config() -> Map<String, Value> {
     m.insert("bg_opacity".into(), json!(0.85));
     m.insert("bg_dim".into(), json!(0.25));
     m.insert("bg_win_opacity".into(), json!(1.0));
+    m.insert("win_opacity".into(), json!(1.0));
+    m.insert("recent_svds".into(), json!([]));
     m.insert("animations".into(), json!(true));
     m.insert("ui_font".into(), json!("Noto Sans CJK SC"));
     m.insert("ui_font_size".into(), json!(10));
@@ -345,13 +347,40 @@ fn config_path() -> PathBuf {
     PathBuf::from("quick_config.json")
 }
 
+fn merge_config(merged: &mut Map<String, Value>, patch: &Map<String, Value>) {
+    merged.extend(patch.clone());
+    // Accept older Quick configurations and keep both spellings in sync.
+    if let Some(opacity) = patch
+        .get("win_opacity")
+        .or_else(|| patch.get("bg_win_opacity"))
+    {
+        merged.insert("win_opacity".into(), opacity.clone());
+        merged.insert("bg_win_opacity".into(), opacity.clone());
+    }
+    if let Some(paths) = patch.get("recent_svds") {
+        let mut recent = Vec::new();
+        for path in paths
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !path.trim().is_empty() && !recent.contains(&path) {
+                recent.push(path);
+                if recent.len() == 12 {
+                    break;
+                }
+            }
+        }
+        merged.insert("recent_svds".into(), json!(recent));
+    }
+}
+
 fn load_from(path: &Path) -> Value {
     let mut merged = default_config();
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) {
-            for (k, v) in obj {
-                merged.insert(k, v);
-            }
+            merge_config(&mut merged, &obj);
         }
     }
     json!({
@@ -370,9 +399,7 @@ fn save_to(path: &Path, patch_json: &str) -> Result<Value, String> {
         Value::Object(m) => m,
         _ => default_config(),
     };
-    for (k, v) in obj {
-        merged.insert(k.clone(), v.clone());
-    }
+    merge_config(&mut merged, obj);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
     }
@@ -399,6 +426,33 @@ pub fn save_ui_config(patch_json: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persists_export_and_display_settings_and_limits_recent_svds() {
+        let path = std::env::temp_dir().join(format!("ld_svd_cfg_{}.json", std::process::id()));
+        let mut paths = vec![json!("a.svd"), json!(""), json!(42), json!("a.svd")];
+        paths.extend((0..15).map(|i| json!(format!("{i}.svd"))));
+        let patch = json!({"recent_svds": paths, "bg_blur": 25, "win_opacity": 0.7,
+            "csv_mode": "raw", "csv_decimals": 12, "animations": false});
+        save_to(&path, &patch.to_string()).unwrap();
+        let cfg = &load_from(&path)["config"];
+        for key in [
+            "bg_blur",
+            "win_opacity",
+            "csv_mode",
+            "csv_decimals",
+            "animations",
+        ] {
+            assert_eq!(cfg[key], patch[key]);
+        }
+        assert_eq!(cfg["bg_win_opacity"], 0.7);
+        let recent = cfg["recent_svds"].as_array().unwrap();
+        assert_eq!(recent.len(), 12);
+        assert_eq!(recent[0], "a.svd");
+        assert_eq!(recent[1], "0.svd");
+        assert_eq!(recent[11], "10.svd");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn generates_twelve_m3_presets_and_persists_config_atomically() {

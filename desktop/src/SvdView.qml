@@ -15,6 +15,22 @@ ColumnLayout {
     required property bool collecting
     property string deviceHint: ""
     property var discoveredSvds: []
+    readonly property var svdChoices: {
+        const paths = [""]
+        function add(path) {
+            if (path && !paths.includes(path)) paths.push(path)
+        }
+        Theme.recentSvds.forEach(add)
+        add(svdPath)
+        discoveredSvds.forEach(item => add(item.path))
+        return paths
+    }
+    function recordRecentSvd(path) {
+        const recent = [path].concat(Theme.recentSvds.filter(p => p !== path)).slice(0, 12)
+        const saved = JSON.parse(backend.saveUiConfig(JSON.stringify({recent_svds: recent})))
+        if (saved.ok) Theme.applyConfig({recent_svds: saved.config.recent_svds})
+        else statusMsg = saved.error || "保存最近 SVD 失败"
+    }
     signal edited(var statePatch)
 
     property var device: null
@@ -200,6 +216,10 @@ ColumnLayout {
             }
             view.loadError = ""
             view.device = parsed
+            if (!parsed.mock && parsed.path) {
+                view.svdPath = parsed.path
+                view.recordRecentSvd(parsed.path)
+            }
             const periphs = parsed.peripherals || []
             if (!periphs.some(p => p.name === view.selectedPeriph))
                 view.selectedPeriph = periphs.length ? periphs[0].name : ""
@@ -289,24 +309,15 @@ ColumnLayout {
         Label { text: "SVD"; color: Theme.muted; font.pixelSize: 12 }
         ThemedComboBox {
             Layout.fillWidth: true
-            model: {
-                const cleanName = p => String(p || "").split(/[\\/]/).pop()
-                const list = view.discoveredSvds.map(x => "最近 · " + cleanName(x.path || x.label))
-                if (view.svdPath && !view.discoveredSvds.some(x => x.path === view.svdPath)) {
-                    list.unshift("最近 · " + cleanName(view.svdPath))
-                }
-                list.push("内置示例 SVD (STM32F4)")
-                return list
-            }
+            model: view.svdChoices.map(path => !path ? "内置示例 SVD (STM32F4)"
+                : (Theme.recentSvds.includes(path) ? "最近 · " : "") + path.split(/[\\/]/).pop() + " · " + path)
+            currentIndex: view.useMock ? 0 : view.svdChoices.indexOf(view.svdPath)
+            ToolTip.visible: hovered && !view.useMock
+            ToolTip.text: view.svdPath
             onActivated: i => {
-                const offset = (view.svdPath && !view.discoveredSvds.some(x => x.path === view.svdPath)) ? 1 : 0
-                if (i >= offset && i - offset < view.discoveredSvds.length) {
-                    view.requestLoad(view.discoveredSvds[i - offset].path, false)
-                    view.emitEdit()
-                } else if (i === count - 1) {
-                    view.requestLoad("", true)
-                    view.emitEdit()
-                }
+                const path = view.svdChoices[i]
+                view.requestLoad(path, !path)
+                view.emitEdit()
             }
         }
         PillButton {

@@ -18,6 +18,7 @@ Popup {
     required property QtObject backend
     property string title: "打开文件"
     property bool saveMode: false
+    property string defaultName: ""
     property string defaultSuffix: ""
     property string initialDir: ""
     property var filterItems: [{label: "所有文件 (*)", exts: ""}]
@@ -85,7 +86,7 @@ Popup {
     }
 
     onOpened: {
-        fileNameEdit.text = ""
+        fileNameEdit.text = defaultName
         const startDir = initialDir || currentDir || backend.cwdDir()
         navigate(startDir, true)
         fileNameEdit.forceActiveFocus()

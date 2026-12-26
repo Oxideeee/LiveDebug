@@ -609,7 +609,11 @@ pub fn load_svd(source: &str, path: &str) -> String {
     match parse_xml(&xml) {
         Ok(mut dev) => {
             dev["mock"] = json!(false);
-            dev["path"] = json!(resolved.display().to_string());
+            dev["path"] = json!(resolved
+                .canonicalize()
+                .unwrap_or(resolved)
+                .display()
+                .to_string());
             dev.to_string()
         }
         Err(e) => json!({"ok": false, "error": e}).to_string(),

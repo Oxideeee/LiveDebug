@@ -529,6 +529,35 @@ Rectangle {
                 }
             }
 
+            // Keep click and drag in one grab. A separate DragHandler can steal even
+            // stationary synthetic clicks on Qt 6.9 when the event timestamp is zero.
+            component RowMouseArea: MouseArea {
+                required property Item row
+                property real pressY: 0
+                property bool dragged: false
+                acceptedButtons: Qt.LeftButton
+                preventStealing: row.isRoot && hud.watches.length > 1
+                onPressed: mouse => {
+                    dragged = false
+                    pressY = mapToItem(treeList, mouse.x, mouse.y).y
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed || !preventStealing) return
+                    const y = mapToItem(treeList, mouse.x, mouse.y).y
+                    if (!dragged && Math.abs(y - pressY) <= 6) return
+                    dragged = true
+                    treeList.dragFrom = row.modelData.rootIdx
+                    treeList.updateDrop(y)
+                }
+                onCanceled: treeList.dragFrom = treeList.dragTo = -1
+                onReleased: {
+                    if (!dragged) return
+                    const from = treeList.dragFrom, to = treeList.dragTo
+                    treeList.dragFrom = treeList.dragTo = -1
+                    if (from >= 0 && to >= 0 && from !== to) hud.watchReordered(from, to)
+                }
+            }
+
             ListView {
                 id: treeList
                 anchors.fill: parent
@@ -538,6 +567,35 @@ Rectangle {
                 clip: true
                 spacing: 2
                 model: hud.flatRows
+                readonly property int rowHeight: 28
+                property int dragFrom: -1
+                property int dragTo: -1
+                property real insertY: 0
+                function updateDrop(y) {
+                    const stride = rowHeight + spacing
+                    const localY = y + contentY - originY
+                    let before = hud.watches.length
+                    let index = count
+                    for (let i = 0; i < count; ++i) {
+                        const row = hud.flatRows[i]
+                        if (row.isRoot && localY < i * stride + rowHeight / 2) {
+                            before = row.rootIdx
+                            index = i
+                            break
+                        }
+                    }
+                    dragTo = before > dragFrom ? before - 1 : before
+                    insertY = Math.max(0, Math.min(height - 3, originY + index * stride - contentY - 2))
+                }
+                Rectangle {
+                    parent: treeList
+                    z: 10
+                    visible: treeList.dragFrom >= 0
+                    y: treeList.insertY
+                    width: treeList.width
+                    height: 3
+                    color: Theme.primary
+                }
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 delegate: Rectangle {
@@ -552,8 +610,15 @@ Rectangle {
                     function caretCenter() { return hudCaretBox.mapToItem(null, hudCaretBox.width * 0.5, hudCaretBox.height * 0.5) }
 
                     width: treeList.width
-                    height: 28
+                    height: treeList.rowHeight
                     radius: 8
+                    border.width: isRoot && treeList.dragFrom === modelData.rootIdx ? 1 : 0
+                    border.color: Theme.primary
+                    RowMouseArea {
+                        anchors.fill: parent
+                        row: rowItem
+                        enabled: rowItem.isRoot
+                    }
                     color: rowHover.hovered ? Theme.withAlpha(Theme.hover, 0.72) : "transparent"
                     HoverHandler { id: rowHover }
 
@@ -593,11 +658,12 @@ Rectangle {
                             color: !isRoot ? Theme.withAlpha(Theme.border, 0.7)
                                  : (w.visible === false ? Theme.muted : rowItem.barColor)
                             opacity: w.visible === false ? 0.35 : 1.0
-                            MouseArea {
+                            RowMouseArea {
+                                row: rowItem
                                 anchors.fill: parent
                                 anchors.margins: -3
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: {
+                                onClicked: if (!dragged) {
                                     if (rowItem.isRoot) hud.visibilityToggled(rowItem.w)
                                 }
                             }
@@ -615,12 +681,13 @@ Rectangle {
                                 color: caretMa.containsMouse ? Theme.primary : Theme.muted
                                 font.pixelSize: 12
                             }
-                            MouseArea {
+                            RowMouseArea {
+                                row: rowItem
                                 id: caretMa
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: hud.toggleExpand(modelData.key)
+                                onClicked: if (!dragged) hud.toggleExpand(modelData.key)
                             }
                         }
 
@@ -632,9 +699,10 @@ Rectangle {
                             Layout.fillWidth: true
                             elide: Text.ElideMiddle
                             textFormat: Text.PlainText
-                            MouseArea {
+                            RowMouseArea {
+                                row: rowItem
                                 anchors.fill: parent
-                                onClicked: if (modelData.expandable) hud.toggleExpand(modelData.key)
+                                onClicked: if (!dragged && modelData.expandable) hud.toggleExpand(modelData.key)
                             }
                         }
 
@@ -671,7 +739,8 @@ Rectangle {
                             horizontalAlignment: Text.AlignRight
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
-                            MouseArea {
+                            RowMouseArea {
+                                row: rowItem
                                 anchors.fill: parent
                                 cursorShape: hud.hardwareConnected && !w.is_struct ? Qt.IBeamCursor : Qt.ArrowCursor
                                 onDoubleClicked: {
@@ -770,7 +839,7 @@ Rectangle {
             PillButton {
                 compact: true; variant: "ghost"; implicitHeight: 24
                 text: "导出"
-                ToolTip.visible: hovered; ToolTip.text: "导出当前采样历史或录制 CSV"
+                ToolTip.visible: hovered; ToolTip.text: "导出当前采样历史到 CSV"
                 onClicked: hud.exportCsvRequested()
             }
             Item { Layout.fillWidth: true }
