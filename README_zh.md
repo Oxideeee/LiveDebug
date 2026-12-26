@@ -1,156 +1,273 @@
-# LiveDebug v1.0.0
+<h1 align="center">
+  <a href="https://github.com/Oxideeee/LiveDebug/releases">
+    <img src="assets/icon.png" width="144" height="144" alt="LiveDebug Logo" /><br>
+  </a>
+</h1>
 
-[English](README.md) · **简体中文** · [更新日志](CHANGELOG.md) · [发布页](https://github.com/Oxideeee/LiveDebug/releases)
+<p align="center">
+  <a href="README.md">English</a> |
+  <b>简体中文</b> |
+  <a href="#-快速安装">快速安装</a> |
+  <a href="#-界面预览">界面预览</a> |
+  <a href="#-核心特性">核心特性</a> |
+  <a href="#-实测基准">实测基准</a> |
+  <a href="https://github.com/Oxideeee/LiveDebug/issues">问题反馈</a>
+</p>
 
-![Version](https://img.shields.io/badge/Version-v1.0.0-2878ce)
-![Rust](https://img.shields.io/badge/Rust-stable-b7410e)
-![Qt Quick](https://img.shields.io/badge/Qt_Quick-6.9-238636)
-![C++17](https://img.shields.io/badge/C%2B%2B-17-00599c)
-![Platform](https://img.shields.io/badge/Platform-Linux_x86__64_%7C_Win%2FmacOS_experimental-555)
-![Probes](https://img.shields.io/badge/Probes-J--Link_%7C_CMSIS--DAP_%7C_ST--LINK-6750a4)
-[![Stars](https://img.shields.io/github/stars/Oxideeee/LiveDebug)](https://github.com/Oxideeee/LiveDebug/stargazers)
-[![License MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+<div align="center">
 
-在微控制器运行时观察变量，定位波形中的瞬态变化，再用同一段记录回放三维姿态。LiveDebug 是基于 Rust、Qt Quick 6.9 和 C++17 的独立桌面应用。
+[![Rust](https://img.shields.io/badge/Rust-Stable-B7410E?style=flat-square&logo=rust&logoColor=white)](desktop/Cargo.toml)
+[![Qt Quick](https://img.shields.io/badge/UI-Qt%20Quick%206.9-41CD52?style=flat-square&logo=qt&logoColor=white)](desktop/build.rs)
+[![C++17](https://img.shields.io/badge/Renderer-C%2B%2B17%20QSG-00599C?style=flat-square&logo=cplusplus&logoColor=white)](desktop/src/view.cpp)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20x86__64%20%7C%20Win%2FmacOS%20exp.-2563EB?style=flat-square)](#-快速安装)
 
-![实时波形、胶囊式 HUD、半透明玻璃侧栏与流动光晕背景](media/showcase_wave.png)
+</div>
+<div align="center">
 
-## 快速上手 · Linux x86_64
+[![Version](https://img.shields.io/badge/Version-v1.0.0-0EA5E9?style=flat-square)](https://github.com/Oxideeee/LiveDebug/releases/tag/v1.0.0)
+[![Probes](https://img.shields.io/badge/Probes-J--Link%20%C2%B7%20CMSIS--DAP%20%C2%B7%20ST--LINK%20%C2%B7%20probe--rs%20%C2%B7%20OpenOCD-14B8A6?style=flat-square)](#-多探针后端与硬件工具)
+[![GitHub Stars](https://img.shields.io/github/stars/Oxideeee/LiveDebug?style=flat-square&logo=github&color=F59E0B)](https://github.com/Oxideeee/LiveDebug/stargazers)
+[![License](https://img.shields.io/badge/License-MIT-6366F1?style=flat-square)](LICENSE)
 
-**正式支持 Linux x86_64。** 发行包自带 Qt，依赖宿主系统的 glibc、C++ 运行库和图形显示环境。Windows 与 macOS 仅提供实验性源码支持，均无预编译安装包，也未做真机验证。
+</div>
 
-### 运行预编译包
+# LiveDebug
 
-取得发布页或本地构建生成的 `LiveDebug-1.0.0-linux-x86_64.tar.gz` 后，在压缩包所在目录执行以下命令。
+**LiveDebug** 是一款基于 **Rust**、**Qt Quick 6.9** 与 **C++17** 的独立桌面嵌入式实时变量调试器、高频示波器、GPU 加速 3D 姿态可视化与 AI 闭环调试工作台（运行时零 Python 依赖）。直接解析 `.elf` / `.axf` 的 DWARF 符号布局，通过 SWD 探针（`J-Link`、`CMSIS-DAP`、`ST-LINK`、`probe-rs`、`OpenOCD`、`pyOCD`、`GDB Server`）免改固件实时读写芯片 RAM；无真机时亦可启用内置 `Mock` 模式完整体验。
 
-```sh
+**[快速安装](#-快速安装)** · **[实测基准](#-实测基准)** · **[操作速查](#%EF%B8%8F-操作速查)** · **[目录与测试](#-目录结构与测试)** · **[更新日志](CHANGELOG.md)**
+
+觉得好用的话，欢迎点亮右上角 Star 支持持续更新！
+
+---
+
+# 🌠 界面预览
+
+**实时波形示波器 & 悬浮毛玻璃胶囊 — L1/L2 无损金字塔波形、悬浮变量胶囊、半透明设置抽屉与实时游标读数。**
+
+![Waveform and HUD Showcase](media/showcase_wave.png)
+
+**GPU 加速 3D 姿态与模型联动 — Qt Quick 场景图（`QSGGeometryNode`）渲染几何体与流式 `.3mf` / `.stl` 模型，叠加世界 XYZ 坐标轴。**
+
+![3D Pose Showcase](media/showcase_pose.png)
+
+**T3 风格主题与外观工作区 — 12 套深浅护眼主题、双色主题选择器、自定义 JSON 导入导出、有机光晕背景及实时玻璃透明度与动效调节。**
+
+![Settings and Theme Showcase](media/showcase_settings.png)
+
+**AI 调试接口与闭环控制 — 本地 HTTP + MCP 网桥，支持影子模式预览、写入安全解锁、看门狗、一键急停及 `1,000 Hz` 探针线程实时注入。**
+
+![AI Debug Bridge Showcase](media/showcase_ai.png)
+
+---
+
+# 🌟 核心特性
+
+## 免改固件 ELF / DWARF 变量调试
+
+- 🔍 **符号模糊检索与无限展开**：`Ctrl+K` 检索 `.symtab` / DWARF 符号，支持结构体、联合体、数组及**多级指针动态追踪**（`p->member`、`*p`、`**pp`、`p[i]`，内置循环引用与空指针/外设地址防护）。
+- 🧩 **位域、枚举与多进制缩放**：兼容 DWARF2–5 位域与枚举解码；右键切换 `自动 / Dec / Hex / Bin / ASCII / Q15 / Q24 / Q31`，波形纵轴与历史表同步无损缩放。
+- ✏️ **行内安全改写 RAM**：双击悬浮变量胶囊中的数值即可原地写入标量、`0x`/`0b`、枚举名；位域字段自动执行 Read-Modify-Write 不误伤同字其它控制位。
+- 🔄 **ELF 自动热重载与源码定义定位**：监听固件重编译防抖重载，按变量名迁移动态地址与结构体偏移并保留采样历史，同时解析并直达变量声明位置（`DW_AT_decl_file` / `DW_AT_decl_line`）。
+
+## 高频实时示波器与分析
+
+- ⚡ **最高 11,450+ Hz 稳定采集**：内置零依赖 Linux 原生 `usbdevfs` CMSIS-DAP v2 Bulk（URB 流水线）与 ST-LINK 同步 USB Bulk 后端，并支持 `J-Link HSS` 与按探针动态调优的连续地址块合并读取。
+- 📈 **百万点无损渲染**：默认保留原始采样（1.5 GiB 内存上限），搭配 L1(64) / L2(1024) 两级 Min/Max 极值金字塔与百万倍缩放，缩小视图不漏毛刺峰值。
+- 📐 **A/B 双标尺、拟合与频谱**：测量 `Δt`、`1/Δt`、`B - A`、`RMS / 均值 / 峰峰值`，支持 8 模型时间函数拟合、区间 FFT 频谱与实时 `XY` 相平面图。
+- 📁 **无损导出与离线回放**：支持原始时间戳或等间隔重采样 CSV（3–15 位精度）导出，以及外部 `.csv` / `.tsv` 日志直接进入全视图同步回放。
+
+## 3D 姿态与同步回放
+
+- 🧊 **GPU 场景图 3D 数字孪生**：原生 C++ `QSGGeometryNode` 渲染内置几何体与流式**多色 `.3mf` / `.stl` 模型**（二进制磁盘缓存 + 扁平子采样抽稀，轻松加载 600+ MiB 大体积 XML 3MF）。
+- ⏱️ **波形 ↔ 3D 双向回放**：按 `Space` 或点击暂停执行真 MCU 内核停机并展开全局 **回放** 栏；拖动时间轴同步驱动波形、3D 姿态、XY 相图与悬浮胶囊，或点击 3D 轨迹反向定位波形时刻。
+
+## 多探针后端与硬件工具
+
+- 🔌 **原生与外部探针全覆盖**：Linux 原生 **CMSIS-DAP v2 Bulk** 与 **ST-LINK/V2/V2-1/V3 USB Bulk**、**SEGGER J-Link**（`HSS` + `SWD`）、**OpenOCD 0.12+**（自动配对 `st_scripts`、`usb_bulk`、`_ld_p` 批量缓存、优先 `stlink-dap.cfg`）、**pyOCD**、**GDB Server**、**`probe-rs`** 以及 `multi:` 顺序回退与地址段路由。
+- 🧮 **CMSIS-SVD 与原始内存视图**：自动发现工程与系统目录 `.svd`，逐寄存器安全读（默认跳过 `WO` / `readAction` 副作用寄存器），并支持 `8/16/32-bit` 内存分页浏览、编辑与导出。
+- 🚨 **HardFault 一键诊断**：读取 SCB 与栈帧寄存器、`EXC_RETURN` 自动展开并反解 ELF 函数与 DWARF 行号，生成可复制诊断报告。
+- 💬 **SEGGER RTT 终端**：自动扫描 SRAM `_SEGGER_RTT` 控制块，支持 ANSI 彩色日志、命令历史、HEX 发送、UTF-8 导出及 JustFloat / Fixed / FireWater 二进制流直通 `rtt.ch*` 波形。
+
+## AI 调试接口与 `1,000 Hz` 闭环控制
+
+- 🤖 **本地 HTTP + MCP 网桥**：严格监听 `127.0.0.1`（提供 18 个 `ld_*` 工具，支持 Streamable HTTP `/mcp` 与 stdio `--mcp`），覆盖状态/符号/SVD/Fault/RTT 查询、界面编排与受控调参。
+- 🎛️ **探针线程直写注入**：实机 `write` 注入器直接运行于 Rust 探针工作线程（默认 **`1,000 Hz`**，上限 **`2,000 Hz`**），零 FIFO 堆积，实时回报 `actual_write_hz / p95_dt_ms / max_dt_ms`；支持 `expr`（22 个数学函数）、`lqr`、`.npz`/`.json` `mlp` 与外部 `/controller/step` 策略。
+- 🛡️ **安全锁与急停保障**：默认只读 + `shadow` 虚拟曲线（`ai.*` / `nn.*`），显式解锁后方可写入目标内存，全链路配备 `[min, max]` 硬限幅、看门狗降级与一键急停。
+
+---
+
+# ⚡ 实测基准
+
+在 **Linux x86_64** 连接运行中的 **STM32F407IG**（`HeavyEngineer_Gimbal.elf`，每通道 4 字节）实测。
+
+## 真机只读采样率（Hz）
+
+**SEGGER J-Link**（`SAM-ICE #29734569`）通过 SWD 只读采样约 **2,279–2,348 Hz**。
+
+### Horco CMSIS-DAP (`faed:4873`)
+
+| 通道与地址 | 原生 v2 Bulk + URB 流水线 | CubeIDE OpenOCD 0.12（`usb_bulk` + `_ld_p`） |
+| :--- | ---: | ---: |
+| 1 × 4 B | **11,453.2** | 8,343.7 |
+| 4 路连续 | **9,430.1** | 6,532.1 |
+| 16 路连续 | **3,879.5** | 3,473.4 |
+| 64 路连续 | **1,702.7** | 1,670.2 |
+| 4 路分散 | **6,410.4** | 2,289.8 |
+| 16 路分散 | **2,457.5** | 629.8 |
+
+### ST-LINK/V2 (`0483:3748`, `V2J46S7`)
+
+| 通道与地址 | 原生同步 USB Bulk | `ST-LINK_gdbserver` |
+| :--- | ---: | ---: |
+| 1 × 4 B | **5,930.0** | 3,538.1 |
+| 4 路连续 | **4,374.4** | 2,901.9 |
+| 16 路连续 | **1,973.3** | 1,474.5 |
+| 64 路连续 | **611.1** | 553.2 |
+| 4 路分散 | **1,502.7** | 927.3 |
+| 16 路分散 | **373.9** | 229.5 |
+
+OpenOCD 0.12 使用 `stlink-dap.cfg` 读取单通道 4 字节时测得 **2,649.6 Hz**。
+
+## 真机非只读回归（`float livedebug`）
+
+采样运行中（**零 GUI 轮询**）连续 500 ms 注入 **`1,000 Hz`** 正弦波，并依次验证急停安全写回（`0.0`）、停核/继续、硬件复位运行及 SRAM RTT 控制块扫描：
+
+| 探针 | 写读回 | 1,000 Hz 写入（500 ms） | P95 / Max 间隔 | 延迟 / 饱和 | 停核 → 恢复 | 复位运行 |
+| :--- | :---: | ---: | ---: | :---: | :--- | :--- |
+| **SEGGER J-Link**（`SAM-ICE #29734569`） | 全位一致 | **1,000.37 Hz**（502 次） | 1.247 / 1.410 ms | 0 / 0 | 通过（`Δ=51`） | 通过（`Δ=50`） |
+| **Horco CMSIS-DAP**（`faed:4873` 原生 v2 Bulk） | 全位一致 | **1,000.01 Hz**（502 次） | 1.056 / 1.382 ms | 0 / 0 | 通过（`Δ=50`） | 通过（`Δ=50`） |
+| **ST-LINK/V2**（`0483:3748` `V2J46S7` 原生 Bulk） | 全位一致 | **1,001.16 Hz**（503 次） | 1.226 / 1.368 ms | 0 / 0 | 通过（`Δ=51`） | 通过（`Δ=51`） |
+
+> **已知边界**：离线模拟 Qt 界面卡顿 120 ms 测试达 `999.89 Hz`（`P95 = 1.051 ms`、`0` 延迟）。三款探针在无 `_SEGGER_RTT` 的固件上均能优雅返回未找到控制块；真机双向 RTT 数据流尚待在含 RTT 控制块的固件上实测。ST-LINK V3 高速时钟与 J-Link HSS 高速机型留待有硬件时补测。
+
+---
+
+# 🚀 快速安装
+
+> **平台支持**：正式支持 **Linux x86_64**（发行包自带 Qt，复用宿主系统的 glibc / C++ 运行库与显示栈）。**Windows 与 macOS** 目前仅提供实验性源码级支持，尚无预编译安装包或真机验证。
+
+## 方式 A · Linux x86_64 预编译发行包（推荐）
+
+前往 [GitHub Releases](https://github.com/Oxideeee/LiveDebug/releases/tag/v1.0.0) 下载 `LiveDebug-1.0.0-linux-x86_64.tar.gz` 与 `.sha256`：
+
+```bash
+sha256sum -c LiveDebug-1.0.0-linux-x86_64.tar.gz.sha256
 tar -xzf LiveDebug-1.0.0-linux-x86_64.tar.gz
 cd LiveDebug-1.0.0-linux-x86_64
 ./LiveDebug
 ```
 
-可选执行 `./install.sh`，将 **Live Debug** 添加到桌面应用菜单。快捷方式指向解压目录，请保留该目录。仅安装快捷方式需要 Python 3。
+可选添加应用菜单入口（快捷方式指向解压目录，请保留该目录；仅安装脚本需要 Python 3）：
 
-### 从源码构建
-
-安装稳定版 Rust 与 Cargo、C++17 编译器、Make、pkg-config、libudev 开发头文件和含 Quick、QML、Quick Controls 的 Qt 6.9 开发套件。可参考 [Ubuntu 24.04 依赖清单](desktop/ci/ci.yml.example)（复制到 `.github/workflows/ci.yml` 即可启用 GitHub Actions）。如找不到 `qmake6` 或默认版本不匹配，请将 `QMAKE` 设为 Qt 6.9 的 `qmake` 绝对路径。在仓库根目录执行以下命令。
-
-```sh
-make build
-./desktop/run.sh
+```bash
+./install.sh
 ```
 
-- `make build` 包含 `probe-rs`。如需禁用该后端，执行 `LIVEDEBUG_NO_PROBE_RS=1 ./desktop/run.sh` 构建并启动。
-- 源码更新后，执行 `LIVEDEBUG_REBUILD=1 ./desktop/run.sh` 可强制在启动前调用 Cargo 构建。
-- `make desktop` 使用 Python 3 安装当前用户的快捷方式，`make uninstall-desktop` 将其移除。`make bundle-linux` 在 `dist/` 下生成发行包。
+## 方式 B · 从源码构建
 
-### 为普通用户配置 USB 权限
+需要稳定版 Rust 与 Cargo、C++17 编译器、`make`、`pkg-config`、`libudev` 开发头文件及含 Quick、QML、Quick Controls 的 **Qt 6.9** 开发套件——可参考 [Ubuntu 24.04 依赖清单](desktop/ci/ci.yml.example)（复制到 `.github/workflows/ci.yml` 即可启用 GitHub Actions）。若找不到 `qmake6` 或默认版本不匹配，请将 `QMAKE` 设为 Qt 6.9 的 `qmake` 绝对路径。
 
-在仓库根目录执行一次以下命令。使用解压后的发行包时，将 `desktop/udev/` 替换为 `udev/`。
+```bash
+git clone https://github.com/Oxideeee/LiveDebug.git
+cd LiveDebug
 
-```sh
-sudo cp desktop/udev/99-livedebug-probes.rules /etc/udev/rules.d/ &&
-sudo udevadm control --reload-rules &&
+make build                 # 含 probe-rs 的 Release 构建
+./desktop/run.sh           # 快速启动（二进制为最新时跳过 Cargo）
+
+# 常用选项
+LIVEDEBUG_NO_PROBE_RS=1 ./desktop/run.sh   # 禁用 probe-rs 构建并启动
+LIVEDEBUG_REBUILD=1 ./desktop/run.sh       # 强制启动前重新构建
+make desktop                               # 安装 Live Debug 应用菜单入口
+make uninstall-desktop                     # 移除应用菜单入口
+make bundle-linux                          # 生成 dist/LiveDebug-1.0.0-linux-x86_64.tar.gz
+```
+
+## 普通用户 USB 权限（Linux udev 规则）
+
+安装 [99-livedebug-probes.rules](desktop/udev/99-livedebug-probes.rules) 一次（使用解压后的发行包时将 `desktop/udev/` 替换为 `udev/`），然后重新插拔探针：
+
+```bash
+sudo cp desktop/udev/99-livedebug-probes.rules /etc/udev/rules.d/ && \
+sudo udevadm control --reload-rules && \
 sudo udevadm trigger
 ```
 
-重新插拔探针。[uaccess 规则](desktop/udev/99-livedebug-probes.rules) 覆盖 J-Link、规则中列出的 ST-LINK/V2、V2-1 和 V3 设备、ARM DAPLink 与 Horco CMSIS-DAP。打开与已烧录固件匹配的 ELF，选择目标芯片和探针，再将变量加入波形视图。
+覆盖 **SEGGER J-Link**（`1366:*`）、规则列出的 **ST-LINK/V2、V2-1 与 V3**（`0483:*`）、**ARM DAPLink**（`0d28:0204`）及 **Horco CMSIS-DAP**（`faed:4873`）。
 
-## 从符号到波形
+## 软件更新与旧 Python 版归档
 
-- **实时调试** · 解析 ELF 符号和 DWARF 类型，跳转至变量定义。查看 CMSIS-SVD 寄存器、以十六进制浏览内存、解析 HardFault 并查看 RTT 输出。
-- **探针后端** · Linux 原生支持 CMSIS-DAP v2 Bulk 和 ST-LINK USB Bulk。还可选择 J-Link HSS 与 SWD、OpenOCD 0.12、pyOCD、GDB Server 和 `probe-rs`。请按所选后端另行安装厂商库或外部服务器。
-- **示波器** · L1/L2 多级缩略波形（mipmap）保留原始采样，缩小时仍能看到峰值。支持 A/B 标尺测量、曲线拟合、FFT 频谱、XY 轨迹和录制回放。
+- **内置自动更新**：启动时后台静默检测 `Oxideeee/LiveDebug`，Git 源码检出直接读取远端 `desktop/Cargo.toml` 版本（仅快进更新并拒绝脏工作区），发行包自动回退检测 GitHub Releases。
+- **旧 Python / PySide6 `v0.2.2`**：已于 `v1.0.0` 从 `main` 移除，完整备份在附注标签 [`v0.2.2-python`](https://github.com/Oxideeee/LiveDebug/tree/v0.2.2-python)（`a945912`）。
 
-### 三维姿态
+---
 
-用实时姿态数据驱动 GPU 渲染的立方体，或流式加载 3MF 模型。XYZ 坐标轴标明物体朝向。
+# ⌨️ 操作速查
 
-![GPU 渲染的姿态立方体、XYZ 坐标轴、HUD 和侧栏](media/showcase_pose.png)
+| 区域 | 操作 | 作用 |
+| :--- | :--- | :--- |
+| **全局快捷键** | `Ctrl+K` / `Ctrl+L` / `Space` | 打开变量索引 / 展开收起日志抽屉 / 切换回放 |
+| **顶栏控制区** | 目标胶囊 / `+` / `复位 ▾` / `故障诊断` / `AI 接口` | 切换探针与工程、增删组件、Reset Run/Halt、HardFault 诊断或开启本地 AI/MCP 网桥 |
+| **变量胶囊** | 拖动 `⋮⋮` / 长按向外拖 | 移动胶囊位置 / 跨窗口拖拽变量或子成员至波形、FFT、XY 与 3D 视图 |
+| **变量胶囊** | 拖行排序 / 双击数值 / 右键菜单 | 调整顺序 / 就地写入 / 切换进制与 Q-format、跳转内存、3D 绑定 |
+| **波形画布** | 左拖 / 滚轮 / 双击 / 右键 | 平移 / 缩放（近最新自动对齐）/ 复位全景 / 打开回放、管理子图与 A/B 标尺 |
+| **3D 画布** | 左拖 / 右拖 / 滚轮 / 点击轨迹 | 旋转 / 平移 / 缩放 / 反向定位波形至该轨迹点精准时刻 |
 
-### 外观
+---
 
-通过 T3 风格的双色选择器调整主题和光晕背景，搭配玻璃侧栏与胶囊式 HUD。
-
-![主题与外观设置中的双色选择器](media/showcase_settings.png)
-
-### AI 调试接口
-
-通过 HTTP 或 MCP 接入本地工具。可先在影子模式下预览 `expr`、LQR 和 MLP 输出，显式解锁后才允许写入目标。控制回路提供输出限幅、看门狗与急停。
-
-![AI 调试接口中的 HTTP 与 MCP 配置](media/showcase_ai.png)
-
-`write` 注入器在探针线程运行，默认 1,000 Hz，上限 2,000 Hz。**离线模拟**中，录制期间让 Qt 界面停顿 120 ms，实测 999.89 Hz，周期间隔 P95 为 1.051 ms，最大 1.067 ms，延迟次数为零。三款探针的真机 1,000 Hz 写入与控核回归结果见下表。
-
-## 真机只读基准
-
-在 Linux x86_64 上测量，单位为 Hz，每次完整读取表中指定的一组通道，每通道 4 字节。结果受探针、固件和地址布局影响。**SEGGER J-Link**（SAM-ICE #29734569，STM32F407IG）通过 SWD 只读采样约 **2,279–2,348 Hz**。
-
-### Horco CMSIS-DAP (`faed:4873`)
-
-| 通道与地址 | 原生 v2 Bulk + URB 流水线 | CubeIDE OpenOCD 0.12（`usb_bulk` + `_ld_p`） |
-|:---|---:|---:|
-| 1 × 4 B | 11,453.2 | 8,343.7 |
-| 4 路连续 | 9,430.1 | 6,532.1 |
-| 16 路连续 | 3,879.5 | 3,473.4 |
-| 64 路连续 | 1,702.7 | 1,670.2 |
-| 4 路分散 | 6,410.4 | 2,289.8 |
-| 16 路分散 | 2,457.5 | 629.8 |
-
-### ST-LINK/V2 (`0483:3748`, `V2J46S7`)
-
-| 通道与地址 | 原生同步 USB Bulk | `ST-LINK_gdbserver` |
-|:---|---:|---:|
-| 1 × 4 B | 5,930.0 | 3,538.1 |
-| 4 路连续 | 4,374.4 | 2,901.9 |
-| 16 路连续 | 1,973.3 | 1,474.5 |
-| 64 路连续 | 611.1 | 553.2 |
-| 4 路分散 | 1,502.7 | 927.3 |
-| 16 路分散 | 373.9 | 229.5 |
-
-OpenOCD 0.12 使用 `stlink-dap.cfg` 读取单通道 4 字节时测得 **2,649.6 Hz**。
-
-### 真机非只读回归（`STM32F407IG`，`float livedebug`）
-
-采样运行中（零 GUI 轮询）连续 500 ms 注入 `1,000 Hz` 正弦波，并依次验证急停安全写回（`0.0`）、停核/继续、硬件复位运行及 SRAM RTT 控制块扫描：
-
-| 探针 | 写读回 | 1,000 Hz 写入（500 ms） | P95 / Max 间隔 | 延迟 / 饱和 | 停核 → 恢复 | 复位运行 |
-|:---|:---:|---:|---:|:---:|:---|:---|
-| SEGGER J-Link（`SAM-ICE #29734569`） | 全位一致 | 1,000.37 Hz（502 次） | 1.247 / 1.410 ms | 0 / 0 | 通过（`Δ=51`） | 通过（`Δ=50`） |
-| Horco CMSIS-DAP（`faed:4873` 原生 v2 Bulk） | 全位一致 | 1,000.01 Hz（502 次） | 1.056 / 1.382 ms | 0 / 0 | 通过（`Δ=50`） | 通过（`Δ=50`） |
-| ST-LINK/V2（`0483:3748` `V2J46S7` 原生 Bulk） | 全位一致 | 1,001.16 Hz（503 次） | 1.226 / 1.368 ms | 0 / 0 | 通过（`Δ=51`） | 通过（`Δ=51`） |
-
-三款探针在无 `_SEGGER_RTT` 的固件上均能优雅返回未找到控制块；真机双向 RTT 数据流尚待在含 `_SEGGER_RTT` 的固件上单独复测。详见[更新日志](CHANGELOG.md)与[交接文档](HANDOVER.md)。
-
-## 仓库结构
+# 📁 目录结构与测试
 
 ```text
-assets/
-desktop/
-├── Cargo.toml
-├── Cargo.lock
-├── build.rs
-├── ci/ci.yml.example
-├── src/
-│   ├── main.rs
-│   ├── code.rs
-│   ├── dwarf.rs
-│   ├── symbols.rs
-│   ├── Main.qml
-│   ├── view.cpp
-│   ├── view.h
-│   ├── probes/
-│   └── stream/
-├── udev/
-├── install_desktop.py
-├── package_linux.sh
-└── run.sh
-media/
-Makefile
+LiveDebug/
+├── assets/                  # 应用图标（svg / png / ico）
+├── desktop/
+│   ├── Cargo.toml           # 包清单与唯一版本源（1.0.0）
+│   ├── Cargo.lock           # 依赖锁定文件
+│   ├── build.rs             # Qt 6.9 moc / rcc / cxx 构建桥
+│   ├── run.sh               # 快速启动脚本（复用最新 release 二进制）
+│   ├── install_desktop.py   # Linux .desktop 菜单安装器（兼容源码与发行包）
+│   ├── package_linux.sh     # Linux x86_64 独立压缩包打包脚本
+│   ├── ci/ci.yml.example    # Ubuntu 24.04 + Qt 6.9 GitHub Actions 模板
+│   ├── udev/                # 99-livedebug-probes.rules（普通用户 uaccess 规则）
+│   └── src/
+│       ├── main.rs          # 程序入口、CLI / --mcp / --http 与 cxx 桥
+│       ├── view.cpp / .h    # Qt Quick 宿主与 QSGGeometryNode GPU 渲染器
+│       ├── code.rs / dwarf.rs / symbols.rs  # ELF/DWARF 与源码定位
+│       ├── probes/          # 原生 CMSIS-DAP/ST-LINK、OpenOCD、pyOCD、GDB 与路由
+│       ├── stream/          # 采样调度与 1,000 Hz 写入注入器
+│       ├── ai_engine/       # expr / LQR / MLP 与外部策略运行时
+│       ├── http_bridge/     # 本地 HTTP + MCP 调度与真机回归测试
+│       └── *.qml            # 模块化界面（Project、WaveView、PoseView、XyView、FftView 等）
+├── media/                   # 界面展示截图
+├── Makefile                 # build / run / test / clippy / desktop / bundle-linux
+├── CHANGELOG.md             # 更新日志
+└── HANDOVER.md              # 工程交接、路线图与实测记录
 ```
 
-旧版 Python/PySide6 应用已保存在附注标签 [v0.2.2-python](https://github.com/Oxideeee/LiveDebug/tree/v0.2.2-python)（`a945912`）。
+在 `desktop/` 目录运行完整离线门禁（无需真机探针）：
 
-## 贡献者与许可
+```bash
+cargo test --locked
+cargo clippy --all-targets -- -D warnings
+cargo check --features probe-rs --all-targets
+```
 
-**CHY** 负责维护 LiveDebug，**Codex** 与 **Gemini** 协助开发。详见[协作规范](AGENTS.md)与 [MIT 许可证](LICENSE)。
+真机回归测试标记为 `#[ignore]`，需连接目标板显式执行（例如 `LIVEDEBUG_TEST_PROBE="jlink:" cargo test --locked -- --ignored real_hardware_nonreadonly_regression --nocapture`）。
+
+---
+
+# ⭐ Star 趋势
+
+[![Star History Chart](https://api.star-history.com/svg?repos=Oxideeee/LiveDebug&type=Date)](https://star-history.com/#Oxideeee/LiveDebug&Date)
+
+---
+
+# 贡献者
+
+CHY 维护 LiveDebug。Codex 协助完成了 Rust 迁移、原生探针后端、独立打包、模块化拆分与 [AI 协作规范](AGENTS.md)；Gemini 协助完成了协调调度、真机回归、审查与仓库维护。
+
+---
+
+# 📄 开源许可
+
+本项目采用 [MIT License](LICENSE) 开源。

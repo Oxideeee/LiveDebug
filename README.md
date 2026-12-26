@@ -1,156 +1,273 @@
-# LiveDebug v1.0.0
+<h1 align="center">
+  <a href="https://github.com/Oxideeee/LiveDebug/releases">
+    <img src="assets/icon.png" width="144" height="144" alt="LiveDebug Logo" /><br>
+  </a>
+</h1>
 
-**English** · [简体中文](README_zh.md) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/Oxideeee/LiveDebug/releases)
+<p align="center">
+  <b>English</b> |
+  <a href="README_zh.md">简体中文</a> |
+  <a href="#-installation">Installation</a> |
+  <a href="#-screenshots">Screenshots</a> |
+  <a href="#-key-features">Features</a> |
+  <a href="#-benchmarks">Benchmarks</a> |
+  <a href="https://github.com/Oxideeee/LiveDebug/issues">Feedback</a>
+</p>
 
-![Version](https://img.shields.io/badge/Version-v1.0.0-2878ce)
-![Rust](https://img.shields.io/badge/Rust-stable-b7410e)
-![Qt Quick](https://img.shields.io/badge/Qt_Quick-6.9-238636)
-![C++17](https://img.shields.io/badge/C%2B%2B-17-00599c)
-![Platform](https://img.shields.io/badge/Platform-Linux_x86__64_%7C_Win%2FmacOS_experimental-555)
-![Probes](https://img.shields.io/badge/Probes-J--Link_%7C_CMSIS--DAP_%7C_ST--LINK-6750a4)
-[![Stars](https://img.shields.io/github/stars/Oxideeee/LiveDebug)](https://github.com/Oxideeee/LiveDebug/stargazers)
-[![License MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+<div align="center">
 
-Watch variables on a running microcontroller, inspect a transient and replay the same recording as a 3D pose. LiveDebug is a standalone desktop application built with Rust, Qt Quick 6.9 and C++17.
+[![Rust](https://img.shields.io/badge/Rust-Stable-B7410E?style=flat-square&logo=rust&logoColor=white)](desktop/Cargo.toml)
+[![Qt Quick](https://img.shields.io/badge/UI-Qt%20Quick%206.9-41CD52?style=flat-square&logo=qt&logoColor=white)](desktop/build.rs)
+[![C++17](https://img.shields.io/badge/Renderer-C%2B%2B17%20QSG-00599C?style=flat-square&logo=cplusplus&logoColor=white)](desktop/src/view.cpp)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20x86__64%20%7C%20Win%2FmacOS%20exp.-2563EB?style=flat-square)](#-installation)
 
-![Live waveforms, HUD capsule and translucent side drawer over the organic aura](media/showcase_wave.png)
+</div>
+<div align="center">
 
-## Quick start · Linux x86_64
+[![Version](https://img.shields.io/badge/Version-v1.0.0-0EA5E9?style=flat-square)](https://github.com/Oxideeee/LiveDebug/releases/tag/v1.0.0)
+[![Probes](https://img.shields.io/badge/Probes-J--Link%20%C2%B7%20CMSIS--DAP%20%C2%B7%20ST--LINK%20%C2%B7%20probe--rs%20%C2%B7%20OpenOCD-14B8A6?style=flat-square)](#-multi-probe-backends--hardware-tools)
+[![GitHub Stars](https://img.shields.io/github/stars/Oxideeee/LiveDebug?style=flat-square&logo=github&color=F59E0B)](https://github.com/Oxideeee/LiveDebug/stargazers)
+[![License](https://img.shields.io/badge/License-MIT-6366F1?style=flat-square)](LICENSE)
 
-**Linux x86_64 is officially supported.** The bundle includes Qt and uses the host’s glibc, C++ runtime and display stack. Windows and macOS are experimental at source level only. Neither has a prebuilt installer or hardware verification.
+</div>
 
-### Run the bundle
+# LiveDebug
 
-With `LiveDebug-1.0.0-linux-x86_64.tar.gz` from the release or a local build, run these commands in the directory containing the archive.
+**LiveDebug** is a standalone, zero-instrumentation embedded live variable debugger, high-speed oscilloscope, GPU-accelerated 3D attitude visualizer, and AI closed-loop debugging workbench built with **Rust**, **Qt Quick 6.9**, and **C++17** (zero Python runtime required). It parses `.elf` / `.axf` DWARF symbols directly and samples target RAM over SWD (`J-Link`, `CMSIS-DAP`, `ST-LINK`, `probe-rs`, `OpenOCD`, `pyOCD`, `GDB Server`) — plus a built-in `Mock` mode for offline exploration.
 
-```sh
+**[Quick Install](#-installation)** · **[Benchmarks](#-benchmarks)** · **[Controls & Shortcuts](#%EF%B8%8F-controls--shortcuts)** · **[Structure & Tests](#-project-structure--tests)** · **[Changelog](CHANGELOG.md)**
+
+Like LiveDebug? Give it a star to follow upcoming updates!
+
+---
+
+# 🌠 Screenshots
+
+**Real-Time Oscilloscope & Frosted HUD — L1/L2 lossless mipmap waveforms, floating variable capsule, glassmorphic drawer, and live time cursor readouts.**
+
+![Waveform and HUD Showcase](media/showcase_wave.png)
+
+**GPU-Accelerated 3D Attitude & Model Visualization — Qt Quick Scene Graph (`QSGGeometryNode`) rendering for geometric bodies and streaming `.3mf` / `.stl` models with world XYZ axes.**
+
+![3D Pose Showcase](media/showcase_pose.png)
+
+**T3-Style Theme & Appearance Workspace — 12 curated light/dark palettes, dual-color theme picker, custom theme JSON import/export, organic aura backdrop, and live glass opacity & motion controls.**
+
+![Settings and Theme Showcase](media/showcase_settings.png)
+
+**AI Debug Bridge & Closed-Loop Control — local HTTP + MCP interface with shadow preview, safety write unlock, watchdog, emergency stop, and real-time `1,000 Hz` probe-thread signal injection.**
+
+![AI Debug Bridge Showcase](media/showcase_ai.png)
+
+---
+
+# 🌟 Key Features
+
+## Zero-Instrumentation ELF / DWARF Inspection
+
+- 🔍 **Fuzzy Symbol Search & Expansion**: Press `Ctrl+K` to search `.symtab` / DWARF symbols and expand structs, unions, arrays, and **multi-level pointers** (`p->member`, `*p`, `**pp`, `p[i]`) with cycle & null/MMIO guard protection.
+- 🧩 **Bitfields, Enums & Number Formats**: Automatic DWARF2–5 bitfield & enum decoding; switch per-variable display across `Auto / Dec / Hex / Bin / ASCII / Q15 / Q24 / Q31` with lossless scaling.
+- ✏️ **Safe Inline RAM Write**: Double-click values in the floating variable capsule to write scalars, hex/binary, enums, or bitfields (Read-Modify-Write without disturbing adjacent bits).
+- 🔄 **ELF Hot-Reload & Source Locations**: Watches firmware rebuilds automatically, migrates active addresses and offsets while preserving history, and jumps straight to variable declarations (`DW_AT_decl_file` / `DW_AT_decl_line`).
+
+## High-Speed Oscilloscope & Analysis
+
+- ⚡ **Up to 11,450+ Hz Polling**: Native Linux zero-dependency `usbdevfs` backends for CMSIS-DAP v2 Bulk (URB pipeline) and ST-LINK synchronous USB Bulk, plus `J-Link HSS` and contiguous block coalescing with dynamic per-probe thresholds.
+- 📈 **Lossless Multi-Million-Point Rendering**: Keeps raw samples by default (up to 1.5 GiB memory budget) with L1(64) / L2(1024) Min/Max mipmap pyramids and million-fold zoom without losing transient spikes.
+- 📐 **A/B Cursors, Curve Fitting & FFT**: Measure `Δt`, `1/Δt`, `B - A`, `RMS / Mean / Vpp`, fit 8 mathematical time-domain models, or inspect live `FFT` spectrum and `XY` phase plots.
+- 📁 **Lossless Export & Offline Replay**: Export raw-timestamp or resampled CSVs (3–15 digits precision), or import external `.csv` / `.tsv` logs straight into synchronized waveform/3D/XY replay.
+
+## 3D Attitude & Synchronized Replay
+
+- 🧊 **GPU Scene Graph 3D Twin**: Native C++ `QSGGeometryNode` renderer supporting built-in geometry and streaming **multi-color `.3mf` / `.stl` models** (binary disk cache + flat subsampling for 600+ MiB XML 3MF assemblies).
+- ⏱️ **Waveform ↔ 3D Replay**: Press `Space` or click Pause for true MCU core halt and open the global **Replay** bar; scrub time across waveforms, 3D pose, XY plots, and HUD capsules bidirectionally.
+
+## Multi-Probe Backends & Hardware Tools
+
+- 🔌 **Native & External Probes**: Linux native **CMSIS-DAP v2 Bulk** and **ST-LINK/V2/V2-1/V3 USB Bulk**, **SEGGER J-Link** (`HSS` + `SWD`), **OpenOCD 0.12+** (auto-paired `st_scripts`, `usb_bulk`, cached `_ld_p`, `stlink-dap.cfg` priority), **pyOCD**, **GDB Server**, **`probe-rs`**, and `multi:` ordered fallback / address-range routing.
+- 🧮 **CMSIS-SVD & Raw Memory Hex Dump**: Browse/auto-discover `.svd` files, inspect peripheral bitfields safely (skipping `WO` / `readAction` side effects by default), or inspect/edit/export raw `8/16/32-bit` memory pages.
+- 🚨 **HardFault Diagnosis**: One-click SCB / stacked-frame / `EXC_RETURN` decoding with ELF function & DWARF line resolution and copyable diagnostic reports.
+- 💬 **SEGGER RTT Terminal**: Auto-locates `_SEGGER_RTT` in SRAM, supports ANSI color logs, history, HEX send, UTF-8 export, and JustFloat / Fixed / FireWater binary streams mapped directly to `rtt.ch*` waveforms.
+
+## AI Debug Bridge & `1,000 Hz` Closed-Loop Control
+
+- 🤖 **Local HTTP + MCP Bridge**: Strictly binds `127.0.0.1` (18 `ld_*` tools over Streamable HTTP `/mcp` & stdio `--mcp`) for read/search/SVD/Fault/RTT inspection, layout orchestration, and controlled tuning.
+- 🎛️ **Probe-Thread Real-Time Injection**: `write` injectors run directly inside the Rust probe worker thread (default **`1,000 Hz`**, max **`2,000 Hz`**) with zero FIFO queuing, live `actual_write_hz / p95_dt_ms / max_dt_ms` telemetry, and full `expr` (22 math functions), `lqr`, `.npz`/`.json` `mlp`, and external `/controller/step` policy support.
+- 🛡️ **Safety-First Control**: Default read-only + `shadow` virtual curves (`ai.*` / `nn.*`); explicit write unlock required, backed by `[min, max]` clamping, watchdog fallback, and instant emergency stop.
+
+---
+
+# ⚡ Benchmarks
+
+Measured on **Linux x86_64** against a running **STM32F407IG** (`HeavyEngineer_Gimbal.elf`, 4-byte channels).
+
+## Read-Only Sampling Throughput (Hz)
+
+**SEGGER J-Link** (`SAM-ICE #29734569`) over SWD sustained approximately **2,279–2,348 Hz**.
+
+### Horco CMSIS-DAP (`faed:4873`)
+
+| Channels | Native v2 Bulk + URB pipeline | CubeIDE OpenOCD 0.12 (`usb_bulk` + `_ld_p`) |
+| :--- | ---: | ---: |
+| 1 × 4 B | **11,453.2** | 8,343.7 |
+| 4 contiguous | **9,430.1** | 6,532.1 |
+| 16 contiguous | **3,879.5** | 3,473.4 |
+| 64 contiguous | **1,702.7** | 1,670.2 |
+| 4 dispersed | **6,410.4** | 2,289.8 |
+| 16 dispersed | **2,457.5** | 629.8 |
+
+### ST-LINK/V2 (`0483:3748`, `V2J46S7`)
+
+| Channels | Native sync USB Bulk | `ST-LINK_gdbserver` |
+| :--- | ---: | ---: |
+| 1 × 4 B | **5,930.0** | 3,538.1 |
+| 4 contiguous | **4,374.4** | 2,901.9 |
+| 16 contiguous | **1,973.3** | 1,474.5 |
+| 64 contiguous | **611.1** | 553.2 |
+| 4 dispersed | **1,502.7** | 927.3 |
+| 16 dispersed | **373.9** | 229.5 |
+
+OpenOCD 0.12 with `stlink-dap.cfg` measured **2,649.6 Hz** for one 4-byte channel.
+
+## Non-Read-Only Hardware Regression (`float livedebug`)
+
+500 ms sine injection at **1,000 Hz** while sampling with **zero GUI polling**, followed by emergency-stop safe-value restore (`0.0`), core halt/resume, hardware reset (run), and SRAM RTT control-block scan:
+
+| Probe | Readback | 1,000 Hz Write (500 ms) | P95 / Max dt | Late / Sat | Halt → Resume | Reset (run) |
+| :--- | :---: | ---: | ---: | :---: | :--- | :--- |
+| **SEGGER J-Link** (`SAM-ICE #29734569`) | Exact | **1,000.37 Hz** (502) | 1.247 / 1.410 ms | 0 / 0 | OK (`Δ=51`) | OK (`Δ=50`) |
+| **Horco CMSIS-DAP** (`faed:4873`, native v2 Bulk) | Exact | **1,000.01 Hz** (502) | 1.056 / 1.382 ms | 0 / 0 | OK (`Δ=50`) | OK (`Δ=50`) |
+| **ST-LINK/V2** (`0483:3748` `V2J46S7`, native Bulk) | Exact | **1,001.16 Hz** (503) | 1.226 / 1.368 ms | 0 / 0 | OK (`Δ=51`) | OK (`Δ=51`) |
+
+> **Known boundaries**: Offline 120 ms Qt UI stall test achieved `999.89 Hz` (`P95 = 1.051 ms`, `0 late`). All three probes handled SRAM RTT scanning gracefully when `_SEGGER_RTT` is absent; live bidirectional RTT data transfer awaits an RTT-enabled firmware target. ST-LINK V3 high-speed clock and J-Link HSS high-speed probes remain untested on physical hardware.
+
+---
+
+# 🚀 Installation
+
+> **Platform status**: **Linux x86_64** is officially supported (the release bundle includes Qt and uses the host glibc / C++ runtime / display stack). **Windows & macOS** are currently experimental source-only targets with no prebuilt installers or hardware verification yet.
+
+## Option A · Prebuilt Linux x86_64 Bundle (Recommended)
+
+Download `LiveDebug-1.0.0-linux-x86_64.tar.gz` and its `.sha256` from [GitHub Releases](https://github.com/Oxideeee/LiveDebug/releases/tag/v1.0.0):
+
+```bash
+sha256sum -c LiveDebug-1.0.0-linux-x86_64.tar.gz.sha256
 tar -xzf LiveDebug-1.0.0-linux-x86_64.tar.gz
 cd LiveDebug-1.0.0-linux-x86_64
 ./LiveDebug
 ```
 
-Optionally run `./install.sh` to add **Live Debug** to your desktop menu. The shortcut points into the extracted folder, so keep it in place. Only the shortcut helper needs Python 3.
+Optional menu entry (keep the extracted directory in place; requires Python 3 only for installation):
 
-### Build from source
-
-Install stable Rust with Cargo, a C++17 compiler, Make, pkg-config, libudev development headers and a Qt 6.9 development kit with Quick, QML and Quick Controls. See the [Ubuntu 24.04 dependency list](desktop/ci/ci.yml.example) (copy to `.github/workflows/ci.yml` to enable GitHub Actions). If `qmake6` is missing or selects another Qt, set `QMAKE` to the absolute path of Qt 6.9’s `qmake`. From the repository root, run
-
-```sh
-make build
-./desktop/run.sh
+```bash
+./install.sh
 ```
 
-- `make build` includes `probe-rs`. Use `LIVEDEBUG_NO_PROBE_RS=1 ./desktop/run.sh` to build and run without it.
-- `LIVEDEBUG_REBUILD=1 ./desktop/run.sh` forces a Cargo build before launch, useful after a source update.
-- `make desktop` installs the user launcher with Python 3. `make uninstall-desktop` removes it. `make bundle-linux` creates the archive in `dist/`.
+## Option B · Build From Source
 
-### Allow USB access without root
+Requires stable Rust + Cargo, a C++17 compiler, `make`, `pkg-config`, `libudev` dev headers, and a **Qt 6.9** dev kit (Quick, QML, Quick Controls) — see the [Ubuntu 24.04 dependency list](desktop/ci/ci.yml.example) (copy to `.github/workflows/ci.yml` to enable GitHub Actions). If `qmake6` is missing or selects another Qt version, set `QMAKE` to the Qt 6.9 `qmake` path.
 
-Run this once from the repository root. In the extracted bundle, replace `desktop/udev/` with `udev/`.
+```bash
+git clone https://github.com/Oxideeee/LiveDebug.git
+cd LiveDebug
 
-```sh
-sudo cp desktop/udev/99-livedebug-probes.rules /etc/udev/rules.d/ &&
-sudo udevadm control --reload-rules &&
+make build                 # Release build with probe-rs enabled
+./desktop/run.sh           # Fast launcher (reuses up-to-date release binary)
+
+# Useful variants
+LIVEDEBUG_NO_PROBE_RS=1 ./desktop/run.sh   # Build & launch without probe-rs
+LIVEDEBUG_REBUILD=1 ./desktop/run.sh       # Force Cargo rebuild before launch
+make desktop                               # Install Live Debug menu entry
+make uninstall-desktop                     # Remove menu entry
+make bundle-linux                          # Package dist/LiveDebug-1.0.0-linux-x86_64.tar.gz
+```
+
+## Non-Root USB Access (Linux udev Rules)
+
+Install [99-livedebug-probes.rules](desktop/udev/99-livedebug-probes.rules) once (from the bundle, replace `desktop/udev/` with `udev/`), then replug your probe:
+
+```bash
+sudo cp desktop/udev/99-livedebug-probes.rules /etc/udev/rules.d/ && \
+sudo udevadm control --reload-rules && \
 sudo udevadm trigger
 ```
 
-Reconnect the probe. The [uaccess rules](desktop/udev/99-livedebug-probes.rules) cover J-Link, listed ST-LINK/V2, V2-1 and V3 devices, ARM DAPLink and Horco CMSIS-DAP. Open the ELF matching the flashed firmware, select the target and probe, then add a variable to the waveform view.
+Covers **SEGGER J-Link** (`1366:*`), listed **ST-LINK/V2, V2-1 & V3** PIDs (`0483:*`), **ARM DAPLink** (`0d28:0204`), and **Horco CMSIS-DAP** (`faed:4873`).
 
-## From symbols to signals
+## Software Updates & Legacy Python Backup
 
-- **Live debugging** · Resolve ELF symbols and DWARF types and jump to variable definitions. Inspect CMSIS-SVD registers, browse memory in hex, decode HardFaults and view RTT output.
-- **Probe backends** · Linux supports native CMSIS-DAP v2 Bulk and ST-LINK USB Bulk. Other options include J-Link HSS and SWD, OpenOCD 0.12, pyOCD, GDB Server and `probe-rs`. Install the vendor library or external server required by your backend separately.
-- **Oscilloscope** · L1/L2 mipmaps preserve peaks when zooming out without discarding the original samples. Measure with A/B rulers, fit curves, inspect FFT spectra, plot XY traces and replay recordings.
+- **Built-in Updater**: Checks `Oxideeee/LiveDebug` silently on startup and reads remote `desktop/Cargo.toml` version for Git checkouts (fast-forward-only with dirty-worktree refusal), or falls back to GitHub Releases.
+- **Legacy Python / PySide6 `v0.2.2`**: Removed from `main` in `v1.0.0` and permanently archived at annotated tag [`v0.2.2-python`](https://github.com/Oxideeee/LiveDebug/tree/v0.2.2-python) (`a945912`).
 
-### 3D pose
+---
 
-Drive a GPU-rendered cube with live orientation data, or stream in a 3MF model. The XYZ axes show how the object is oriented.
+# ⌨️ Controls & Shortcuts
 
-![GPU pose cube with XYZ axes, HUD and drawer](media/showcase_pose.png)
+| Area | Action | Behavior |
+| :--- | :--- | :--- |
+| **Global** | `Ctrl+K` / `Ctrl+L` / `Space` | Open Symbol Palette / Toggle Log Drawer / Toggle Replay |
+| **Top Bar** | Target Pill / `+` / `Reset ▾` / `Fault` / `AI` | Switch probe/project, spawn views, Reset Run/Halt, HardFault diagnosis, or open AI/MCP Bridge |
+| **Variable Capsule** | Drag `⋮⋮` / Long-press & Drag Out | Move capsule / Drag variables or sub-members across Wave, FFT, XY, and 3D views |
+| **Variable Capsule** | Drag Rows / Double-click Value / Right-click | Reorder / Inline RAM write / Format (`Hex`/`Bin`/`Q15`...), SVD/Hex jump, 3D bind |
+| **Waveform** | Left-drag / Wheel / Double-click / Right-click | Pan / Zoom (snaps to live edge) / Fit all / Open Replay or manage subplots & A/B rulers |
+| **3D View** | Left-drag / Right-drag / Wheel / Click Trail | Orbit / Pan / Zoom / Reverse-seek waveforms to trail timestamp |
 
-### Appearance
+---
 
-Use the T3-style two-color picker to tune the theme and organic aura behind the glass drawer and compact HUD.
-
-![Theme and Appearance with two color controls](media/showcase_settings.png)
-
-### AI Debug Bridge
-
-Connect local tools over HTTP or MCP. Preview `expr`, LQR and MLP outputs in shadow mode before explicitly unlocking target writes. Output limits, a watchdog and an emergency stop guard the control loop.
-
-![AI Debug Bridge showing HTTP and MCP interfaces](media/showcase_ai.png)
-
-The `write` injector runs on the probe thread at 1,000 Hz by default (maximum 2,000 Hz). **Offline simulation** during recording with a 120 ms Qt UI stall reached 999.89 Hz, with a 1.051 ms P95 interval, 1.067 ms maximum and zero late ticks. Real-hardware 1,000 Hz write results on all three probes are listed below.
-
-## Read-only hardware benchmarks
-
-Linux x86_64, in Hz per complete read of the indicated channel set. Each channel is 4 bytes. These results depend on the probe, firmware and address layout. **SEGGER J-Link** (SAM-ICE #29734569, STM32F407IG) sustained approximately **2,279–2,348 Hz** over SWD.
-
-### Horco CMSIS-DAP (`faed:4873`)
-
-| Channels | Native v2 Bulk + URB pipeline | CubeIDE OpenOCD 0.12 (`usb_bulk` + `_ld_p`) |
-|:---|---:|---:|
-| 1 × 4 B | 11,453.2 | 8,343.7 |
-| 4 contiguous | 9,430.1 | 6,532.1 |
-| 16 contiguous | 3,879.5 | 3,473.4 |
-| 64 contiguous | 1,702.7 | 1,670.2 |
-| 4 dispersed | 6,410.4 | 2,289.8 |
-| 16 dispersed | 2,457.5 | 629.8 |
-
-### ST-LINK/V2 (`0483:3748`, `V2J46S7`)
-
-| Channels | Native synchronous USB Bulk | `ST-LINK_gdbserver` |
-|:---|---:|---:|
-| 1 × 4 B | 5,930.0 | 3,538.1 |
-| 4 contiguous | 4,374.4 | 2,901.9 |
-| 16 contiguous | 1,973.3 | 1,474.5 |
-| 64 contiguous | 611.1 | 553.2 |
-| 4 dispersed | 1,502.7 | 927.3 |
-| 16 dispersed | 373.9 | 229.5 |
-
-OpenOCD 0.12 with `stlink-dap.cfg` measured **2,649.6 Hz** for one 4-byte channel.
-
-### Non-read-only hardware regression (`STM32F407IG`, `float livedebug`)
-
-500 ms sine injection at 1,000 Hz while sampling with zero GUI polling, followed by emergency-stop safe-value restore (`0.0`), core halt/resume, hardware reset (run), and SRAM RTT control-block scan:
-
-| Probe | Readback | 1,000 Hz write (500 ms) | P95 / Max dt | Late / Sat | Halt → Resume | Reset (run) |
-|:---|:---:|---:|---:|:---:|:---|:---|
-| SEGGER J-Link (`SAM-ICE #29734569`) | Exact | 1,000.37 Hz (502) | 1.247 / 1.410 ms | 0 / 0 | OK (`Δ=51`) | OK (`Δ=50`) |
-| Horco CMSIS-DAP (`faed:4873`, native v2 Bulk) | Exact | 1,000.01 Hz (502) | 1.056 / 1.382 ms | 0 / 0 | OK (`Δ=50`) | OK (`Δ=50`) |
-| ST-LINK/V2 (`0483:3748` `V2J46S7`, native Bulk) | Exact | 1,001.16 Hz (503) | 1.226 / 1.368 ms | 0 / 0 | OK (`Δ=51`) | OK (`Δ=51`) |
-
-All three probes returned gracefully when scanning SRAM without a `_SEGGER_RTT` control block; live bidirectional RTT data transfer awaits an RTT-enabled firmware target. See [release notes](CHANGELOG.md) and [handover](HANDOVER.md).
-
-## Repository layout
+# 📁 Project Structure & Tests
 
 ```text
-assets/
-desktop/
-├── Cargo.toml
-├── Cargo.lock
-├── build.rs
-├── ci/ci.yml.example
-├── src/
-│   ├── main.rs
-│   ├── code.rs
-│   ├── dwarf.rs
-│   ├── symbols.rs
-│   ├── Main.qml
-│   ├── view.cpp
-│   ├── view.h
-│   ├── probes/
-│   └── stream/
-├── udev/
-├── install_desktop.py
-├── package_linux.sh
-└── run.sh
-media/
-Makefile
+LiveDebug/
+├── assets/                  # App icons (svg / png / ico)
+├── desktop/
+│   ├── Cargo.toml           # Crate manifest & single version source (1.0.0)
+│   ├── Cargo.lock           # Locked dependencies
+│   ├── build.rs             # Qt 6.9 moc / rcc / cxx build bridge
+│   ├── run.sh               # Fast launcher (reuses release binary)
+│   ├── install_desktop.py   # Linux .desktop menu installer (source & bundle)
+│   ├── package_linux.sh     # Self-contained Linux x86_64 tarball packager
+│   ├── ci/ci.yml.example    # Ubuntu 24.04 + Qt 6.9 GitHub Actions template
+│   ├── udev/                # 99-livedebug-probes.rules (non-root uaccess)
+│   └── src/
+│       ├── main.rs          # App entry, CLI / --mcp / --http & cxx bridge
+│       ├── view.cpp / .h    # Qt Quick host & QSGGeometryNode GPU renderers
+│       ├── code.rs / dwarf.rs / symbols.rs  # ELF/DWARF & source lookup
+│       ├── probes/          # Native CMSIS-DAP/ST-LINK, OpenOCD, pyOCD, GDB, router
+│       ├── stream/          # Acquisition loop & 1,000 Hz write injector
+│       ├── ai_engine/       # expr / LQR / MLP & external policy runtime
+│       ├── http_bridge/     # Local HTTP + MCP dispatcher & hardware tests
+│       └── *.qml            # Modular UI (Project, WaveView, PoseView, XyView, FftView...)
+├── media/                   # Showcase screenshots
+├── Makefile                 # build / run / test / clippy / desktop / bundle-linux
+├── CHANGELOG.md             # Release history
+└── HANDOVER.md              # Engineering notes, roadmap & benchmark logs
 ```
 
-The former Python/PySide6 application is preserved at the annotated tag [v0.2.2-python](https://github.com/Oxideeee/LiveDebug/tree/v0.2.2-python) (`a945912`).
+Run the automated offline verification suite from `desktop/` (zero hardware required):
 
-## Contributors and license
+```bash
+cargo test --locked
+cargo clippy --all-targets -- -D warnings
+cargo check --features probe-rs --all-targets
+```
 
-**CHY** maintains LiveDebug. **Codex** and **Gemini** assisted with development. See the [contribution guidelines](AGENTS.md) and [MIT license](LICENSE).
+Hardware regression tests are marked `#[ignore]` and run explicitly on connected targets (for example `LIVEDEBUG_TEST_PROBE="jlink:" cargo test --locked -- --ignored real_hardware_nonreadonly_regression --nocapture`).
+
+---
+
+# ⭐ Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=Oxideeee/LiveDebug&type=Date)](https://star-history.com/#Oxideeee/LiveDebug&Date)
+
+---
+
+# Contributors
+
+CHY maintains LiveDebug. Codex assisted with the Rust migration, native backends, packaging, modularization, and [AI collaboration guidelines](AGENTS.md); Gemini assisted with coordination, hardware regression, review, and maintenance.
+
+---
+
+# 📄 License
+
+Released under the [MIT License](LICENSE).
