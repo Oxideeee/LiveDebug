@@ -392,13 +392,14 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 }
                 for (key, v) in entry["rtt"].as_object().ok_or("invalid RTT edits")? {
                     let valid = match key.as_str() {
-                        "cb_addr" | "stream_hdr" => v.is_string(),
+                        "cb_addr" | "stream_hdr" | "stream_tail" => v.is_string(),
+                        "up_idx" | "down_idx" => v.as_u64().is_some_and(|i| i < 16),
                         "ts" | "autoscroll" | "stream_enabled" | "hex_send" => v.is_boolean(),
-                        "stream_proto" => matches!(v.as_str(), Some("justfloat" | "fixed")),
+                        "stream_proto" => matches!(v.as_str(), Some("justfloat" | "fixed" | "firewater")),
                         "stream_dtype" => {
                             matches!(v.as_str(), Some("f32" | "i32" | "u32" | "i16" | "u16" | "i8" | "u8"))
                         }
-                        "stream_channels" => v.as_u64().is_some_and(|c| (1..=32).contains(&c)),
+                        "stream_channels" => v.as_u64().is_some_and(|c| c <= 32),
                         "eol" => matches!(v.as_str(), Some("" | "\n" | "\r\n" | "\r")),
                         _ => false,
                     };
@@ -1113,9 +1114,10 @@ fn copy_preserves_unknown_fields_and_existing_files() {
         save_copy(&snapshot, &json!({"watch":[],"layout":[old,rtt]}).to_string())
     };
     assert!(rtt_copy(json!({"stream_proto": "bad"})).is_err());
+    assert!(rtt_copy(json!({"down_idx":16})).is_err());
     let rtt: Value = serde_json::from_reader(
         std::fs::File::open(
-            rtt_copy(json!({"cb_addr":"0x20001000","stream_enabled":true,"stream_proto":"fixed","stream_dtype":"i16","stream_channels":4})).unwrap(),
+            rtt_copy(json!({"up_idx":1,"down_idx":2,"stream_tail":"0D0A","cb_addr":"0x20001000","stream_enabled":true,"stream_proto":"fixed","stream_dtype":"i16","stream_channels":4})).unwrap(),
         )
         .unwrap(),
     )
@@ -1123,6 +1125,9 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(rtt["windows"][1]["kind"], "rtt");
     assert_eq!(rtt["windows"][1]["state"]["stream_proto"], "fixed");
     assert_eq!(rtt["windows"][1]["state"]["stream_channels"], 4);
+    assert_eq!(rtt["windows"][1]["state"]["up_idx"], 1);
+    assert_eq!(rtt["windows"][1]["state"]["down_idx"], 2);
+    assert_eq!(rtt["windows"][1]["state"]["stream_tail"], "0D0A");
     assert_ne!(first, second);
     let saved: Value = serde_json::from_reader(std::fs::File::open(first).unwrap()).unwrap();
     assert_eq!(saved["windows"], profile["windows"]);

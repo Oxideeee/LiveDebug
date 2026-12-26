@@ -49,13 +49,48 @@ enum Command {
 }
 pub struct Stream {
     pub frames: Receiver<Frame>,
-    commands: Sender<Command>,
+    commands: std::sync::Arc<Sender<Command>>,
     worker: Option<JoinHandle<()>>,
     pub generation: u64,
     pub running: bool,
     pub paused: bool,
     pub hardware: bool,
     pub error: String,
+}
+
+// A background RTT transaction must never keep the probe alive across disconnect.
+pub(crate) struct MemoryPort {
+    commands: std::sync::Weak<Sender<Command>>,
+}
+impl MemoryPort {
+    pub fn read_mem(&self, addr: u32, len: usize) -> Result<Vec<u8>, String> {
+        let (tx, rx) = mpsc::channel();
+        self.commands
+            .upgrade()
+            .ok_or("probe disconnected")?
+            .send(Command::Op(ProbeOp::ReadMem {
+                addr,
+                len,
+                reply: tx,
+            }))
+            .map_err(|_| "probe worker stopped".to_owned())?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "probe read timeout".to_owned())?
+    }
+    pub fn write_mem(&self, addr: u32, data: Vec<u8>) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.commands
+            .upgrade()
+            .ok_or("probe disconnected")?
+            .send(Command::Op(ProbeOp::WriteMem {
+                addr,
+                data,
+                reply: tx,
+            }))
+            .map_err(|_| "probe worker stopped".to_owned())?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "probe write timeout".to_owned())?
+    }
 }
 
 impl Stream {
@@ -316,7 +351,7 @@ impl Stream {
         });
         Self {
             frames,
-            commands,
+            commands: commands.into(),
             worker: Some(worker),
             generation: 1,
             running: start_running,
@@ -403,21 +438,16 @@ impl Stream {
         self.paused = paused;
         Ok(())
     }
+    pub(crate) fn memory_port(&self) -> MemoryPort {
+        MemoryPort {
+            commands: std::sync::Arc::downgrade(&self.commands),
+        }
+    }
     pub fn read_mem(&self, addr: u32, len: usize) -> Result<Vec<u8>, String> {
-        let (tx, rx) = mpsc::channel();
-        self.commands
-            .send(Command::Op(ProbeOp::ReadMem { addr, len, reply: tx }))
-            .map_err(|_| "probe worker stopped".to_owned())?;
-        rx.recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "probe read timeout".to_owned())?
+        self.memory_port().read_mem(addr, len)
     }
     pub fn write_mem(&self, addr: u32, data: Vec<u8>) -> Result<(), String> {
-        let (tx, rx) = mpsc::channel();
-        self.commands
-            .send(Command::Op(ProbeOp::WriteMem { addr, data, reply: tx }))
-            .map_err(|_| "probe worker stopped".to_owned())?;
-        rx.recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "probe write timeout".to_owned())?
+        self.memory_port().write_mem(addr, data)
     }
     pub fn halt(&self) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
@@ -475,7 +505,10 @@ impl Drop for Stream {
         }
         // Release both blocked send and idle receive before joining.
         drop(std::mem::replace(&mut self.frames, mpsc::channel().1));
-        drop(std::mem::replace(&mut self.commands, mpsc::channel().0));
+        drop(std::mem::replace(
+            &mut self.commands,
+            mpsc::channel().0.into(),
+        ));
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

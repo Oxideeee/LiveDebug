@@ -32,7 +32,7 @@ mod recent;
 use recent::recent_projects;
 mod recording;
 mod rtt;
-use rtt::{demo_rtt_poll, demo_rtt_send};
+use rtt::export_rtt_log;
 mod stream;
 mod svd;
 use svd::{demo_registers, discover_svds, load_svd};
@@ -72,8 +72,7 @@ mod ffi {
             prev_hex: &str,
         ) -> String;
         fn export_memory(path: &str, base_addr: u32, raw_hex: &str, unit_bytes: u32) -> Result<String>;
-        fn demo_rtt_poll(seq: u32, elapsed_s: f64, proto: &str, channels: u32) -> String;
-        fn demo_rtt_send(text: &str, hex_mode: bool) -> String;
+        fn export_rtt_log(path: &str, log: &str) -> Result<()>;
         fn diagnose_demo(source: &str, elf_raw: &str, device: &str, scenario: &str) -> String;
         fn discover_probes() -> String;
         fn version_summary_json() -> String;
@@ -131,14 +130,7 @@ mod ffi {
         fn read_raw_hex(&self, addr: u32, len: u32) -> String;
         fn write_svd_register(&self, addr: u32, value: u32) -> Result<()>;
         fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<()>;
-        fn poll_hardware_rtt(&self, cb_addr: u32, up_idx: usize) -> String;
-        fn send_hardware_rtt(
-            &self,
-            cb_addr: u32,
-            down_idx: usize,
-            text: &str,
-            hex_mode: bool,
-        ) -> Result<String>;
+        fn rtt_request(&mut self, client: &str, request: &str) -> String;
         fn history_summary(&self) -> String;
         fn history_slice(&self, offset: usize, limit: usize) -> String;
         fn history_snapshot(&self) -> Box<Recording>;

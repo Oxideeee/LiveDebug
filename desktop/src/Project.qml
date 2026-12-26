@@ -1610,6 +1610,19 @@ ApplicationWindow {
         if (rtt.demoMode) {
             rtt.pollOnce()
             if (!rtt.logLines.length || rtt.streamValues.length!==3) return false
+            if (rtt.upBuffers.length!==2 || rtt.downBuffers.length!==1) return false
+            for (let i=0;i<3;++i) {
+                const name="rtt.ch"+i
+                if (!root.waveChoices.includes(name) || !isFinite(root.recording.at(root.names.indexOf(name),1))) return false
+            }
+            rtt.upIdx=1
+            for (const proto of ["firewater","fixed","justfloat"]) {
+                rtt.streamProto=proto
+                rtt.pollOnce()
+                if (rtt.streamValues.length!==3) return false
+            }
+            stage.addWave(["rtt.ch0","rtt.ch1","rtt.ch2"],1)
+            if (panels.itemAt(panels.count-1).waveCurveCount!==3) return false
             if (!rtt.sendCommand("status")) return false
             rtt.hexSend=true
             if (!rtt.sendCommand("AA 55 01")) return false
@@ -2842,7 +2855,7 @@ ApplicationWindow {
                     let n=1
                     while (root.allWindows.some(w=>w.win_id==="rtt-"+n)) ++n
                     root.extraWindows=root.extraWindows.concat([{kind:"rtt",win_id:"rtt-"+n,short_tag:"RTT"+n,
-                        title:"RTT 终端 "+n,state:{cb_addr:"",ts:false,autoscroll:true,stream_enabled:false,stream_proto:"justfloat",stream_dtype:"f32",stream_channels:3,stream_hdr:"",hex_send:false,eol:"\r\n"},
+                        title:"RTT 终端 "+n,state:{cb_addr:"",ts:false,autoscroll:true,stream_enabled:false,stream_proto:"justfloat",stream_dtype:"f32",stream_channels:3,stream_hdr:"",stream_tail:"",up_idx:0,down_idx:0,hex_send:false,eol:"\r\n"},
                         float_rect:[50,36,740,440]}])
                     panelRows.append({slot:i})
                     activate(i)
@@ -2992,6 +3005,7 @@ ApplicationWindow {
                             fitOverlay.requestPaint()
                             return true
                         }
+                        readonly property int waveCurveCount: curves.count
                         function checkWave() { return !body.wave || ((!root.live || timeline.testView()) && body.checkPanes()) }
                         property var poseEdits: null
                         property var poseBoundsEdits: null
@@ -3506,6 +3520,14 @@ ApplicationWindow {
                                     demoMode: body.isDemoMode
                                     hardwareConnected: body.isHardwareLive
                                     collecting: root.collecting
+                                    client: String(panel.modelData.win_id || ("rtt-"+panel.index))
+                                    onReceivedFrames: names => {
+                                        if (names) {
+                                            root.dynamicChannels = names
+                                            ++root.channelEpoch
+                                        }
+                                        ++root.tick
+                                    }
                                     onEdited: patch => { panel.rttEdits = patch; stage.dirty = true }
                                 }
                             }

@@ -214,6 +214,10 @@ const MAX_LOSSLESS_RAW_BYTES: usize = 1536 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Recording {
+    rtt: crate::rtt::Session,
+    // Virtual channels form a suffix, outside the probe's sampling plan.
+    rtt_count: usize,
+    rtt_last: Option<f64>,
     pub keep_history: bool,
     pub archive_compress: bool,
     pub exact_cache_secs: f64,
@@ -441,9 +445,11 @@ impl Recording {
         }
         let mut writer = csv::Writer::from_writer(std::fs::File::create_new(path)?);
         writer.write_record(
-            ["Index", "Time"]
-                .into_iter()
-                .chain(self.channels.iter().map(|c| c.name.as_str())),
+            ["Index", "Time"].into_iter().chain(
+                self.channels[..self.channels.len() - self.rtt_count]
+                    .iter()
+                    .map(|c| c.name.as_str()),
+            ),
         )?;
         writer.flush()?;
         self.capture = Some(Capture {
@@ -472,6 +478,9 @@ impl Recording {
             stream: Some(stream),
             live_plan_slot: None,
             swd_block_count: block_cnt,
+            rtt: Default::default(),
+            rtt_count: 0,
+            rtt_last: None,
             hex_cache: Default::default(),
             demo_stream: false,
             shared_t: Vec::new(),
@@ -557,6 +566,9 @@ impl Recording {
     }
     pub fn disconnect_in_place(&mut self) {
         let _ = self.end_capture();
+        self.rtt = Default::default();
+        self.rtt_count = 0;
+        self.rtt_last = None;
         self.stream = None;
         self.live_plan_slot = None;
         self.swd_block_count = 0;
@@ -604,6 +616,9 @@ impl Recording {
         }
         let shared_len = self.shared_t.len();
         let shared_origin = self.shared_t_origin;
+        let virtual_channels = self
+            .channels
+            .split_off(self.channels.len() - self.rtt_count);
         let mut old_by_name: std::collections::HashMap<String, Channel> = self
             .channels
             .drain(..)
@@ -617,6 +632,7 @@ impl Recording {
                     .unwrap_or_else(|| Channel::new_synced(name.clone(), shared_len, shared_origin))
             })
             .collect();
+        self.channels.extend(virtual_channels);
         self.magnitudes.clear();
         self.compact_shared_t();
         if let Ok(doc) = serde_json::from_str::<serde_json::Value>(project_json) {
@@ -624,9 +640,11 @@ impl Recording {
                 self.bind_arrays(ws);
             }
         }
-        Ok(raw_names)
+        Ok(self.names())
     }
     pub fn clear_samples(&mut self) {
+        self.rtt.clear();
+        self.rtt_last = None;
         self.reset_shared_t();
         for c in self
             .channels
@@ -634,6 +652,9 @@ impl Recording {
             .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
         {
             c.clear_data();
+        }
+        for c in self.channels.iter_mut().rev().take(self.rtt_count) {
+            c.synced = false;
         }
         self.start = 0.;
         self.end = 0.001;
@@ -714,60 +735,6 @@ impl Recording {
         }
         stream.write_mem(addr, bytes)
     }
-    pub fn send_hardware_rtt(
-        &self,
-        cb_addr: u32,
-        down_idx: usize,
-        text: &str,
-        hex_mode: bool,
-    ) -> Result<String, String> {
-        let Some(stream) = self.stream.as_ref() else {
-            return Err("未连接探针".into());
-        };
-        if !stream.hardware {
-            return Ok(crate::rtt::demo_rtt_send(text, hex_mode));
-        }
-        let payload = if hex_mode {
-            let b = crate::memory::parse_hex_bytes(text);
-            if b.is_empty() {
-                return Err("无效 HEX 发送数据".into());
-            }
-            b
-        } else {
-            text.as_bytes().to_vec()
-        };
-        let mut reader = |a: u32, n: usize| stream.read_mem(a, n);
-        let cb = crate::rtt::parse_rtt_cb(cb_addr, &mut reader, true)?;
-        let down = cb
-            .down_buffers
-            .iter()
-            .find(|b| b.index == down_idx)
-            .ok_or_else(|| format!("未找到 RTT Down#{down_idx}"))?;
-        let size = down.size as usize;
-        if payload.len() >= size {
-            return Err("发送内容超出 RTT 下行缓冲区大小".into());
-        }
-        let mut wr = down.wr_off as usize;
-        let first_chunk = (size - wr).min(payload.len());
-        stream.write_mem(
-            down.buf_addr.wrapping_add(wr as u32),
-            payload[..first_chunk].to_vec(),
-        )?;
-        if first_chunk < payload.len() {
-            stream.write_mem(down.buf_addr, payload[first_chunk..].to_vec())?;
-        }
-        wr = (wr + payload.len()) % size;
-        stream.write_mem(
-            down.desc_addr.wrapping_add(12),
-            (wr as u32).to_le_bytes().to_vec(),
-        )?;
-        Ok(serde_json::json!({
-            "ok": true,
-            "bytes": payload.len(),
-            "echo": String::from_utf8_lossy(&payload),
-        })
-        .to_string())
-    }
     pub fn history_summary(&self) -> String {
         let exportable = self.channels.iter().any(|c| {
             !c.y.is_empty() || !c.archive.range(f64::NEG_INFINITY, f64::INFINITY).is_empty()
@@ -802,7 +769,8 @@ impl Recording {
                             .checked_sub(c.t_offset)
                             .and_then(|j| c.y.get(j).copied())
                     } else {
-                        c.y.get(i).copied()
+                        let j = c.times(&self.shared_t).partition_point(|&ts| ts <= t);
+                        j.checked_sub(1).and_then(|k| c.y.get(k).copied())
                     };
                     v.filter(|v| v.is_finite())
                         .map_or(serde_json::Value::Null, |v| serde_json::json!(v))
@@ -1279,45 +1247,53 @@ impl Recording {
         };
         crate::fault::decode_context(&ctx, code_idx.as_ref()).to_string()
     }
-    #[allow(dead_code)]
-    pub fn poll_hardware_rtt(&self, cb_addr: u32, up_idx: usize) -> String {
-        let Some(stream) = self.stream.as_ref() else {
-            return serde_json::json!({"ok": false, "error": "未连接探针"}).to_string();
-        };
-        if !stream.hardware {
-            return serde_json::json!({"ok": false, "error": "仅真机模式支持硬件 RTT 轮询"})
-                .to_string();
-        }
-        let mut reader = |addr: u32, len: usize| stream.read_mem(addr, len);
-        match crate::rtt::parse_rtt_cb(cb_addr, &mut reader, true) {
-            Ok(cb) => {
-                let Some(up) = cb.up_buffers.iter().find(|b| b.index == up_idx) else {
-                    return serde_json::json!({"ok": false, "error": format!("未找到 Up#{up_idx}")})
-                        .to_string();
-                };
-                let size = (up.size as usize).min(4096);
-                match stream.read_mem(up.buf_addr, size) {
-                    Ok(buf) => {
-                        let unread = crate::rtt::read_ring_slice(
-                            &buf,
-                            (up.rd_off as usize).min(size.saturating_sub(1)),
-                            (up.wr_off as usize).min(size.saturating_sub(1)),
-                        );
-                        let text = String::from_utf8_lossy(&unread).into_owned();
-                        serde_json::json!({
-                            "ok": true,
-                            "cb_addr": format!("0x{:08X}", cb.cb_addr),
-                            "channel": up.name,
-                            "bytes": unread.len(),
-                            "text": text,
-                            "html": crate::rtt::ansi_to_html(&text),
-                        })
-                        .to_string()
-                    }
-                    Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+    pub fn rtt_request(&mut self, client: &str, request: &str) -> String {
+        use serde_json::json;
+        let result = (|| -> Result<_, String> {
+            let req = serde_json::from_str(request).map_err(|e| e.to_string())?;
+            let stream = self.stream.as_ref().ok_or("未连接探针")?;
+            let Some(mut batch) = self.rtt.request(stream, client, req, self.end)? else {
+                return Ok(json!({"pending":true}));
+            };
+            if !batch.frames.is_empty() && stream.running && !stream.paused {
+                let before = self.channels.len();
+                self.ingest_rtt_frames(self.end, &batch.frames);
+                batch.info["ingested"] = json!(batch.frames.len());
+                if self.channels.len() != before {
+                    batch.info["names"] = json!(self.names());
                 }
             }
-            Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+            Ok(batch.info)
+        })();
+        result
+            .unwrap_or_else(|e| json!({"ok":false,"error":e}))
+            .to_string()
+    }
+
+    fn ingest_rtt_frames(&mut self, time: f64, frames: &[Vec<f64>]) {
+        let width = frames.iter().map(Vec::len).max().unwrap_or(0).min(32);
+        if width == 0 {
+            return;
+        }
+        let start = self.channels.len() - self.rtt_count;
+        while self.rtt_count < width {
+            self.channels.push(Channel {
+                name: format!("rtt.ch{}", self.rtt_count),
+                ..Default::default()
+            });
+            self.rtt_count += 1;
+        }
+        // Spread each packet over the elapsed acquisition interval, preserving strict time order.
+        let n = frames.len() as f64;
+        let prev = self.rtt_last.unwrap_or((time - n * 1e-6).max(0.));
+        let step = ((time - prev) / n).max(1e-6);
+        for (i, values) in frames.iter().enumerate() {
+            let t = prev + step * (i + 1) as f64;
+            for (c, &v) in self.channels[start..].iter_mut().zip(values) {
+                c.push_owned(t, v);
+            }
+            self.rtt_last = Some(t);
+            self.end = self.end.max(t);
         }
     }
     pub fn run(&mut self, enabled: bool) {
@@ -1327,19 +1303,10 @@ impl Recording {
         let reset = enabled && !stream.running && stream.error.is_empty();
         stream.set_running(enabled);
         if reset {
-            self.reset_shared_t();
-            for c in self
-                .channels
-                .iter_mut()
-                .chain(self.magnitudes.iter_mut().map(|m| &mut m.data))
-            {
-                c.clear_data();
-            }
+            self.clear_samples();
             if let Some(file) = &mut self.capture {
                 file.offset = file.last;
             }
-            self.start = 0.;
-            self.end = 0.001;
         }
     }
     pub fn pump(&mut self) -> String {
@@ -1358,17 +1325,18 @@ impl Recording {
                         stream.error = format!("CSV: {e}");
                         break;
                     }
-                    self.end = t.max(0.001);
+                    self.end = self.end.max(t).max(0.001);
                     if !self.keep_history {
                         self.start = (self.end - 10.).max(0.);
                     }
-                    if !self.channels.is_empty() {
+                    if self.channels.len() > self.rtt_count {
                         let shared_idx = self.push_shared_t(t);
                         let shared_origin = self.shared_t_origin;
                         for m in &mut self.magnitudes {
                             m.append(t, &self.shared_t, shared_origin, shared_idx, &y);
                         }
-                        for (channel, value) in self.channels.iter_mut().zip(y) {
+                        let count = self.channels.len() - self.rtt_count;
+                        for (channel, value) in self.channels[..count].iter_mut().zip(y) {
                             channel.push_at(t, value, &self.shared_t, shared_origin, shared_idx);
                         }
                     }
@@ -1476,6 +1444,9 @@ impl Recording {
             stream: None,
             live_plan_slot: None,
             swd_block_count: 0,
+            rtt: Default::default(),
+            rtt_count: 0,
+            rtt_last: None,
             hex_cache: Default::default(),
             demo_stream: false,
             shared_t,
@@ -1908,6 +1879,45 @@ mod tests {
     }
 
     #[test]
+    fn rtt_owned_timestamps_coexist_with_swd_and_reset() {
+        let mut r = Recording::read(&b"Index,Time,swd\n0,0,1\n1,1,2"[..]).unwrap();
+        let shared = r.shared_t.clone();
+        let frames: Vec<_> = (0..2048).map(|i| vec![i as f64, -(i as f64)]).collect();
+        r.ingest_rtt_frames(1.5, &frames);
+        assert_eq!(r.names(), ["swd", "rtt.ch0", "rtt.ch1"]);
+        assert_eq!(r.shared_t, shared);
+        assert_eq!(r.channels[0].times(&r.shared_t), shared);
+        assert!(r.channels[0].synced);
+        for c in &r.channels[1..] {
+            assert!(!c.synced);
+            assert_eq!(c.t_own.len(), 2048);
+            assert!(c.t_own.windows(2).all(|w| w[0] < w[1]));
+            assert_eq!(c.mip.lo.len(), 32);
+            assert_eq!(c.mip.hi2.len(), 2);
+        }
+        assert_eq!(r.bounds(1, 1., 0., false), [0., 2047.]);
+        assert_eq!(r.bounds(2, 1., 0., true), [-2047., 0.]);
+        assert!(!r.scaled_points(2, 80, 1., 0., &[-2047., 0.]).is_empty());
+        assert_eq!(r.at(2, 1.), -2047.);
+        let csv = export_csv(&r, "raw", 9);
+        assert!(csv.starts_with("Index,Time,swd,rtt.ch0,rtt.ch1\n"));
+        assert!(csv.ends_with(",2,2047,-2047\n"));
+        r.clear_samples();
+        assert!(r.shared_t.is_empty());
+        assert!(r.channels.iter().all(|c| c.y.is_empty()
+            && c.t_own.is_empty()
+            && c.mip.lo.is_empty()
+            && c.mip.lo2.is_empty()
+            && c.extrema.is_none()));
+        r.ingest_rtt_frames(0.5, &[vec![4., 5.]]);
+        assert_eq!(r.at(1, 1.), 4.);
+        assert_eq!(r.channels[1].t_own, [0.5]);
+        r.disconnect_in_place();
+        assert!(r.names().is_empty());
+        assert_eq!(r.rtt_count, 0);
+    }
+
+    #[test]
     fn csv_raw_merges_timestamps_and_preserves_small_values() {
         let rec = Recording::read(&b"Index,Time,A,B\n0,0,-0,\n1,0.25,,1.23456\n2,1,1.2e-12,4"[..])
             .unwrap();
@@ -1998,6 +2008,27 @@ mod streaming_tests {
             std::thread::sleep(Duration::from_millis(2));
             r.pump();
         }
+    }
+
+    #[test]
+    fn rtt_restarts_with_live_capture_without_polluting_swd() {
+        let mut r = Recording::streaming(vec!["swd".into()], Stream::spawn(|t| Ok(vec![t])));
+        let request = r#"{"op":"poll","config":{"proto":"justfloat","channels":2}}"#;
+        wait_for(&mut r, |r| r.end > 0.01);
+        let response: serde_json::Value =
+            serde_json::from_str(&r.rtt_request("test", request)).unwrap();
+        assert_eq!(response["names"][2], "rtt.ch1");
+        wait_for(&mut r, |r| r.end > 0.02);
+        assert_eq!(r.channels[0].y, r.shared_t);
+        assert_eq!(r.channels[1].y.len(), 1);
+        r.run(false);
+        r.run(true);
+        assert!(r.rtt_last.is_none());
+        assert!(r.channels[1].t_own.is_empty());
+        assert!(!r.channels[1].synced);
+        r.rtt_request("test", request);
+        assert_eq!(r.channels[1].y.len(), 1);
+        assert!(r.at(2, 1.).is_finite());
     }
 
     #[test]

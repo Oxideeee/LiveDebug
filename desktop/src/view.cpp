@@ -87,12 +87,6 @@ public:
             return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
         }
     }
-    Q_INVOKABLE QString demoRttPoll(int seq, double elapsedSeconds, const QString &proto, int channels) const {
-        return text(demo_rtt_poll(quint32(seq), elapsedSeconds, proto.toStdString(), quint32(channels)));
-    }
-    Q_INVOKABLE QString demoRttSend(const QString &input, bool hexMode) const {
-        return text(demo_rtt_send(input.toStdString(), hexMode));
-    }
     Q_INVOKABLE QString diagnoseFault(const QString &source, const QString &elfRaw, const QString &device, const QString &scenario) const {
         return text(diagnose_demo(source.toStdString(), elfRaw.toStdString(), device.toStdString(), scenario.toStdString()));
     }
@@ -214,14 +208,16 @@ public:
             return QString::fromUtf8(e.what());
         }
     }
-    Q_INVOKABLE QString pollHardwareRtt(double cbAddr, int upIdx) const {
-        return text(data.poll_hardware_rtt(quint32(cbAddr), size_t(qMax(0, upIdx))));
+    // locate, poll and send enqueue work. "take" only checks the result queue.
+    Q_INVOKABLE QString rttRequest(const QString &client, const QString &request) {
+        return text(data.rtt_request(client.toStdString(), request.toStdString()));
     }
-    Q_INVOKABLE QString sendHardwareRtt(double cbAddr, int downIdx, const QString &payload, bool hexMode) const {
+    Q_INVOKABLE QString exportRttLog(const QString &path, const QString &log) const {
         try {
-            return text(data.send_hardware_rtt(quint32(cbAddr), size_t(qMax(0, downIdx)), payload.toStdString(), hexMode));
+            export_rtt_log(path.toStdString(), log.toStdString());
+            return QStringLiteral("日志已导出 · ") + path;
         } catch (const std::exception &e) {
-            return QStringLiteral("{\"ok\":false,\"error\":\"") + QString::fromUtf8(e.what()) + QStringLiteral("\"}");
+            return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
         }
     }
     Q_INVOKABLE QString historySummary() const { return text(data.history_summary()); }
