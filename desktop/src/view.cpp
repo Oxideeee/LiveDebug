@@ -1037,6 +1037,14 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                     {"open_plus_menu", 220, "blank_01_plus_menu.png"},
                     {"spawn_before_connect", 480, "blank_02_pre_connect.png"},
                     {"connect_and_add_vars", 750, "blank_03_live_wave_hud_menu.png"},
+                    {"prepare_drag", 220, nullptr},
+                    {"drag_wave", 100, nullptr},
+                    {"drag_fft", 100, nullptr},
+                    {"drag_xy", 100, nullptr},
+                    {"drag_y", 100, nullptr},
+                    {"drag_replace", 100, nullptr},
+                    {"drag_pose", 100, nullptr},
+                    {"drag_ambiguous", 100, nullptr},
                     {"bind_pose_and_verify", 600, "blank_04_live_pose3d_svd.png"},
                     {"test_palette_expand", 260, "blank_05_palette_expanded.png"},
                     {"prep_hud_expand", 420, nullptr},
@@ -1064,6 +1072,43 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
                         return;
                     }
                     const auto spec = steps.at(*idx);
+                    if (QLatin1String(spec.name).startsWith(QLatin1String("drag_"))) {
+                        const QString kind = QString::fromLatin1(spec.name).mid(5);
+                        auto drag = [window, kind](bool release) {
+                            QVariant result;
+                            QMetaObject::invokeMethod(window, "smokeDragPoint", Q_RETURN_ARG(QVariant, result),
+                                Q_ARG(QVariant, QVariant(kind)), Q_ARG(QVariant, QVariant(release)));
+                            const auto coords = result.value<QJSValue>().toVariant().toList();
+                            if (coords.size() != 2) return false;
+                            const QPointF pos(coords[0].toDouble(), coords[1].toDouble());
+                            if (release) {
+                                QMouseEvent move(QEvent::MouseMove, pos, window->mapToGlobal(pos),
+                                    Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(window, &move);
+                            }
+                            QMouseEvent ev(release ? QEvent::MouseButtonRelease : QEvent::MouseButtonPress,
+                                pos, window->mapToGlobal(pos), Qt::LeftButton,
+                                release ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(window, &ev);
+                            return true;
+                        };
+                        if (!drag(false)) { QCoreApplication::exit(1); return; }
+                        QTimer::singleShot(380, window, [window, kind, drag, idx, runStep]() {
+                            if (!drag(true)) {
+                                qWarning() << "HUD hold failed" << kind;
+                                QCoreApplication::exit(1);
+                                return;
+                            }
+                            QVariant ok;
+                            QMetaObject::invokeMethod(window, "smokeDragResult", Q_RETURN_ARG(QVariant, ok),
+                                Q_ARG(QVariant, QVariant(kind)));
+                            qInfo() << "HUD drag" << kind << ok.toBool();
+                            if (!ok.toBool()) { QCoreApplication::exit(1); return; }
+                            ++*idx;
+                            QTimer::singleShot(180, window, [runStep]() { (*runStep)(); });
+                        });
+                        return;
+                    }
                     if (QLatin1String(spec.name) == QLatin1String("test_palette_expand")) {
                         auto verifyPaletteClick = [&](const QString &query, const QString &parentKey, const QString &expectedChild) -> bool {
                             QMetaObject::invokeMethod(window, "paletteOpenForExpand", Q_ARG(QVariant, QVariant(query)));

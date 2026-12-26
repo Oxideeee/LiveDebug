@@ -157,6 +157,23 @@ pub fn load_profile(
             return Err(format!("invalid {key}").into());
         }
     }
+    // Missing means a legacy project. An explicit empty list must stay empty.
+    if data.get("hud_vars").is_none() {
+        data["hud_vars"] = json!(
+            data["watch"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|w| w["name"].as_str())
+                .filter(|n| !["ai.", "nn.", "shadow."].iter().any(|p| n.starts_with(p)))
+                .collect::<Vec<_>>()
+        );
+    }
+    for key in ["hud_vars", "ai_vars"] {
+        if let Some(names) = data.get(key) {
+            serde_json::from_value::<Vec<String>>(names.clone())?;
+        }
+    }
     if !data["name"].is_string() {
         data["name"] = json!(path.file_stem().unwrap_or_default().to_string_lossy());
     }
@@ -802,6 +819,11 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 return Err("invalid display format".into());
             }
             w["fmt"] = fmt.clone();
+        }
+    }
+    for key in ["hud_vars", "ai_vars"] {
+        if let Some(names) = patch.get(key) {
+            profile[key] = json!(serde_json::from_value::<Vec<String>>(names.clone())?);
         }
     }
     profile["watch"] = json!(watches);
@@ -1457,4 +1479,22 @@ int main(void) { return g_ptr->val; }
         .iter()
         .any(|s| s["name"] == "g_ptr->val"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn capsule_order_empty_and_legacy_membership() {
+    let profile = json!({"watch":[{"name":"a"},{"name":"ai.v"},{"name":"b"}],"windows":[]});
+    let snapshot = load_profile(Path::new("legacy.livedebug"), profile, None).unwrap();
+    let loaded: Value = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(loaded["profile"]["hud_vars"], json!(["a", "b"]));
+    for names in [json!(["b", "a"]), json!([])] {
+        let patch = json!({"watch":[[0,""],[2,""]],"hud_vars":names,"ai_vars":["a"]});
+        let (path, saved) = edited(&snapshot, &patch.to_string()).unwrap();
+        let reopened: Value =
+            serde_json::from_str(&load_profile(&path, saved, None).unwrap()).unwrap();
+        assert_eq!(reopened["profile"]["hud_vars"], names);
+        assert_eq!(reopened["profile"]["ai_vars"], json!(["a"]));
+        assert_eq!(reopened["profile"]["watch"][0]["name"], "a");
+    }
+    assert!(edited(&snapshot, r#"{"watch":[],"hud_vars":[42]}"#).is_err());
 }

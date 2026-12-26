@@ -289,7 +289,13 @@ ApplicationWindow {
             return false
         }
         stopAiControl()
-        root.targetElf = parsed.profile?.target?.elf || path
+        const nextElf = parsed.profile?.target?.elf || path
+        if (nextElf !== root.targetElf) {
+            hudVarNames = []
+            aiVarNames = []
+            pruneWatches(false)
+        }
+        root.targetElf = nextElf
         root.liveSymbols = parsed.symbols || []
         // Remap existing watches to current ELF addresses without touching open desktop windows!
         root.watches = root.watches.map(w => {
@@ -333,6 +339,8 @@ ApplicationWindow {
             ref: [i, ""],
             editedDisplayFormat: null
         }))
+        root.hudVarNames = initialHud(parsed.profile)
+        root.aiVarNames = parsed.profile.ai_vars || []
         root.extraWindows = []
         stage.closed = []
         panelRows.clear()
@@ -340,7 +348,7 @@ ApplicationWindow {
         for (let i = 0; i < wins.length; ++i) panelRows.append({slot: i})
         stage.reloadMeshes()
         if (wins.length > 0) stage.activate(0)
-        if (root.watches.length > 0) hudCapsule.collapsed = false
+        if (root.hudVarNames.length > 0) hudCapsule.collapsed = false
         root.notify("已载入工程 " + path.split(/[\\/]/).pop() + " (" + root.liveSymbols.length + " 符号)")
         return true
     }
@@ -387,19 +395,71 @@ ApplicationWindow {
             }
         }
     }
-    property var watches: profile.watch.map((w,i) => {
+    property var watches: profile.watch.map((w,i) => projectWatch(w,i))
+    function projectWatch(w,i) {
         const key=w.elf_declaration
         const matches=data.symbols.filter(s=>key ? s.declaration?.file===key.file &&
             s.declaration?.line===key.line && s.declaration?.symbol===key.symbol : s.name===w.name)
         const match=matches.length===1 ? matches[0] : null
         const changed = match && !match.ambiguous && !w.manual && !w.is_dynamic_ptr && Number(match.addr) !== Number(w.addr)
         return Object.assign({}, w, {ref: [i,""], editedDisplayFormat:null, binding:match?.binding, ambiguous:matches.length>1, missingDecl:!!key && !matches.length, decl_file:match?.decl_file || key?.file, decl_line:match?.decl_line || key?.line, currentAddress: changed ? match.addr : "", enum_map: w.enum_map || match?.enum_map, bit_offset: w.bit_offset ?? match?.bit_offset, bit_size: w.bit_size ?? match?.bit_size ?? 0})
-    })
+    }
+    function watchName(w) { return w.watch_name || w.name }
+    function virtualName(n) { return /^(ai|nn|shadow)\./.test(n) }
+    function initialHud(doc) {
+        return doc.hud_vars ?? doc.watch.map(w => watchName(w)).filter(n => !virtualName(n))
+    }
+    property var hudVarNames: initialHud(profile)
+    property var aiVarNames: profile.ai_vars || []
+    readonly property var virtualRows: names.filter(n => virtualName(n)).map((n,i) =>
+        ({name:n, dtype:"f32", count:1, virtual:true, color:lineColors[i % lineColors.length]}))
+    function arrayOwner(n) {
+        const m = /^(.*)\[(\d+)\]$/.exec(n)
+        return m && watches.find(w => watchName(w) === m[1] && w.count > 1 && Number(m[2]) < w.count && !w.is_struct)
+    }
+    function rowsFor(list) {
+        return list.map(n => {
+            const exact = watches.find(w => watchName(w) === n)
+            if (exact) return exact
+            const parent = arrayOwner(n)
+            if (!parent) return null
+            const offset = Number(n.slice(n.lastIndexOf("[")+1,-1)) * parent.size / parent.count
+            return Object.assign({},parent,{name:n,watch_name:n,count:1,size:parent.size/parent.count,addr:Number(parent.addr)+offset})
+        }).filter(Boolean)
+    }
+    readonly property var hudRows: rowsFor(hudVarNames)
+    readonly property var aiRows: rowsFor(aiVarNames).concat(virtualRows)
+    readonly property var poseKeys: ["q","qw","qx","qy","qz","e","roll","yaw","pitch","r9","m4","px","py","pz"]
+    function pruneWatches(sync = true, restore = false) {
+        const used = new Set(hudVarNames.concat(aiVarNames))
+        for (let i=0; i<panels.count; ++i) {
+            if (!stage.closed.includes(i)) panels.itemAt(i)?.bindingsList().forEach(n => used.add(n))
+        }
+        // Restoring the saved layout may reopen the last owner of a pruned watch.
+        const previous = watches
+        if (restore) {
+            const missing = []
+            profile.watch.forEach((w,i) => {
+                const name = watchName(w)
+                if (!watches.some(x => watchName(x)===name) &&
+                    (used.has(name) || (w.count>1 && [...used].some(n => n.startsWith(name+"[")))))
+                    missing.push(projectWatch(w,i))
+            })
+            if (missing.length) watches = watches.concat(missing)
+        }
+        for (const name of Array.from(used)) {
+            const owner = arrayOwner(name)
+            if (owner) used.add(watchName(owner))
+        }
+        const keep = watches.filter(w => used.has(watchName(w)))
+        if (keep.length !== watches.length) watches = keep
+        if (sync && previous !== watches) syncLiveWatches()
+    }
     property string notice: ""
     readonly property var roots: liveSymbols.filter(row => !row.member)
     property var extraWindows: []
     readonly property var allWindows: profile.windows.concat(extraWindows)
-    readonly property var groups: [watches, members.checked ? liveSymbols : roots, allWindows]
+    readonly property var groups: [hudRows, members.checked ? liveSymbols : roots, allWindows]
     readonly property var formats: ["auto","dec","hex","bin","ascii","q15","q24","q31"]
     function channelIds(w) {
         const n = Number(w.count || 1)
@@ -477,11 +537,14 @@ ApplicationWindow {
     }
     function addWatch(row, type) {
         const wname = row.watch_name || row.name
-        if (watches.some(x => (x.watch_name || x.name) === wname)) {
-            if (hudCapsule.collapsed) hudCapsule.collapsed = false
-            root.notify(wname + " 已在监视列表中")
-            return
-        }
+        ensureSampledWatch(row,type)
+        if (!hudVarNames.includes(wname)) hudVarNames = hudVarNames.concat([wname])
+        hudCapsule.collapsed = false
+        root.notify("已添加到变量胶囊 " + wname)
+    }
+    function ensureSampledWatch(row, type) {
+        const wname = watchName(row)
+        if (row.virtual || arrayOwner(wname) || watches.some(w => watchName(w) === wname)) return
         const isStruct = !!row.is_struct || row.dtype === "struct" || row.dtype === "union" || row.dtype === "array"
         const isPtr = !!row.is_ptr || row.dtype === "ptr"
         const isBitfield = Number(row.bit_size || 0) > 0
@@ -490,7 +553,9 @@ ApplicationWindow {
         const elemWidth = isStruct ? 1 : Math.max(1, Number(String(savedDtype || "u8").slice(1)) / 8 || 1)
         const cnt = isStruct ? Math.max(1, Number(row.count || 1)) : (isBitfield ? 1 : Math.max(1, Math.floor(Number(row.size || elemWidth) / elemWidth)))
         const numAddr = typeof row.addr === "number" ? row.addr : parseInt(String(row.addr || "0"), 16)
-        const symIdx = liveSymbols.indexOf(row)
+        let symIdx = liveSymbols.indexOf(row)
+        if (symIdx < 0 && !row.manual)
+            symIdx = liveSymbols.findIndex(s => watchName(s)===wname && !s.ambiguous)
         const isManualFallback = !!row.manual || (symIdx < 0 && !isStruct && !row.is_dynamic_ptr)
         const hexAddr = "0x" + (isFinite(numAddr) ? (numAddr >>> 0) : 0).toString(16).toUpperCase().padStart(8, "0")
         const entry = Object.assign({}, row, {
@@ -508,50 +573,23 @@ ApplicationWindow {
                 : [symIdx, isStruct ? (row.dtype || "struct") : savedDtype]
         })
         watches = watches.concat([entry])
-        // Auto-expand HUD capsule so newly added variable is immediately visible (1:1 Python)
-        if (hudCapsule.collapsed) hudCapsule.collapsed = false
+        if (cnt > 1 && !isStruct)
+            watches = watches.filter(w => !arrayOwner(watchName(w)))
         syncLiveWatches()
-        // Auto-append scalar variable to active Wave or FFT window (1:1 Python qt_app.py::_add_watch)
-        if (!isStruct) {
-            let targetIdx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) &&
-                (root.allWindows[stage.focused]?.kind === "wave" || root.allWindows[stage.focused]?.kind === "fft"))
-                ? stage.focused
-                : root.allWindows.findIndex((w, i) => w.kind === "wave" && !stage.closed.includes(i))
-            if (targetIdx >= 0) {
-                const p = panels.itemAt(targetIdx)
-                if (p) p.autoIncludeVar(wname)
-            }
-        }
-        root.notify("已添加 " + entry.name)
+        appendLog("已加入采样 " + wname)
     }
     function addManualWatch(addrVal, type, countVal) {
         const width = Number(type.slice(1)) / 8
         const cnt = Math.max(1, Math.min(64, Math.trunc(Number(countVal) || 1)))
         const addr = (addrVal >>> 0)
         const hex = "0x" + addr.toString(16).toUpperCase().padStart(8, "0")
-        const spec = "@" + hex + ":" + type + ":" + cnt
-        const colors = ["#A8C7FA", "#FFB787", "#81C995", "#D0BCFF", "#7BDFF2", "#F48FB1", "#FDD663"]
-        const entry = {
-            name: "@" + hex,
-            addr: addr,
-            size: width * cnt,
-            dtype: type,
-            count: cnt,
-            manual: true,
-            visible: true,
-            color: colors[watches.length % colors.length],
-            fmt: "auto",
-            ref: [0, spec],
-            editedDisplayFormat: null
-        }
-        watches = watches.concat([entry])
-        syncLiveWatches()
-        root.notify("已添加手动地址 " + entry.name)
+        addWatch({name:"@"+hex,addr:addr,size:width*cnt,dtype:type,count:cnt,manual:true,fmt:"auto"},type)
     }
     function removeWatchEntry(w) {
-        watches = watches.filter(x => (x.watch_name || x.name) !== (w.watch_name || w.name))
-        syncLiveWatches()
-        root.notify("已移除 " + (w.watch_name || w.name || "监视项"))
+        const name = watchName(w)
+        hudVarNames = hudVarNames.filter(n => n !== name)
+        pruneWatches()
+        root.notify("已从变量胶囊移除 " + name)
     }
     property bool showHudCapsule: true
     property bool writeUnlocked: false
@@ -711,18 +749,28 @@ ApplicationWindow {
         return {ok:true,win_id:allWindows[i].win_id,windows:aiWindows()}
     }
     function aiAdd(name) {
-        if (names.includes(name) || watches.some(w=>(w.watch_name || w.name)===name)) return
-        const row=liveSymbols.find(s=>(s.watch_name || s.name)===name)
-        if (!row || row.ambiguous) throw Error("unknown or ambiguous symbol " + name)
-        addWatch(row,row.dtype)
+        if (virtualName(name) && names.includes(name)) return
+        if (!watches.some(w=>watchName(w)===name) && !arrayOwner(name)) {
+            const row=liveSymbols.find(s=>watchName(s)===name)
+            if (!row || row.ambiguous) {
+                if (names.includes(name)) return
+                throw Error("unknown or ambiguous symbol " + name)
+            }
+            ensureSampledWatch(row,row.dtype)
+        }
+        if (!aiVarNames.includes(name)) {
+            aiVarNames = aiVarNames.concat([name])
+            appendLog("[AI] 添加观测 " + name)
+        }
     }
     function aiWatch(a) {
         const ns=a.names || (a.name ? [a.name] : [])
         const op=a.action
         if (op==="clear_samples") recording.clearSamples()
         else if (op==="clear" || op==="remove") {
-            watches=op==="clear" ? [] : watches.filter(w=>!ns.includes(w.watch_name || w.name))
-            syncLiveWatches()
+            aiVarNames = op==="clear" ? [] : aiVarNames.filter(n => !ns.includes(n))
+            pruneWatches()
+            appendLog("[AI] " + (op==="clear" ? "清空观测" : "移除观测 " + ns.join(", ")))
         } else {
             if (!ns.length) throw Error("missing names")
             if (op==="add") ns.forEach(n=>aiAdd(n))
@@ -752,6 +800,7 @@ ApplicationWindow {
         tabs.currentIndex=2
         stage.activate(i)
         panels.itemAt(i).aiConfigure(kind,a,vars)
+        appendLog("[AI] 绑定 " + kind + " · " + needed.filter(Boolean).join(", "))
         return {ok:true,win_id:allWindows[i].win_id}
     }
     function aiContext(cmd,a) {
@@ -814,8 +863,8 @@ ApplicationWindow {
             aiVisible=aiHasChannels && !connected && !replay
             ++channelEpoch
         }
-        for (const n of (e.inputs || [])) {
-            if (liveSymbols.some(s=>(s.watch_name || s.name)===n)) aiAdd(n)
+        for (const n of (e.inputs || []).concat(e.observed_targets || [])) {
+            if (n && (watches.some(w=>watchName(w)===n) || liveSymbols.some(s=>!s.ambiguous && watchName(s)===n))) aiAdd(n)
         }
         if (e.plot?.length) {
             aiBind("wave",{vars:e.plot})
@@ -827,6 +876,8 @@ ApplicationWindow {
         const n="ai.demo_sine.ref"
         const i=aiFind("wave","")
         return i>=0 && names.includes(n) && panels.itemAt(i).hasAiCurve(n) && isFinite(recording.at(names.indexOf(n),1))
+            && aiHudCapsule.visible && aiHudCapsule.hasVisibleKey(n) && !hudCapsule.hasVisibleKey(n)
+            && !watches.some(w => watchName(w)===n)
     }
     function stopAiControl() {
         const status = JSON.parse(recording.guiBridgeStatus())
@@ -902,7 +953,7 @@ ApplicationWindow {
     SymbolPaletteDialog {
         id: symbolPalette
         symbols: root.liveSymbols || []
-        watches: root.watches
+        watches: root.hudRows
         typeFormatter: row => root.typeLabel(row)
         onWatchAdded: (row, dtype) => root.addWatch(row, dtype)
         onManualWatchAdded: (addrVal, dtype, countVal) => root.addManualWatch(addrVal, dtype, countVal)
@@ -1065,6 +1116,44 @@ ApplicationWindow {
             return
         }
     }
+    // Offscreen smoke sends real mouse events, including the hold interval.
+    function smokeDragPoint(kind,release) {
+        const idx = ({wave:0,pose:1,ambiguous:1,fft:3,xy:4,y:4,replace:4})[kind]
+        const name = kind==="pose" ? "VQF_INS.q" : kind==="ambiguous" ? "@0x20007580" :
+                     kind==="y" ? "VQF_INS.Pitch" : kind==="replace" ? "VQF_INS.q[1]" : "VQF_INS.Yaw"
+        if (!release) {
+            if (kind==="fft") stage.addSpectrum()
+            if (kind==="xy") stage.addXY()
+            stage.activate(idx)
+            panels.itemAt(idx).zone = "full"
+            return (kind==="fft" ? aiHudCapsule : hudCapsule).dragStartPoint(name)
+        }
+        if (!stage.dragRow || root.watchName(stage.dragRow)!==name) return []
+        const body = panels.itemAt(idx).dropCanvas
+        const pt = body.mapToItem(null,body.width*0.55,body.height*0.72)
+        return [pt.x,pt.y]
+    }
+    function smokeDragResult(kind) {
+        if (kind==="wave") {
+            root.aiWatch({action:"add",name:"VQF_INS.Yaw"})
+            return panels.itemAt(0).plots.channel_subplot["VQF_INS.Yaw"]===1
+        }
+        if (kind==="fft") return panels.itemAt(3).bindingsList().includes("VQF_INS.Yaw")
+        if (kind==="xy") return panels.itemAt(4).xyEdits?.x_var==="VQF_INS.Yaw"
+        if (kind==="y") {
+            hudCapsule.expandedMap = ({"VQF_INS.q":true})
+            return panels.itemAt(4).xyEdits?.y_var==="VQF_INS.Pitch"
+        }
+        if (kind==="pose") return panels.itemAt(1).poseEdits?.[0]?.q==="VQF_INS.q"
+        const pose = kind==="ambiguous"
+        if (!slotMenu.visible || slotMenu.count!==(pose ? 14 : 2)) return false
+        slotMenu.itemAt(pose ? 0 : 1).triggered()
+        slotMenu.close()
+        if (pose) return panels.itemAt(1).poseEdits[0].px==="@0x20007580"
+        hudCapsule.expandedMap = ({})
+        return panels.itemAt(4).xyEdits.y_var==="VQF_INS.q[1]" && !hudVarNames.includes("VQF_INS.q[1]")
+            && names.filter(n=>n==="VQF_INS.q[1]").length===1
+    }
     function exerciseBlankStep(step, elfPath, outDir) {
         if (step === "load_elf") {
             if (panels.count !== 0 || root.watches.length !== 0) return "FAIL:not_blank"
@@ -1079,7 +1168,7 @@ ApplicationWindow {
         }
         if (step === "spawn_before_connect") {
             newWinMenu.close()
-            stage.addWave(root.waveChoices.slice(), 1)
+            stage.addWave([], 1)
             stage.addPose([])
             stage.addSvd(false)
             if (panels.count !== 3) return "FAIL:panel_count:" + panels.count
@@ -1099,30 +1188,62 @@ ApplicationWindow {
             const sPitch = root.liveSymbols.find(s => (s.watch_name || s.name) === "VQF_INS.Pitch")
             const sQ = root.liveSymbols.find(s => (s.watch_name || s.name) === "VQF_INS.q")
             if (!sVqf || !sYaw || !sPitch || !sQ) return "FAIL:missing_vqf_syms"
+            for (const [name,count,slot] of [["pos_X",1,"px"],["imu.yaw",1,"yaw"],["ins_Qz",1,"qz"],
+                    ["x",3,"e"],["q",4,"q"],["a",9,"r9"],["mat",16,"m4"],["x",5,""],["speed",1,""]])
+                if (stage.poseSlotFor({name:name,count:count}) !== slot) return "FAIL:pose_slot:"+name
             root.addWatch(sVqf, sVqf.dtype || "struct")
             if (!root.watches[0].is_struct || root.watches[0].count !== 1)
                 return "FAIL:struct_exploded:" + JSON.stringify(root.watches[0])
             if (hudCapsule.collapsed) return "FAIL:hud_stayed_collapsed"
             root.addWatch(sYaw, "f32")
+            const wave = panels.itemAt(0)
+            if (wave.bindingsList().length) return "FAIL:hud_leaked_to_wave"
+            hudCapsule.collapsed = true
+            root.ensureSampledWatch(sPitch,"f32")
+            wave.autoIncludeVar("VQF_INS.Pitch")
+            if (!hudCapsule.collapsed || hudVarNames.includes("VQF_INS.Pitch")) return "FAIL:wave_leaked_to_hud"
             root.addWatch(sPitch, "f32")
+            root.removeWatchEntry(sPitch)
+            if (!wave.bindingsList().includes("VQF_INS.Pitch") || !watches.some(w=>w.name==="VQF_INS.Pitch"))
+                return "FAIL:removed_shared_watch"
+            root.aiContext("ld_manage_watch",{action:"add",names:["VQF_INS.Yaw","VQF_INS.Pitch"]})
+            if (!aiHudCapsule.visible || aiRows.length!==2 || hudVarNames.includes("VQF_INS.Pitch")) return "FAIL:ai_isolation"
+            root.aiContext("ld_manage_watch",{action:"clear"})
+            if (!hudVarNames.includes("VQF_INS.Yaw") || aiRows.length || watches.length!==3) return "FAIL:ai_clear"
+            wave.dropCanvas.configure(1,[],()=>0)
+            if (root.watches.some(w=>w.name==="VQF_INS.Pitch")) return "FAIL:orphan_sampling"
+            root.addWatch(sPitch,"f32")
             root.addWatch(sQ, "f32")
-            // Test real HUD right-click subplot assignment & normalization
-            hudCapsule.subplotAssigned(root.watches[2], 1)
+            // Explicit HUD menu actions are the only bindings before drag testing.
+            hudCapsule.subplotAssigned(root.watches[2], 0)
+            wave.dropCanvas.changeCount(1,0)
             hudCapsule.normalizeToggled(root.watches[1])
             panels.itemAt(0).zone = "full"
             panels.itemAt(0).setDrawerOpen(true)
             stage.activate(0)
             hudCapsule.savedX = 18; hudCapsule.savedY = 120
-            hudCapsule.expandedMap = ({ "VQF_INS": true })
+            hudCapsule.expandedMap = ({})
+            root.addManualWatch(0x20007580,"f32",1)
             Qt.callLater(() => hudCapsule.openRowMenu(1))
-            return "OK:watches=" + root.watches.length + ",ch=" + root.activeChannels.length
+            return "OK:isolated,watches=" + root.watches.length + ",ch=" + root.activeChannels.length
+        }
+        if (step === "prepare_drag") {
+            hudCapsule.closeRowMenu(1)
+            return "OK:ready"
         }
         if (step === "bind_pose_and_verify") {
-            hudCapsule.closeRowMenu(1)
             const hz = Math.round(root.recording.rate())
             if (hz < 20) return "FAIL:low_hz:" + hz
             const sQ = root.watches.find(w => (w.watch_name || w.name) === "VQF_INS.q")
-            hudCapsule.bindPoseRequested("q", sQ)
+            if (!sQ || panels.itemAt(1).poseEdits?.[0]?.q !== sQ.name) return "FAIL:pose_q"
+            if (panels.itemAt(1).poseEdits?.[0]?.px !== "@0x20007580") return "FAIL:pose_menu"
+            if (!panels.itemAt(0).waveCurveCount) return "FAIL:wave_empty"
+            root.aiWatch({action:"clear"})
+            stage.closeWindow(3)
+            stage.closeWindow(4)
+            root.removeWatchEntry({name:"@0x20007580"})
+            if (!watches.some(w=>w.name==="@0x20007580")) return "FAIL:pose_watch_lost"
+            hudCapsule.expandedMap = ({ "VQF_INS": true })
             panels.itemAt(1).zone = "left"
             panels.itemAt(1).setDrawerOpen(true)
             panels.itemAt(2).zone = "right"
@@ -1446,6 +1567,7 @@ ApplicationWindow {
     readonly property var waveOwners: root.waveNames.map(name => {
         const exact = root.watches.find(w => (w.watch_name || w.name) === name)
         if (exact) return exact
+        if (virtualName(name)) return virtualRows.find(w => w.name === name) || {name:name}
         const base = name.replace(/\[\d+\]$/, "")
         return root.watches.find(w => (w.watch_name || w.name) === base && w.count > 1) || {name: name}
     })
@@ -2012,6 +2134,8 @@ ApplicationWindow {
             const row = data.symbols.find(s => s.name===symbolName && !s.ambiguous)
             if (!row) return false
             watches = []
+            hudVarNames = []
+            aiVarNames = []
             addWatch(row, row.dtype || "u32")
             watches[0].editedDisplayFormat = "hex"
         }
@@ -2148,7 +2272,7 @@ ApplicationWindow {
         })
     }
     function currentEdits() {
-        return JSON.stringify({watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+        return JSON.stringify({hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
     }
     function saveCopy(url) {
         const edits = currentEdits()
@@ -2353,7 +2477,9 @@ ApplicationWindow {
         root.fraction=1
         for (let i=0;i<panels.count;i++) if (panels.itemAt(i).showXY()) return
         stage.addXY()
-        panels.itemAt(panels.count-1).showXY()
+        const xy = panels.itemAt(panels.count-1)
+        xy.dropCanvas.updateXy({x_var:waveChoices[0],y_var:waveChoices[1]})
+        xy.showXY()
     }
     property bool spectrumDrawn: false
     function exerciseSpectrum() {
@@ -2460,14 +2586,14 @@ ApplicationWindow {
         outer.ensurePolished()
         list.ensurePolished()
         list.forceLayout()
-        if (live && watches.length && channelIds(watches[0])[0]>=0) {
+        if (live && hudRows.length && channelIds(hudRows[0])[0]>=0) {
             const row = list.itemAtIndex(0)
             if (!row || !row.displayValue || (!replay && row.displayValue==="—")) return ""
             console.info("Watch preview",row.displayValue)
             const old = watches
             row.formatBox.currentIndex = formats.indexOf("hex")
             row.formatBox.activated(row.formatBox.currentIndex)
-            if (watches[0].editedDisplayFormat !== "hex") return ""
+            if (hudRows[0].editedDisplayFormat !== "hex") return ""
             watches = old
         }
         tabs.currentIndex = 1
@@ -2483,19 +2609,21 @@ ApplicationWindow {
         localOnly.checked=false
         const pair=data.symbols.filter(r=>r.watch_name && !r.ambiguous && !r.member && r.size>0 && r.size<=65536)
         if (pair.length) {
-            const before=watches
+            const before=watches, oldHud=hudVarNames
             addWatch(pair[0],pair[0].dtype || "u8")
             if (watches[watches.length-1].name!==pair[0].watch_name) return ""
             watches=before
+            hudVarNames=oldHud
             syncLiveWatches()
         }
         const candidate = data.symbols.find(r => !r.ambiguous && r.size > 0 && r.size <= 65536 &&
                                       !watches.some(w => w.name === r.name))
         if (candidate) {
-            const before = watches
+            const before = watches, oldHud = hudVarNames
             addWatch(candidate, "u8")
             if (watches.length !== before.length + 1 || watches[watches.length-1].ref[0] < 0) return ""
             watches = before
+            hudVarNames = oldHud
             syncLiveWatches()
         }
         if (panels.count) {
@@ -2690,7 +2818,7 @@ ApplicationWindow {
                     onClicked: newWinMenu.popup()
                     ThemedMenu {
                         id: newWinMenu
-                        ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave(root.waveChoices.slice(), 1) } }
+                        ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave([], 1) } }
                         ThemedMenuItem { text: "🧊 3D 姿态"; onTriggered: { tabs.currentIndex = 2; stage.addPose([]) } }
                         ThemedMenuItem { text: "🎯 XY 相图"; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
                         ThemedMenuItem { text: "📊 FFT 频谱"; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
@@ -2897,7 +3025,7 @@ ApplicationWindow {
                 PillButton {
                     compact: true
                     highlighted: tabs.currentIndex === 0
-                    text: "监视列表 (" + root.watches.length + ")"
+                    text: "监视列表 (" + root.hudRows.length + ")"
                     onClicked: tabs.currentIndex = 0
                 }
                 PillButton {
@@ -3053,6 +3181,7 @@ ApplicationWindow {
                 function closeWindow(i) {
                     if (closed.includes(i)) return
                     closed = closed.concat([i])
+                    root.pruneWatches()
                     dirty = true
                     if (focused === i) selectNext()
                 }
@@ -3104,9 +3233,8 @@ ApplicationWindow {
                     const i=root.allWindows.length
                     let n=1
                     while (root.allWindows.some(w=>w.win_id==="xy-"+n)) ++n
-                    const vars=root.watches.filter(w=>!w.is_struct)
                     root.extraWindows=root.extraWindows.concat([{kind:"xy",win_id:"xy-"+n,short_tag:"XY"+n,
-                        title:"XY 相图 "+n,state:{x_var:vars[0]?.watch_name || vars[0]?.name || "",y_var:vars[1]?.watch_name || vars[1]?.name || ""},float_rect:[42,30,620,420]}])
+                        title:"XY 相图 "+n,state:{x_var:"",y_var:""},float_rect:[42,30,620,420]}])
                     panelRows.append({slot:i})
                     activate(i)
                 }
@@ -3114,10 +3242,8 @@ ApplicationWindow {
                     const i=root.allWindows.length
                     let n=1
                     while (root.allWindows.some(w=>w.win_id==="fft-"+n)) ++n
-                    const first=root.watches.find(w=>!w.is_struct && w.visible!==false)
-                    const firstName=first ? (first.watch_name || first.name) : ""
                     root.extraWindows=root.extraWindows.concat([{kind:"fft",win_id:"fft-"+n,short_tag:"FFT"+n,
-                        title:"FFT 频谱 "+n,state:{vars:firstName?[firstName]:[]},float_rect:[34,24,660,410]}])
+                        title:"FFT 频谱 "+n,state:{vars:[]},float_rect:[34,24,660,410]}])
                     panelRows.append({slot:i})
                     activate(i)
                 }
@@ -3157,6 +3283,7 @@ ApplicationWindow {
                     root.extraWindows=[]
                     closed=[]
                     for (let i=0;i<panels.count;i++) panels.itemAt(i).restore()
+                    root.pruneWatches(true,true)
                     reloadMeshes()
                     focused = root.profile.windows.findIndex(w => w.active && !w.minimized)
                     dirty = false
@@ -3217,6 +3344,20 @@ ApplicationWindow {
                         }
                         function placeTestAb(f0, f1) {
                             timeline.marks = [timeline.timeAt(f0), timeline.timeAt(f1)]
+                        }
+                        readonly property alias dropCanvas: body
+                        readonly property alias menuTimeline: timeline
+                        readonly property alias menuStats: stats
+                        readonly property alias menuMouse: waveMouse
+                        readonly property alias menuLimits: limitsDialog
+                        readonly property alias menuFit: fitDialog
+                        readonly property alias menuOverlay: fitOverlay
+                        function bindingsList() {
+                            if (body.wave || body.spectrum) return body.selected
+                            if (body.xy) return [body.xyConfig.x_var,body.xyConfig.y_var].filter(Boolean)
+                            if (body.pose) return body.poseObjectsList.reduce((list,o) =>
+                                list.concat(root.poseKeys.map(k => o[k]).filter(Boolean)), [])
+                            return []
                         }
                         function hasAiCurve(n) { return body.bound.includes(root.names.indexOf(n)) }
                         function aiConfigure(kind,a,vars) {
@@ -3292,6 +3433,8 @@ ApplicationWindow {
                             else if (slot === "e") next.mode = "欧拉角 (RYP)"
                             else if (slot === "r9") next.mode = "旋转矩阵 (3×3)"
                             else if (slot === "m4") next.mode = "齐次矩阵 (4×4)"
+                            else if (["roll","yaw","pitch"].includes(slot)) next.mode = "欧拉角 (R·Y·P)"
+                            else if (["qw","qx","qy","qz"].includes(slot)) next.mode = "四元数 (W·X·Y·Z)"
                             next[slot] = varName
                             objs[idx] = next
                             panel.updatePose(objs)
@@ -3367,6 +3510,7 @@ ApplicationWindow {
                         function updatePose(objects, forceReload) {
                             const old=poseEdits ?? body.stateData.pose_objects ?? []
                             poseEdits=objects
+                            root.pruneWatches()
                             // Removing an earlier object also changes file mesh slot indices.
                             if (forceReload || (old.concat(objects).some(o=>o.model==="文件") &&
                                     poseDialog.meshKeys(old)!==poseDialog.meshKeys(objects)))
@@ -3705,26 +3849,7 @@ ApplicationWindow {
                                             }
                                             Label { anchors.verticalCenter: parent.verticalCenter; text: "拟合"; color: Theme.fg; font.pixelSize: 11; font.bold: true }
                                         }
-                                        onClicked: abFitMenu.popup()
-                                        ThemedMenu {
-                                            id: abFitMenu
-                                            Instantiator {
-                                                model: fitDialog.methods
-                                                delegate: ThemedMenuItem {
-                                                    required property var modelData
-                                                    text: modelData.label
-                                                    onTriggered: fitDialog.openWithMethod(modelData.key)
-                                                }
-                                                onObjectAdded: (i, item) => abFitMenu.insertItem(i, item)
-                                                onObjectRemoved: (i, item) => abFitMenu.removeItem(item)
-                                            }
-                                            ThemedMenuSeparator { visible: !!body.fitOverlayData }
-                                            ThemedMenuItem {
-                                                visible: !!body.fitOverlayData
-                                                text: "清除画布拟合曲线"
-                                                onTriggered: { body.fitOverlayChannel = -1; body.fitOverlayData = null; fitOverlay.requestPaint() }
-                                            }
-                                        }
+                                        onClicked: { menuHost.target = panel; abFitMenu.popup(this,0,height) }
                                     }
                                     PillButton {
                                         compact: true; implicitHeight: 24; variant: "tonal"
@@ -3987,6 +4112,7 @@ ApplicationWindow {
                             property bool xyDrawerOpen: false
                             function updateXy(change) {
                                 panel.xyEdits = Object.assign({}, panel.xyEdits || {}, change)
+                                root.pruneWatches()
                                 stage.dirty = true
                             }
                             Dialogs.ColorDialog {
@@ -4045,7 +4171,7 @@ ApplicationWindow {
                                                 PillButton {
                                                     compact: true; variant: "primary"; text: "选择"
                                                     onClicked: symbolPalette.openForPick("选择 " + xyAxisRow.modelData.l, (row, dtype) => {
-                                                        root.addWatch(row, dtype)
+                                                        root.ensureSampledWatch(row, dtype)
                                                         const ed = {}; ed[xyAxisRow.modelData.k] = row.watch_name || row.name
                                                         body.updateXy(ed)
                                                     })
@@ -4120,6 +4246,7 @@ ApplicationWindow {
                                 stateData,panel.fftEdits || {})
                             function updateFft(change) {
                                 panel.fftEdits=Object.assign({},panel.fftEdits || {},change)
+                                root.pruneWatches()
                                 stage.dirty=true
                                 Qt.callLater(spectrumPane.refresh)
                             }
@@ -4204,7 +4331,7 @@ ApplicationWindow {
                                             PillButton {
                                                 compact: true; variant: "primary"; text: "+ 添加变量"
                                                 onClicked: symbolPalette.openForPick("添加 FFT 分析变量", (row, dtype) => {
-                                                    root.addWatch(row, dtype)
+                                                    root.ensureSampledWatch(row, dtype)
                                                     const wn = row.watch_name || row.name
                                                     if (!body.selected.includes(wn)) body.updateFft({vars: body.selected.concat([wn])})
                                                 })
@@ -4315,9 +4442,11 @@ ApplicationWindow {
                             }
                             readonly property bool pose: panel.modelData.kind === "pose"
                             // Keep array components together, but preserve scalar names such as a[0].
-                            readonly property var owners: root.waveOwners
-                            readonly property var available: root.availableWaves
-                            readonly property var selected: spectrum ? fftConfig.vars : (panel.plots?.vars ?? stateData.vars ?? available)
+                            readonly property var owners: root.waveOwners.map((w,i) =>
+                                root.names[i] && selected.includes(root.names[i]) && root.arrayOwner(root.names[i])
+                                ? Object.assign({},w,{name:root.names[i],watch_name:root.names[i],count:1}) : w)
+                            readonly property var available: root.availableWaves.concat(selected.filter(n => root.arrayOwner(n)))
+                            readonly property var selected: spectrum ? fftConfig.vars : (panel.plots?.vars ?? stateData.vars ?? root.profile.watch.filter(w => !w.is_struct).map(w => root.watchName(w)))
                             readonly property var groups: [...new Set(selected.filter(n=>available.includes(n)))]
                             readonly property int panes: panel.plots?.subplot_count ?? Math.max(1,Math.min(4,Number(stateData.subplot_count)||1))
                             readonly property real paneHeight: Math.max(1,(height-22)/panes)
@@ -4443,6 +4572,7 @@ ApplicationWindow {
                                 const mapping = Object.create(null)
                                 vars.forEach((n,i) => mapping[n]=Math.max(0,Math.min(count-1,assign(n,i,paneFor(n)))))
                                 panel.plots={subplot_count:count,vars:vars,channel_subplot:mapping}
+                                root.pruneWatches()
                                 stage.dirty=true
                             }
                             function changeCount(delta,at) {
@@ -5080,7 +5210,8 @@ ApplicationWindow {
                                             marker = timeline.nearest(mouse.x)
                                             pane = Math.min(body.panes-1, Math.floor(mouse.y/body.paneHeight))
                                             menuTime = t
-                                            waveMenu.popup()
+                                            menuHost.target = panel
+                                            waveMenu.popup(waveMouse,mouse.x,mouse.y)
                                             return
                                         }
                                         // 1:1 Python qt_wave.py: NO plain left-click marking/seeking!
@@ -5133,108 +5264,6 @@ ApplicationWindow {
                                         if (waveOverlay.visible) waveOverlay.requestPaint()
                                     }
                                     onContainsMouseChanged: if (waveOverlay.visible) waveOverlay.requestPaint()
-                                }
-                                ThemedMenu {
-                                    id: waveMenu
-                                    ThemedMenuItem {
-                                        text: "展开数组分量"
-                                        visible: root.magnitudes.length>0
-                                        checkable: true
-                                        checked: body.components
-                                        onTriggered: body.components=!body.components
-                                    }
-                                    ThemedMenuItem { text: waveMouse.marker<0 ? "标记此处时间点 (中键)" : "删除此时间标记"; onTriggered: timeline.toggle(waveMouse.marker,waveMouse.menuTime) }
-                                    ThemedMenuItem { text: "放置 A/B 双标尺"; onTriggered: timeline.marks=[timeline.timeAt(0.25),timeline.timeAt(0.75)].concat(timeline.marks.slice(2)) }
-                                    ThemedMenuItem { text: "设为标尺 A"; enabled: waveMouse.marker>=0; onTriggered: timeline.swap(0,waveMouse.marker) }
-                                    ThemedMenuItem { text: "设为标尺 B"; enabled: waveMouse.marker>=0 && timeline.marks.length>=2; onTriggered: timeline.swap(1,waveMouse.marker) }
-                                    ThemedMenuItem {
-                                        text: "复制区间统计表"
-                                        enabled: stats.rows.length>0
-                                        onTriggered: { root.recording.copyTable(stats.tableText()); root.notify("已复制区间统计表") }
-                                    }
-                                    ThemedMenuItem { text: "交换标尺 A / B"; enabled: timeline.marks.length>=2; onTriggered: timeline.swap(0,1) }
-                                    ThemedMenuItem { text: "清除全部标记"; enabled: timeline.marks.length>0; onTriggered: timeline.marks=[] }
-                                    ThemedMenuItem {
-                                        text: waveMouse.marker>=0 ? "⏱ 从此标记开始时光机回放" : "⏱ 从此时刻打开时光机回放"
-                                        onTriggered: timeline.seek(waveMouse.marker>=0 ? timeline.marks[waveMouse.marker] : waveMouse.menuTime)
-                                    }
-                                    ThemedMenuSeparator {}
-                                    ThemedMenu {
-                                        title: "绘制方式 · "+body.style
-                                        ThemedMenuItem { text: "阶跃"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
-                                        ThemedMenuItem { text: "折线"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
-                                        ThemedMenuItem { text: "散点"; onTriggered: { panel.renderStyle=text; stage.dirty=true } }
-                                    }
-                                    ThemedMenu {
-                                        title: "纵轴 · "+body.yMode
-                                        ThemedMenuItem { text: "当前Y"; onTriggered: body.editAxis({yscale_mode:text}) }
-                                        ThemedMenuItem { text: "全局Y"; onTriggered: body.editAxis({yscale_mode:text}) }
-                                        ThemedMenuItem { text: "锁定Y…"; onTriggered: limitsDialog.open() }
-                                        ThemedMenuItem {
-                                            text: "全通道归一化 (0–1)"
-                                            checkable: true
-                                            checked: body.normalizeAll
-                                            onTriggered: body.editAxis({force_normalize:!body.normalizeAll})
-                                        }
-                                        ThemedMenu {
-                                            id: individualNorms
-                                            title: "按变量归一化"
-                                            enabled: !body.normalizeAll
-                                            Instantiator {
-                                                model: body.wave ? body.groups : []
-                                                delegate: ThemedMenuItem {
-                                                    required property string modelData
-                                                    text: modelData
-                                                    checkable: true
-                                                    checked: body.normalized(body.owners.find(w=>(w.watch_name || w.name)===modelData))
-                                                    onTriggered: body.toggleNorm(modelData)
-                                                }
-                                                onObjectAdded: (index,object)=>individualNorms.insertItem(index,object)
-                                                onObjectRemoved: (index,object)=>individualNorms.removeItem(object)
-                                            }
-                                        }
-                                    }
-                                    ThemedMenuItem { text: "添加子图 ("+body.panes+"/4)"; enabled: body.panes<4; onTriggered: body.changeCount(1,0) }
-                                    ThemedMenuItem { text: "移除图 "+(waveMouse.pane+1); enabled: body.panes>1; onTriggered: body.changeCount(-1,waveMouse.pane) }
-                                    ThemedMenu {
-                                        id: assignments
-                                        title: "分配变量到图 "+(waveMouse.pane+1)
-                                        Instantiator {
-                                            model: body.wave ? body.available : []
-                                            delegate: ThemedMenuItem {
-                                                required property string modelData
-                                                text: modelData
-                                                checkable: true
-                                                checked: body.groups.includes(modelData) && body.paneFor(modelData)===waveMouse.pane
-                                                onTriggered: body.assignTo(modelData,waveMouse.pane)
-                                            }
-                                            onObjectAdded: (index,object)=>assignments.insertItem(index,object)
-                                            onObjectRemoved: (index,object)=>assignments.removeItem(object)
-                                        }
-                                    }
-                                    ThemedMenu {
-                                        id: exclusions
-                                        title: "从窗口移除变量"
-                                        enabled: body.groups.length>0
-                                        Instantiator {
-                                            model: body.wave ? body.groups : []
-                                            delegate: ThemedMenuItem {
-                                                required property string modelData
-                                                text: modelData
-                                                onTriggered: body.configure(body.panes,body.selected.filter(n=>n!==modelData),(n,i,p)=>p)
-                                            }
-                                            onObjectAdded: (index,object)=>exclusions.insertItem(index,object)
-                                            onObjectRemoved: (index,object)=>exclusions.removeItem(object)
-                                        }
-                                    }
-                                    ThemedMenuItem { text: "均分到 "+body.panes+" 个子图"; enabled: body.panes>1; onTriggered: body.distribute(true) }
-                                    ThemedMenuItem { text: "全部归并到图 1"; enabled: body.panes>1; onTriggered: body.distribute(false) }
-                                    ThemedMenuItem {
-                                        visible: root.live && !root.replay
-                                        text: "跟随最新 10 秒"
-                                        onTriggered: { root.followLatest(); timeline.seconds=10; timeline.pan=1; panel.storeWave() }
-                                    }
-                                    ThemedMenuItem { text: "重置视角"; onTriggered: { timeline.reset(); panel.storeWave() } }
                                 }
                             }
                             Canvas {
@@ -5550,7 +5579,7 @@ ApplicationWindow {
                                     const sym = (root.liveSymbols || []).find(s => (s.watch_name || s.name) === val)
                                     if (sym) {
                                         const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(sym.dtype) ? sym.dtype : "f32"
-                                        root.addWatch(sym, dt)
+                                        root.ensureSampledWatch(sym, dt)
                                     }
                                 }
                                 panel.updatePose(objs, key === "file")
@@ -5732,7 +5761,7 @@ ApplicationWindow {
                                                 PillButton {
                                                     compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "…"
                                                     onClicked: symbolPalette.openForPick("选择 3D " + (pfRow.modelData === "q" ? "wxyz" : (poseDialog.labels[pfRow.modelData] || pfRow.modelData)), (row, dtype) => {
-                                                        root.addWatch(row, dtype)
+                                                        root.ensureSampledWatch(row, dtype)
                                                         body.editPoseObj(pfRow.modelData, row.watch_name || row.name)
                                                     })
                                                 }
@@ -5758,7 +5787,7 @@ ApplicationWindow {
                                                 PillButton {
                                                     compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "…"
                                                     onClicked: symbolPalette.openForPick("选择位置 " + xyzRow.modelData.sub, (row, dtype) => {
-                                                        root.addWatch(row, dtype)
+                                                        root.ensureSampledWatch(row, dtype)
                                                         body.editPoseObj(xyzRow.modelData.k, row.watch_name || row.name)
                                                     })
                                                 }
@@ -5902,7 +5931,7 @@ ApplicationWindow {
                                             PillButton {
                                                 compact: true; variant: "primary"; text: "+ 添加变量"
                                                 onClicked: symbolPalette.openForPick("添加波形观测变量", (row, dtype) => {
-                                                    root.addWatch(row, dtype)
+                                                    root.ensureSampledWatch(row, dtype)
                                                     const wn = row.watch_name || row.name
                                                     panel.autoIncludeVar(wn)
                                                 })
@@ -5914,7 +5943,7 @@ ApplicationWindow {
                                             wrapMode: Text.Wrap
                                             color: Theme.muted
                                             font.pixelSize: 11
-                                            text: "点击「+ 添加变量」或按 Ctrl+K 添加观测变量"
+                                            text: "点击「+ 添加变量」或从变量胶囊拖入"
                                         }
                                         // Per-variable pill cards ("● VQF_INS.Yaw | [图1 ▾] | 归 | ×", Screenshot 4)
                                         Repeater {
@@ -6186,12 +6215,319 @@ ApplicationWindow {
                     x: area.x; y: area.y; width: area.width; height: area.height
                     z: 3; radius: Theme.radiusMd; color: Theme.withAlpha(Theme.primary, 0.24); border.color: Theme.primary; border.width: 2
                 }
+                // One shared pair of menus outside the panel Repeater (Qt 6.9).
+                Item {
+                    id: menuHost
+                    property Item target: null
+                    readonly property var panel: target
+                    readonly property var body: target?.dropCanvas ?? ({wave:false,panes:1,groups:[],components:false,normalizeAll:false,style:"",yMode:""})
+                    readonly property var timeline: target?.menuTimeline ?? ({marks:[]})
+                    readonly property var stats: target?.menuStats ?? ({rows:[]})
+                    readonly property var waveMouse: target?.menuMouse ?? ({pane:0,marker:-1})
+                    readonly property var limitsDialog: target?.menuLimits
+                    readonly property var fitDialog: target?.menuFit ?? ({methods:[]})
+                    readonly property var fitOverlay: target?.menuOverlay
+                    ThemedMenu {
+                        id: abFitMenu
+                        Instantiator {
+                            model: menuHost.fitDialog.methods
+                            delegate: ThemedMenuItem {
+                                required property var modelData
+                                text: modelData.label
+                                onTriggered: menuHost.fitDialog.openWithMethod(modelData.key)
+                            }
+                            onObjectAdded: (i, item) => abFitMenu.insertItem(i, item)
+                            onObjectRemoved: (i, item) => abFitMenu.removeItem(item)
+                        }
+                        ThemedMenuSeparator { visible: !!menuHost.body.fitOverlayData }
+                        ThemedMenuItem {
+                            visible: !!menuHost.body.fitOverlayData
+                            text: "清除画布拟合曲线"
+                            onTriggered: { menuHost.body.fitOverlayChannel = -1; menuHost.body.fitOverlayData = null; menuHost.fitOverlay.requestPaint() }
+                        }
+                    }
+                    ThemedMenu {
+                        id: waveMenu
+                        ThemedMenuItem {
+                            text: "展开数组分量"
+                            visible: root.magnitudes.length>0
+                            checkable: true
+                            checked: menuHost.body.components
+                            onTriggered: menuHost.body.components=!menuHost.body.components
+                        }
+                        ThemedMenuItem { text: menuHost.waveMouse.marker<0 ? "标记此处时间点 (中键)" : "删除此时间标记"; onTriggered: menuHost.timeline.toggle(menuHost.waveMouse.marker,menuHost.waveMouse.menuTime) }
+                        ThemedMenuItem { text: "放置 A/B 双标尺"; onTriggered: menuHost.timeline.marks=[menuHost.timeline.timeAt(0.25),menuHost.timeline.timeAt(0.75)].concat(menuHost.timeline.marks.slice(2)) }
+                        ThemedMenuItem { text: "设为标尺 A"; enabled: menuHost.waveMouse.marker>=0; onTriggered: menuHost.timeline.swap(0,menuHost.waveMouse.marker) }
+                        ThemedMenuItem { text: "设为标尺 B"; enabled: menuHost.waveMouse.marker>=0 && menuHost.timeline.marks.length>=2; onTriggered: menuHost.timeline.swap(1,menuHost.waveMouse.marker) }
+                        ThemedMenuItem {
+                            text: "复制区间统计表"
+                            enabled: menuHost.stats.rows.length>0
+                            onTriggered: { root.recording.copyTable(menuHost.stats.tableText()); root.notify("已复制区间统计表") }
+                        }
+                        ThemedMenuItem { text: "交换标尺 A / B"; enabled: menuHost.timeline.marks.length>=2; onTriggered: menuHost.timeline.swap(0,1) }
+                        ThemedMenuItem { text: "清除全部标记"; enabled: menuHost.timeline.marks.length>0; onTriggered: menuHost.timeline.marks=[] }
+                        ThemedMenuItem {
+                            text: menuHost.waveMouse.marker>=0 ? "⏱ 从此标记开始时光机回放" : "⏱ 从此时刻打开时光机回放"
+                            onTriggered: menuHost.timeline.seek(menuHost.waveMouse.marker>=0 ? menuHost.timeline.marks[menuHost.waveMouse.marker] : menuHost.waveMouse.menuTime)
+                        }
+                        ThemedMenuSeparator {}
+                        ThemedMenu {
+                            title: "绘制方式 · "+menuHost.body.style
+                            ThemedMenuItem { text: "阶跃"; onTriggered: { menuHost.panel.renderStyle=text; stage.dirty=true } }
+                            ThemedMenuItem { text: "折线"; onTriggered: { menuHost.panel.renderStyle=text; stage.dirty=true } }
+                            ThemedMenuItem { text: "散点"; onTriggered: { menuHost.panel.renderStyle=text; stage.dirty=true } }
+                        }
+                        ThemedMenu {
+                            title: "纵轴 · "+menuHost.body.yMode
+                            ThemedMenuItem { text: "当前Y"; onTriggered: menuHost.body.editAxis({yscale_mode:text}) }
+                            ThemedMenuItem { text: "全局Y"; onTriggered: menuHost.body.editAxis({yscale_mode:text}) }
+                            ThemedMenuItem { text: "锁定Y…"; onTriggered: menuHost.limitsDialog.open() }
+                            ThemedMenuItem {
+                                text: "全通道归一化 (0–1)"
+                                checkable: true
+                                checked: menuHost.body.normalizeAll
+                                onTriggered: menuHost.body.editAxis({force_normalize:!menuHost.body.normalizeAll})
+                            }
+                            ThemedMenu {
+                                id: individualNorms
+                                title: "按变量归一化"
+                                enabled: !menuHost.body.normalizeAll
+                                Instantiator {
+                                    model: menuHost.body.wave ? menuHost.body.groups : []
+                                    delegate: ThemedMenuItem {
+                                        required property string modelData
+                                        text: modelData
+                                        checkable: true
+                                        checked: menuHost.body.normalized(menuHost.body.owners.find(w=>(w.watch_name || w.name)===modelData))
+                                        onTriggered: menuHost.body.toggleNorm(modelData)
+                                    }
+                                    onObjectAdded: (index,object)=>individualNorms.insertItem(index,object)
+                                    onObjectRemoved: (index,object)=>individualNorms.removeItem(object)
+                                }
+                            }
+                        }
+                        ThemedMenuItem { text: "添加子图 ("+menuHost.body.panes+"/4)"; enabled: menuHost.body.panes<4; onTriggered: menuHost.body.changeCount(1,0) }
+                        ThemedMenuItem { text: "移除图 "+(menuHost.waveMouse.pane+1); enabled: menuHost.body.panes>1; onTriggered: menuHost.body.changeCount(-1,menuHost.waveMouse.pane) }
+                        ThemedMenu {
+                            id: assignments
+                            title: "分配变量到图 "+(menuHost.waveMouse.pane+1)
+                            Instantiator {
+                                model: menuHost.body.wave ? menuHost.body.available : []
+                                delegate: ThemedMenuItem {
+                                    required property string modelData
+                                    text: modelData
+                                    checkable: true
+                                    checked: menuHost.body.groups.includes(modelData) && menuHost.body.paneFor(modelData)===menuHost.waveMouse.pane
+                                    onTriggered: menuHost.body.assignTo(modelData,menuHost.waveMouse.pane)
+                                }
+                                onObjectAdded: (index,object)=>assignments.insertItem(index,object)
+                                onObjectRemoved: (index,object)=>assignments.removeItem(object)
+                            }
+                        }
+                        ThemedMenu {
+                            id: exclusions
+                            title: "从窗口移除变量"
+                            enabled: menuHost.body.groups.length>0
+                            Instantiator {
+                                model: menuHost.body.wave ? menuHost.body.groups : []
+                                delegate: ThemedMenuItem {
+                                    required property string modelData
+                                    text: modelData
+                                    onTriggered: menuHost.body.configure(menuHost.body.panes,menuHost.body.selected.filter(n=>n!==modelData),(n,i,p)=>p)
+                                }
+                                onObjectAdded: (index,object)=>exclusions.insertItem(index,object)
+                                onObjectRemoved: (index,object)=>exclusions.removeItem(object)
+                            }
+                        }
+                        ThemedMenuItem { text: "均分到 "+menuHost.body.panes+" 个子图"; enabled: menuHost.body.panes>1; onTriggered: menuHost.body.distribute(true) }
+                        ThemedMenuItem { text: "全部归并到图 1"; enabled: menuHost.body.panes>1; onTriggered: menuHost.body.distribute(false) }
+                        ThemedMenuItem {
+                            visible: root.live && !root.replay
+                            text: "跟随最新 10 秒"
+                            onTriggered: { root.followLatest(); menuHost.timeline.seconds=10; menuHost.timeline.pan=1; menuHost.panel.storeWave() }
+                        }
+                        ThemedMenuItem { text: "重置视角"; onTriggered: { menuHost.timeline.reset(); menuHost.panel.storeWave() } }
+                    }
+                }
+                // Keep the window identity and original symbol until a shared menu choice is committed.
+                readonly property var poseLabels: ({
+                    px:"位置 X", py:"位置 Y", pz:"位置 Z",
+                    roll:"欧拉角 Roll", yaw:"欧拉角 Yaw", pitch:"欧拉角 Pitch",
+                    qw:"四元数 W", qx:"四元数 X", qy:"四元数 Y", qz:"四元数 Z",
+                    q:"四元数 (wxyz)", e:"欧拉角 (RYP)", r9:"旋转矩阵 (3×3)", m4:"齐次矩阵 (4×4)"
+                })
+                readonly property var xyLabels: ({x_var:"绑定为 X 轴", y_var:"绑定为 Y 轴"})
+                function elementCount(w) {
+                    if (w.count || w.is_struct || w.bit_size) return Number(w.count || 1)
+                    const bytes = Number(String(w.dtype || "").slice(1))/8
+                    return bytes ? Math.max(1,Math.floor(w.size/bytes)) : 1
+                }
+                function poseSlotFor(w) {
+                    const count = elementCount(w)
+                    if (count > 1) return ({3:"e",4:"q",9:"r9",16:"m4"})[count] || ""
+                    const name = root.watchName(w).toLowerCase()
+                    const axis = /(?:^|[._])(?:p|pos_?)?([xyz])$/.exec(name)
+                    if (axis) return "p"+axis[1]
+                    const part = /(?:^|[._])(roll|yaw|pitch|q[wxyz])$/.exec(name)
+                    return part ? part[1] : ""
+                }
+                property var dragRow: null
+                property point dragPos
+                property var dropTarget: null
+                property var pendingDrop: null
+                function targetAt(pos,w) {
+                    for (const hud of [hudCapsule,aiHudCapsule])
+                        if (hud.visible && hud.contains(hud.mapFromItem(stage,pos.x,pos.y))) return null
+                    let hit = null
+                    for (let i=0; i<panels.count; ++i) {
+                        const p = panels.itemAt(i)
+                        if (p?.visible && (!hit || p.z >= hit.z) && p.contains(p.mapFromItem(stage,pos.x,pos.y))) hit=p
+                    }
+                    if (!hit) return null
+                    const kind = hit.modelData.kind
+                    if (!["wave","fft","xy","pose"].includes(kind)) return null
+                    const canvas = hit.dropCanvas
+                    const origin = canvas.mapToItem(stage,0,0)
+                    const height = kind==="wave" ? canvas.paneHeight : canvas.height
+                    const pane = kind==="wave" ? Math.max(0,Math.min(canvas.panes-1,Math.floor((pos.y-origin.y)/height))) : 0
+                    const slot = kind==="pose" ? poseSlotFor(w) : kind==="xy" ?
+                        (!canvas.xyConfig.x_var ? "x_var" : !canvas.xyConfig.y_var ? "y_var" : "") : ""
+                    const hint = kind==="wave" ? "松手添加到 图"+(pane+1) : kind==="fft" ? "松手添加到 FFT 频谱" :
+                        kind==="xy" ? "松手绑定到 XY 相图" : slot ? "松手绑定："+poseLabels[slot] : "松手选择 3D 绑定槽位…"
+                    return {panel:hit,kind:kind,row:w,pane:pane,slot:slot,hint:hint,
+                            x:origin.x,y:origin.y+pane*height,width:canvas.width,height:height}
+                }
+                function commitDrop(t,slot) {
+                    if (!t?.panel || closed.includes(t.panel.index)) return
+                    const n = root.watchName(t.row)
+                    root.ensureSampledWatch(t.row,t.row.dtype || "f32")
+                    if (t.kind==="wave") t.panel.assignVarToPane(n,t.pane)
+                    else if (t.kind==="fft") t.panel.autoIncludeVar(n)
+                    else if (t.kind==="xy") {
+                        const change = {}
+                        change[slot] = n
+                        t.panel.dropCanvas.updateXy(change)
+                    } else t.panel.bindPoseSlot(slot,n)
+                    activate(t.panel.index)
+                    root.notify("拖放 "+n+" → "+t.panel.modelData.title+" · "+
+                        (t.kind==="wave" ? "图"+(t.pane+1) : poseLabels[slot] || xyLabels[slot] || "FFT"))
+                }
+                function cancelDrop() {
+                    dragRow = null
+                    dropTarget = null
+                }
+                function variableDrag(w,pos,release) {
+                    if (!dragRow) root.appendLog("开始拖拽 "+root.watchName(w))
+                    dragRow = w
+                    dragPos = pos
+                    dropTarget = targetAt(pos,w)
+                    if (!release) return
+                    const t = dropTarget
+                    cancelDrop()
+                    if (!t) { root.appendLog("取消拖放 "+root.watchName(w)); return }
+                    if ((t.kind==="xy" || t.kind==="pose") && !t.slot) {
+                        pendingDrop = t
+                        slotMenu.popup(stage,pos.x,pos.y)
+                    } else commitDrop(t,t.slot)
+                }
+                ThemedMenu {
+                    id: slotMenu
+                    readonly property var labels: stage.pendingDrop?.kind==="xy" ? stage.xyLabels : stage.poseLabels
+                    Instantiator {
+                        model: Object.keys(slotMenu.labels)
+                        delegate: ThemedMenuItem {
+                            required property string modelData
+                            text: slotMenu.labels[modelData] || ""
+                            onTriggered: stage.commitDrop(stage.pendingDrop,modelData)
+                        }
+                        onObjectAdded: (i,item) => slotMenu.insertItem(i,item)
+                        onObjectRemoved: (i,item) => slotMenu.removeItem(item)
+                    }
+                }
+                Rectangle {
+                    visible: !!stage.dropTarget
+                    z: 70
+                    x: stage.dropTarget?.x ?? 0
+                    y: stage.dropTarget?.y ?? 0
+                    width: stage.dropTarget?.width ?? 0
+                    height: stage.dropTarget?.height ?? 0
+                    radius: 10
+                    border.width: 2
+                    border.color: Theme.primary
+                    color: Theme.withAlpha(Theme.primary,0.12)
+                    Label {
+                        anchors.centerIn: parent
+                        text: stage.dropTarget?.hint || ""
+                        font.bold: true
+                        color: Theme.primary
+                        padding: 9
+                        background: Rectangle { radius: 12; color: Theme.glassPopup }
+                    }
+                }
+                Rectangle {
+                    visible: !!stage.dragRow
+                    z: 80
+                    x: Math.min(stage.width-width,stage.dragPos.x+14)
+                    y: Math.min(stage.height-height,stage.dragPos.y+16)
+                    width: chip.implicitWidth+24
+                    height: 34
+                    radius: 17
+                    color: Theme.withAlpha(Theme.headBg,0.92)
+                    border.color: Theme.glassBorder
+                    Row {
+                        id: chip
+                        anchors.centerIn: parent
+                        spacing: 7
+                        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 9; height: 9; radius: 5; color: stage.dragRow?.color || Theme.primary }
+                        Label { color: Theme.fg; text: stage.dragRow ? root.watchName(stage.dragRow) : "" }
+                        Label {
+                            color: Theme.primary
+                            text: stage.dragRow ? (stage.dragRow.dtype || "") + (stage.elementCount(stage.dragRow)>1 ? "["+stage.elementCount(stage.dragRow)+"]" : "") : ""
+                        }
+                    }
+                }
+                Timer {
+                    interval: 1000
+                    repeat: true
+                    running: !aiBridgeDialog.visible
+                    triggeredOnStart: true
+                    onTriggered: aiBridgeDialog.syncStatus("")
+                }
+                HudCapsule {
+                    id: aiHudCapsule
+                    visible: aiBridgeDialog.running || root.aiVarNames.length>0 || root.virtualRows.length>0
+                    aiMode: true
+                    z: 51
+                    collapsed: false
+                    savedX: hudCapsule.x > stage.width/2 ? 16 : stage.width-width-16
+                    savedY: 14
+                    backend: root.recording
+                    watches: root.aiRows
+                    symbols: root.liveSymbols
+                    live: root.live || root.virtualRows.length>0
+                    hardwareConnected: false
+                    tick: root.slowTick
+                    formats: root.formats
+                    typeFormatter: hudCapsule.typeFormatter
+                    valueFormatter: hudCapsule.valueFormatter
+                    windowBadgesFor: hudCapsule.windowBadgesFor
+                    onDragVariable: (w,pos,release) => stage.variableDrag(w,pos,release)
+                    onCancelVariable: stage.cancelDrop()
+                    onPositionCommitted: (hx,hy,col) => root.appendLog("[AI] 胶囊 "+(col ? "折叠" : "展开")+" · "+hx+", "+hy)
+                    onOpenHistoryRequested: { root.appendLog("[AI] 打开接口"); aiBridgeDialog.open() }
+                    onClearPlotsRequested: {
+                        root.stopAiControl()
+                        root.aiWatch({action:"clear"})
+                    }
+                }
                 HudCapsule {
                     id: hudCapsule
+                    onDragVariable: (w,pos,release) => stage.variableDrag(w,pos,release)
+                    onCancelVariable: stage.cancelDrop()
                     visible: root.showHudCapsule && stage.width > 340
                     z: 50
                     backend: root.recording
-                    watches: root.watches
+                    watches: root.hudRows
                     symbols: root.liveSymbols
                     live: root.live
                     hardwareConnected: (root.inPlaceConnected && root.targetProbe !== "mock") || (!root.inPlaceConnected && root.recording.isHardware())
@@ -6205,22 +6541,7 @@ ApplicationWindow {
                             const w = root.allWindows[i]
                             const p = panels.itemAt(i)
                             if (!w || !p) continue
-                            const tag = w.short_tag || w.kind
-                            if (w.kind === "wave") {
-                                const st = p.plots || w.state || {}
-                                const vars = st.vars || []
-                                if (vars.includes(varName)) out.push(tag)
-                            } else if (w.kind === "pose") {
-                                const objs = p.poseEdits || w.state?.pose_objects || []
-                                const hit = objs.some(o => [o.q, o.qw, o.qx, o.qy, o.qz, o.e, o.roll, o.yaw, o.pitch, o.r9, o.m4, o.px, o.py, o.pz].includes(varName))
-                                if (hit) out.push(tag)
-                            } else if (w.kind === "xy") {
-                                const st = Object.assign({}, w.state || {}, p.xyEdits || {})
-                                if (st.x_var === varName || st.y_var === varName) out.push(tag)
-                            } else if (w.kind === "fft") {
-                                const st = Object.assign({}, w.state || {}, p.fftEdits || {})
-                                if ((st.vars || []).includes(varName)) out.push(tag)
-                            }
+                            if (p.bindingsList().includes(varName)) out.push(w.short_tag || w.kind)
                         }
                         return out
                     }
@@ -6229,17 +6550,11 @@ ApplicationWindow {
                         const samples = ids.map(i => i < 0 ? NaN : root.recording.at(i, root.fraction))
                         return root.valueText(w, samples, true)
                     }
-                    onChildWatchRemoved: fullName => {
-                        root.watches = root.watches.filter(x => (x.watch_name || x.name) !== fullName)
-                        root.syncLiveWatches()
-                        root.notify("已取消独立观测 " + fullName)
-                    }
+                    onChildWatchRemoved: fullName => root.removeWatchEntry({name:fullName})
                     onWatchReordered: (fromIdx, toIdx) => {
-                        if (fromIdx < 0 || toIdx < 0 || fromIdx >= root.watches.length || toIdx >= root.watches.length) return
-                        const copy = root.watches.slice()
-                        const moved = copy.splice(fromIdx, 1)[0]
-                        copy.splice(toIdx, 0, moved)
-                        root.watches = copy
+                        const copy = root.hudVarNames.slice()
+                        copy.splice(toIdx,0,copy.splice(fromIdx,1)[0])
+                        root.hudVarNames = copy
                     }
                     onOpenSymbolPalette: symbolPalette.open()
                     onOpenManualWatch: manualWatchDialog.open()
@@ -6265,7 +6580,7 @@ ApplicationWindow {
                         const wname = w.watch_name || w.name
                         if (!root.watches.some(x => (x.watch_name || x.name) === wname)) {
                             const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(w.dtype) ? w.dtype : "f32"
-                            root.addWatch(w, dt)
+                            root.ensureSampledWatch(w, dt)
                         }
                         let idx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) && root.allWindows[stage.focused]?.kind === "wave")
                             ? stage.focused
@@ -6300,7 +6615,7 @@ ApplicationWindow {
                         const wname = w.watch_name || w.name
                         if (!root.watches.some(x => (x.watch_name || x.name) === wname)) {
                             const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(w.dtype) ? w.dtype : "f32"
-                            root.addWatch(w, dt)
+                            root.ensureSampledWatch(w, dt)
                         }
                         let idx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) && root.allWindows[stage.focused]?.kind === "pose")
                             ? stage.focused
@@ -6461,14 +6776,13 @@ ApplicationWindow {
                     PillButton {
                         visible: tabs.currentIndex !== 2
                         compact: true
-                        readonly property bool watched: root.watches.some(w => w.name === (modelData.watch_name || modelData.name))
+                        readonly property bool watched: root.hudVarNames.includes(root.watchName(modelData))
                         variant: tabs.currentIndex === 0 ? "danger" : (watched ? "tonal" : "primary")
                         text: tabs.currentIndex === 0 ? "移除" : watched ? "已监视" : "添加"
                         enabled: tabs.currentIndex === 0 || (!modelData.ambiguous && !watched && kind.count > 0)
                         onClicked: {
                             if (tabs.currentIndex === 0) {
-                                root.watches = root.watches.filter(w => w.ref[0]!==modelData.ref[0] || w.ref[1]!==modelData.ref[1])
-                                root.notify("已移除监视项")
+                                root.removeWatchEntry(modelData)
                             } else root.addWatch(modelData, kind.currentText)
                         }
                     }

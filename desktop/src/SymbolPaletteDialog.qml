@@ -239,7 +239,9 @@ Popup {
     function addRowItem(entry) {
         if (!entry || !entry.row) return
         const row = entry.row
-        const dtype = pickDefaultType(row)
+        selectRow(row, pickDefaultType(row))
+    }
+    function selectRow(row, dtype) {
         if (typeof dlg.pickCallback === "function") {
             const cb = dlg.pickCallback
             dlg.pickCallback = null
@@ -263,7 +265,10 @@ Popup {
             const addr = /^0x/i.test(raw) ? parseInt(raw.replace(/_/g, ""), 16) : parseInt(raw, 10)
             if (isFinite(addr) && addr >= 0 && addr <= 0xFFFFFFFF) {
                 const dt = chosenType === "auto" ? "u32" : chosenType
-                dlg.manualWatchAdded(addr, dt, cnt)
+                if (typeof dlg.pickCallback === "function") {
+                    selectRow({name:"@0x"+addr.toString(16).toUpperCase().padStart(8,"0"), addr:addr,
+                               manual:true, dtype:dt, count:cnt, size:cnt*Number(dt.slice(1))/8},dt)
+                } else dlg.manualWatchAdded(addr, dt, cnt)
                 manualInput.text = ""
                 return
             }
@@ -273,7 +278,7 @@ Popup {
             || (symbols || []).find(s => String(s.watch_name || s.name || "").toLowerCase() === raw.toLowerCase())
         if (match) {
             const dt = chosenType === "auto" ? pickDefaultType(match) : chosenType
-            dlg.watchAdded(match, dt)
+            selectRow(match, dt)
             manualInput.text = ""
         }
     }
@@ -363,6 +368,22 @@ Popup {
                 border.color: Theme.withAlpha(Theme.border, 0.55)
                 clip: true
 
+                // Single shared context menu hosted outside ListView delegates (prevents Qt 6.9 QQuickMenu incubator SIGSEGV)
+                ThemedMenu {
+                    id: symMenu
+                    property var targetModel: null
+                    readonly property var targetRow: targetModel ? targetModel.row : ({})
+                    ThemedMenuItem {
+                        text: dlg.pickCallback ? "绑定到当前窗口" : "添加到变量胶囊"
+                        onTriggered: if (symMenu.targetModel) dlg.addRowItem(symMenu.targetModel)
+                    }
+                    ThemedMenuItem {
+                        visible: !!symMenu.targetRow.decl_file && symMenu.targetRow.decl_line > 0
+                        text: "查看源码声明"
+                        onTriggered: if (symMenu.targetModel) dlg.sourceRequested(symMenu.targetRow)
+                    }
+                }
+
                 ColumnLayout {
                     anchors.fill: parent
                     spacing: 0
@@ -390,22 +411,6 @@ Popup {
                         model: dlg.treeRows
                         currentIndex: dlg.selectedIndex
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                        // Single shared context menu hosted outside ListView delegates (prevents Qt 6.9 QQuickMenu incubator SIGSEGV)
-                        ThemedMenu {
-                            id: symMenu
-                            property var targetModel: null
-                            readonly property var targetRow: targetModel ? targetModel.row : ({})
-                            ThemedMenuItem {
-                                text: "添加到监视列表"
-                                onTriggered: if (symMenu.targetModel) dlg.addRowItem(symMenu.targetModel)
-                            }
-                            ThemedMenuItem {
-                                visible: !!symMenu.targetRow.decl_file && symMenu.targetRow.decl_line > 0
-                                text: "查看源码声明"
-                                onTriggered: if (symMenu.targetModel) dlg.sourceRequested(symMenu.targetRow)
-                            }
-                        }
 
                         delegate: Rectangle {
                             id: symRow

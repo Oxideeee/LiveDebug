@@ -326,6 +326,7 @@ impl Runtime {
             }
         }
         let inputs = b.inputs.clone();
+        let observed_targets: Vec<_> = b.outputs.iter().map(|o| o.target.clone()).collect();
         if external && r.is_hardware() {
             for name in &inputs {
                 if !r.ai_channel(name) {
@@ -372,7 +373,7 @@ impl Runtime {
         }
         let plot = a.get("auto_plot").or(a.get("plot")) != Some(&Value::Bool(false));
         self.events.push_back(
-            json!({"channels":r.names(),"plot":if plot{ns}else{vec![]},"inputs":inputs}),
+            json!({"channels":r.names(),"plot":if plot{ns}else{vec![]},"inputs":inputs,"observed_targets":observed_targets}),
         );
         Ok(out)
     }

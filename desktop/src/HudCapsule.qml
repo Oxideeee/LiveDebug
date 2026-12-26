@@ -18,6 +18,10 @@ Rectangle {
     required property var formats
     property var windowBadgesFor: null // function(name) -> ["波1", "3D1", ...]
 
+    property bool aiMode: false
+    property string titleText: aiMode ? "AI 变量" : "变量"
+    signal dragVariable(var row, point pos, bool release)
+    signal cancelVariable()
     signal openSymbolPalette()
     signal openManualWatch()
     signal openHistoryRequested()
@@ -295,6 +299,16 @@ Rectangle {
         const p = item.caretCenter()
         return p ? [p.x, p.y] : []
     }
+    function dragStartPoint(key) {
+        const idx = flatRows.findIndex(r => r.key === key)
+        if (idx < 0) return []
+        treeList.positionViewAtIndex(idx,ListView.Contain)
+        treeList.forceLayout()
+        const item = treeList.itemAtIndex(idx)
+        if (!item) return []
+        const p = item.mapToItem(null,90,item.height/2)
+        return [p.x,p.y]
+    }
     function hasVisibleKey(key) {
         return flatRows.some(r => r.key === key)
     }
@@ -313,7 +327,7 @@ Rectangle {
     radius: 16
     color: Theme.withAlpha(Theme.headBg, Theme.isDark ? 0.94 : 0.97)
     border.width: 1
-    border.color: Theme.glassBorder
+    border.color: aiMode ? Theme.withAlpha(Theme.primary,0.65) : Theme.glassBorder
     clip: true
 
     Behavior on width { NumberAnimation { duration: Theme.animMs; easing.type: Easing.OutCubic } }
@@ -399,6 +413,11 @@ Rectangle {
         }
         ThemedMenuSeparator {}
         ThemedMenuItem {
+            visible: !rowMenu.targetIsRoot
+            text: "添加到变量胶囊"
+            onTriggered: hud.childWatchAdded(rowMenu.targetW)
+        }
+        ThemedMenuItem {
             visible: rowMenu.targetIsRoot && rowMenu.targetRootIdx > 0
             text: "上移一项"
             onTriggered: if (rowMenu.targetRootIdx > 0) hud.watchReordered(rowMenu.targetRootIdx, rowMenu.targetRootIdx - 1)
@@ -454,7 +473,15 @@ Rectangle {
                     font.pixelSize: 13
                 }
                 Label {
-                    text: "变量"
+                    visible: hud.aiMode
+                    text: "AI"
+                    color: Theme.primary
+                    font.bold: true
+                    padding: 3
+                    background: Rectangle { radius: 6; color: Theme.withAlpha(Theme.primary,0.15) }
+                }
+                Label {
+                    text: hud.titleText
                     color: Theme.fg
                     font.pixelSize: 13
                     font.bold: true
@@ -488,8 +515,9 @@ Rectangle {
                     implicitWidth: 24
                     leftPadding: 0; rightPadding: 0
                     cornerRadius: 12
+                    visible: !hud.aiMode
                     text: "+"
-                    onClicked: hud.openSymbolPalette()
+                    onClicked: if (!hud.aiMode) hud.openSymbolPalette()
                 }
                 PillButton {
                     compact: true
@@ -516,13 +544,13 @@ Rectangle {
             Label {
                 anchors.centerIn: parent
                 visible: hud.flatRows.length === 0
-                text: "无变量 (Ctrl+K)"
+                text: hud.aiMode ? "等待 AI 观测" : "无变量 (Ctrl+K)"
                 color: Theme.muted
                 font.pixelSize: 12
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: hud.openSymbolPalette()
+                    onClicked: if (!hud.aiMode) hud.openSymbolPalette()
                 }
             }
 
@@ -530,28 +558,57 @@ Rectangle {
             // stationary synthetic clicks on Qt 6.9 when the event timestamp is zero.
             component RowMouseArea: MouseArea {
                 required property Item row
-                property real pressY: 0
+                id: grab
+                property point origin
                 property bool dragged: false
+                property bool crossing: false
                 acceptedButtons: Qt.LeftButton
-                preventStealing: row.isRoot && hud.watches.length > 1
-                onPressed: mouse => {
-                    dragged = false
-                    pressY = mapToItem(treeList, mouse.x, mouse.y).y
+                preventStealing: true
+                function sendDrag(release) {
+                    hold.stop()
+                    crossing = dragged = true
+                    hud.dragVariable(row.w, mapToItem(hud.parent,mouseX,mouseY), release)
                 }
-                onPositionChanged: mouse => {
-                    if (!pressed || !preventStealing) return
-                    const y = mapToItem(treeList, mouse.x, mouse.y).y
-                    if (!dragged && Math.abs(y - pressY) <= 6) return
-                    dragged = true
-                    treeList.dragFrom = row.modelData.rootIdx
-                    treeList.updateDrop(y)
+                Timer {
+                    id: hold
+                    interval: 260
+                    onTriggered: if (grab.pressed && !grab.dragged) grab.sendDrag(false)
                 }
-                onCanceled: treeList.dragFrom = treeList.dragTo = -1
+                onPressed: {
+                    crossing = dragged = false
+                    origin = mapToItem(hud,mouseX,mouseY)
+                    hold.restart()
+                }
+                onPositionChanged: {
+                    if (!pressed) return
+                    const pt = mapToItem(hud,mouseX,mouseY)
+                    const outside = pt.x < 0 || pt.x > hud.width
+                    if (crossing || (!dragged && outside && Math.abs(pt.x-origin.x)>18)) {
+                        sendDrag(false)
+                    } else if (!hud.aiMode && row.isRoot && hud.watches.length>1 &&
+                               (dragged || (!outside && Math.abs(pt.y-origin.y)>6))) {
+                        hold.stop()
+                        dragged = true
+                        treeList.dragFrom = row.modelData.rootIdx
+                        treeList.updateDrop(mapToItem(treeList,mouseX,mouseY).y)
+                    }
+                }
+                onCanceled: {
+                    hold.stop()
+                    treeList.dragFrom = treeList.dragTo = -1
+                    if (crossing) hud.cancelVariable()
+                    crossing = false
+                }
                 onReleased: {
-                    if (!dragged) return
+                    hold.stop()
+                    if (crossing) {
+                        sendDrag(true)
+                        crossing = false
+                        return
+                    }
                     const from = treeList.dragFrom, to = treeList.dragTo
                     treeList.dragFrom = treeList.dragTo = -1
-                    if (from >= 0 && to >= 0 && from !== to) hud.watchReordered(from, to)
+                    if (dragged && from >= 0 && to >= 0 && from !== to) hud.watchReordered(from, to)
                 }
             }
 
@@ -614,7 +671,6 @@ Rectangle {
                     RowMouseArea {
                         anchors.fill: parent
                         row: rowItem
-                        enabled: rowItem.isRoot
                     }
                     color: rowHover.hovered ? Theme.withAlpha(Theme.hover, 0.72) : "transparent"
                     HoverHandler { id: rowHover }
@@ -661,7 +717,7 @@ Rectangle {
                                 anchors.margins: -3
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: if (!dragged) {
-                                    if (rowItem.isRoot) hud.visibilityToggled(rowItem.w)
+                                    if (!hud.aiMode && rowItem.isRoot) hud.visibilityToggled(rowItem.w)
                                 }
                             }
                         }
@@ -768,7 +824,7 @@ Rectangle {
 
                         // Right-side circular watch toggle "○" on expanded struct children (Screenshot 6)
                         Rectangle {
-                            visible: !rowItem.isRoot && !w.is_struct
+                            visible: !hud.aiMode && !rowItem.isRoot && !w.is_struct
                             width: 13; height: 13; radius: 7
                             color: rowItem.watchedSub ? Theme.primary : "transparent"
                             border.width: 1.5
@@ -788,6 +844,7 @@ Rectangle {
                     }
 
                     TapHandler {
+                        enabled: !hud.aiMode
                         acceptedButtons: Qt.RightButton
                         onTapped: {
                             hud.menuTargetRow = modelData
@@ -805,9 +862,17 @@ Rectangle {
             }
         }
 
+        RowLayout {
+            visible: hud.aiMode && !hud.collapsed
+            Layout.alignment: Qt.AlignHCenter
+            Layout.bottomMargin: 6
+            PillButton { compact: true; variant: "ghost"; text: "清空 AI 变量"; onClicked: hud.clearPlotsRequested() }
+            PillButton { compact: true; variant: "tonal"; text: "AI 接口"; onClicked: hud.openHistoryRequested() }
+        }
+
         // Exact Python 4-button footer: "清空  历史  导入  导出"
         RowLayout {
-            visible: !hud.collapsed
+            visible: !hud.aiMode && !hud.collapsed
             Layout.fillWidth: true
             Layout.leftMargin: 8
             Layout.rightMargin: 8
