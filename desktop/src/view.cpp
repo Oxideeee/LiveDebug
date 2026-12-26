@@ -107,6 +107,23 @@ public:
     Q_INVOKABLE QString diagnoseLiveFault(const QString &source, const QString &elfRaw, const QString &device, const QString &scenario, bool allowHalt) const {
         return text(data.diagnose_live_fault(source.toStdString(), elfRaw.toStdString(), device.toStdString(), scenario.toStdString(), allowHalt));
     }
+    Q_INVOKABLE void configureSessions(bool enabled, double gb, uint days, const QString &label) {
+        data.configure_sessions(enabled, gb, days, label.toStdString());
+    }
+    Q_INVOKABLE QString sessionWarning() { return text(data.session_warning()); }
+    Q_INVOKABLE void sessionRequest(const QString &request, QJSValue callback) {
+        auto *watcher = new QFutureWatcher<QString>(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [watcher, callback]() mutable {
+            if (callback.isCallable()) callback.call({QJSValue(watcher->result())});
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([request] {
+            return text(session_request(request.toStdString()));
+        }));
+    }
+    Q_INVOKABLE bool replayCache(const QString &path) {
+        return QProcess::startDetached(QCoreApplication::applicationFilePath(), {"--cache-view", path});
+    }
     Q_INVOKABLE void discoverProbes(QJSValue callback) {
         auto *watcher = new QFutureWatcher<QString>(this);
         connect(watcher, &QFutureWatcher<QString>::finished, this, [watcher, callback]() mutable {

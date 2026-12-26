@@ -31,6 +31,8 @@ use source::source_preview;
 mod recent;
 use recent::recent_projects;
 mod recording;
+mod sessions;
+use sessions::session_request;
 mod rtt;
 use rtt::export_rtt_log;
 mod stream;
@@ -147,6 +149,9 @@ mod ffi {
         fn write_svd_register(&self, addr: u32, value: u32) -> Result<()>;
         fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<()>;
         fn rtt_request(&mut self, client: &str, request: &str) -> String;
+        fn session_request(request: &str) -> String;
+        fn configure_sessions(&mut self, enabled: bool, gb: f64, days: u32, label: &str);
+        fn session_warning(&mut self) -> String;
         fn history_summary(&self) -> String;
         fn sampling_quality(&self) -> String;
         fn history_slice(&self, offset: usize, limit: usize) -> String;
@@ -319,6 +324,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = false;
     let mut workspace = false;
     let mut smoke = false;
+    let mut cache_view = false;
     let mut path = None;
     let mut record = None;
     let mut replay = None;
@@ -330,6 +336,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             workspace = true;
         } else if arg == "--smoke" {
             smoke = true;
+        } else if arg == "--cache-view" {
+            cache_view = true;
         } else if let Some(file) = arg.to_string_lossy().strip_prefix("--record=") {
             if record.replace(file.to_owned()).is_some() {
                 return Err("duplicate record".into());
@@ -346,6 +354,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if path.replace(arg).is_some() {
             return Err("usage: livedebug-quick [--smoke] [capture.csv]".into());
         }
+    }
+    if cache_view {
+        let p = path.ok_or("usage: livedebug-quick --cache-view [--smoke] view.csv")?;
+        let data = Recording::read(std::fs::File::open(&p)?)?;
+        let status = ffi::run_view(Box::new(data), include_str!("Main.qml"), smoke);
+        let _ = std::fs::remove_file(&p);
+        if status != 0 {
+            return Err("Qt Quick startup or render failed".into());
+        }
+        return Ok(());
     }
     if session && (!workspace || (monitor.is_none() && replay.is_none()) || path.is_none()) {
         return Err("session input requires workspace monitor or replay and source".into());

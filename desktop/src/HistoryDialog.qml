@@ -25,6 +25,9 @@ Dialog {
 
     property var quality: ({})
     signal locate(real t)
+    signal replaySession(string path)
+    signal sessionSettingsChanged()
+    function openSessions() { sessions.open() }
     // Pin the selected event while new samples arrive, even if the live ring wraps.
     property var pinnedEvent: null
     readonly property var events: quality.events || []
@@ -271,7 +274,343 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             Label { Layout.fillWidth: true; color: Theme.ok; font.pixelSize: 12; text: dlg.statusMsg; elide: Text.ElideMiddle }
+            PillButton { compact: true; text: "历史会话…"; onClicked: dlg.openSessions() }
             PillButton { compact: true; variant: "ghost"; text: "关闭"; onClicked: dlg.close() }
+        }
+    }
+
+    Popup {
+        id: sessions
+        objectName: "sessions"
+        parent: dlg.parent
+        anchors.centerIn: parent
+        width: Math.min(980, parent.width - 32)
+        height: Math.min(640, parent.height - 32)
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 16
+        background: GlassPanel { underlay: true }
+        enter: PopupMotion {}
+        exit: PopupMotion { closing: true }
+
+        property var recent: []
+        property var current: null
+        property var names: []
+        property var frames: []
+        property real offset: 0
+        readonly property int limit: 100
+        property string storage: ""
+        property string message: ""
+        property bool failed: false
+        property bool busy: false
+        property int generation: 0
+        readonly property bool validRange: !!current && current.rows > 0 && names.length > 0
+            && !!fromField.text.trim() && !!toField.text.trim()
+            && isFinite(Number(fromField.text)) && isFinite(Number(toField.text))
+            && Number(fromField.text) >= current.start && Number(toField.text) <= current.end
+            && Number(fromField.text) <= Number(toField.text)
+
+        function status(text, error = false) {
+            message = text
+            failed = error
+        }
+
+        function request(payload, done) {
+            if (busy) return
+            busy = true
+            status("处理中…")
+            const token = ++generation
+            dlg.backend.sessionRequest(JSON.stringify(payload), function(json) {
+                if (token !== generation) return
+                busy = false
+                status("")
+                const result = JSON.parse(json)
+                if (!result.ok) status(result.error || "请求失败", true)
+                else done(result)
+            })
+        }
+
+        function refresh() {
+            const id = current?.id
+            request({op:"list"}, result => {
+                recent = result.sessions
+                storage = "已用 " + (result.used / 1048576).toFixed(2) + " MB  ·  " + result.root
+                select(recent.find(s => s.id === id) || recent[0] || null)
+            })
+        }
+
+        function select(item) {
+            current = item
+            names = item ? item.names.slice() : []
+            fromField.text = item ? String(item.start) : ""
+            toField.text = item ? String(item.end) : ""
+            frames = []
+            offset = 0
+            if (item?.rows) page(0)
+        }
+
+        function page(start) {
+            request({op:"page", id:current.id, offset:start, limit:limit}, result => {
+                offset = start
+                frames = result.rows
+                table.positionViewAtBeginning()
+            })
+        }
+
+        function transfer(op, path) {
+            if (!validRange) return
+            const payload = {op:op, id:current.id, from:Number(fromField.text), to:Number(toField.text),
+                             names:names.length === current.names.length ? [] : names}
+            if (op === "export") payload.path = path
+            request(payload, result => {
+                if (op === "export") {
+                    status("已导出 " + result.rows + " 帧到 " + path)
+                } else {
+                    sessions.close()
+                    dlg.close()
+                    dlg.replaySession(result.path)
+                }
+            })
+        }
+
+        function saveSettings() {
+            const gb = Number(capacity.text)
+            const days = Number(expiry.text)
+            if (!(gb >= 0.1 && gb <= 100 && expiry.text.trim() && Number.isInteger(days)
+                  && days >= 0 && days <= 3650)) {
+                status("上限为 0.1–100 GB，过期天数为 0–3650 的整数", true)
+                return
+            }
+            const patch = {session_enabled:cache.checked, session_gb:gb, session_days:days}
+            const result = JSON.parse(dlg.backend.saveUiConfig(JSON.stringify(patch)))
+            if (!result.ok) {
+                status(result.error || "保存失败", true)
+                return
+            }
+            Theme.applyConfig(result.config || patch)
+            dlg.sessionSettingsChanged()
+            status("缓存设置已保存")
+        }
+
+        onAboutToShow: {
+            cache.checked = Theme.config.session_enabled ?? true
+            capacity.text = String(Theme.config.session_gb ?? 5)
+            expiry.text = String(Theme.config.session_days ?? 30)
+            recent = []
+            storage = ""
+            select(null)
+            refresh()
+        }
+        onAboutToHide: {
+            ++generation
+            busy = false
+        }
+
+        ThemedFileDialog {
+            id: sessionFile
+            parent: dlg.parent
+            objectName: "sessionFile"
+            backend: dlg.backend
+            rememberKey: "csv"
+            title: "导出历史会话到 CSV"
+            saveMode: true
+            defaultName: "LiveDebug_session.csv"
+            defaultSuffix: "csv"
+            filterItems: [{label:"CSV (*.csv)", exts:"csv"}]
+            onFileAccepted: path => sessions.transfer("export", path)
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Label { text: "历史会话"; color: Theme.fg; font.bold: true; font.pixelSize: 16 }
+                Label { Layout.fillWidth: true; text: sessions.storage; elide: Text.ElideMiddle; color: Theme.muted }
+                PillButton {
+                    compact: true; text: "刷新"; enabled: !sessions.busy
+                    onClicked: sessions.refresh()
+                }
+                PillButton { compact: true; text: "关闭"; variant: "ghost"; onClicked: sessions.close() }
+            }
+            RowLayout {
+                enabled: !sessions.busy
+                ThemedCheckBox { id: cache; objectName: "cache"; text: "自动缓存" }
+                Label { text: "上限 (GB)"; color: Theme.fg }
+                ThemedTextField { id: capacity; objectName: "capacity"; Layout.preferredWidth: 80 }
+                Label { text: "过期天数（0 不过期）"; color: Theme.fg }
+                ThemedTextField { id: expiry; objectName: "expiry"; Layout.preferredWidth: 80 }
+                Item { Layout.fillWidth: true }
+                PillButton { compact: true; text: "应用并保存"; onClicked: sessions.saveSettings() }
+            }
+            RowLayout {
+                Layout.fillHeight: true
+                spacing: 12
+                enabled: !sessions.busy
+                ListView {
+                    Layout.preferredWidth: Math.min(245, sessions.width * 0.28)
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 5
+                    model: sessions.recent
+                    ScrollBar.vertical: ScrollBar {}
+                    Label {
+                        anchors.centerIn: parent
+                        visible: !sessions.recent.length && !sessions.busy
+                        text: "暂无历史会话"; color: Theme.muted
+                    }
+                    delegate: ItemDelegate {
+                        required property var modelData
+                        width: ListView.view.width
+                        height: 74
+                        highlighted: sessions.current?.id === modelData.id
+                        onClicked: sessions.select(modelData)
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: parent.highlighted ? Theme.primaryContainer : Theme.statusBg
+                        }
+                        contentItem: Column {
+                            spacing: 3
+                            Label {
+                                width: parent.width; elide: Text.ElideRight; font.bold: true; color: Theme.fg
+                                textFormat: Text.PlainText
+                                text: (modelData.favorite ? "★ " : "") + (modelData.label || modelData.id)
+                            }
+                            Label {
+                                color: Theme.muted; font.pixelSize: 12
+                                text: Qt.formatDateTime(new Date(modelData.created * 1000), "yyyy-MM-dd hh:mm:ss")
+                            }
+                            Label {
+                                width: parent.width; elide: Text.ElideRight; color: Theme.muted; font.pixelSize: 12
+                                text: (modelData.active ? "采集中 · " : "") + (modelData.recovered ? "已恢复 · " : "")
+                                      + modelData.rows + " 帧 · " + (modelData.bytes / 1048576).toFixed(2) + " MB"
+                            }
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: !!sessions.current
+                    RowLayout {
+                        Label { text: "时间 (秒)"; color: Theme.fg }
+                        ThemedTextField { id: fromField; objectName: "from"; Layout.fillWidth: true }
+                        Label { text: "至"; color: Theme.muted }
+                        ThemedTextField { id: toField; objectName: "to"; Layout.fillWidth: true }
+                        PillButton {
+                            objectName: "favorite"
+                            compact: true; text: sessions.current?.favorite ? "取消收藏" : "☆ 收藏"
+                            onClicked: {
+                                const item = sessions.current
+                                sessions.request({op:"favorite", id:item.id, value:!item.favorite}, () => {
+                                    const updated = Object.assign({}, item, {favorite:!item.favorite})
+                                    sessions.recent = sessions.recent.map(s => s.id === item.id ? updated : s)
+                                    sessions.current = updated
+                                })
+                            }
+                        }
+                    }
+                    RowLayout {
+                        PillButton {
+                            compact: true; text: "全选"
+                            onClicked: sessions.names = sessions.current.names.slice()
+                        }
+                        ListView {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 36
+                            orientation: ListView.Horizontal
+                            objectName: "channels"
+                            clip: true
+                            model: sessions.current?.names || []
+                            ScrollBar.horizontal: ScrollBar {}
+                            delegate: ThemedCheckBox {
+                                required property string modelData
+                                text: modelData
+                                checked: sessions.names.includes(modelData)
+                                onToggled: sessions.names = sessions.current.names.filter(
+                                    n => n === modelData ? checked : sessions.names.includes(n))
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Label {
+                            Layout.fillWidth: true; color: sessions.validRange ? Theme.muted : Theme.warn
+                            text: !sessions.current?.rows ? "暂无原始帧" : !sessions.names.length ? "请至少选择一个变量"
+                                  : !sessions.validRange ? "请检查时间范围" : "已选 " + sessions.names.length + " 个变量"
+                            elide: Text.ElideRight
+                        }
+                        PillButton {
+                            objectName: "sessionExport"
+                            compact: true; text: "导出 CSV…"; enabled: sessions.validRange
+                            onClicked: sessionFile.open()
+                        }
+                        PillButton {
+                            objectName: "replay"
+                            compact: true; text: "离线回放"; variant: "primary"; enabled: sessions.validRange
+                            onClicked: sessions.transfer("replay")
+                        }
+                    }
+                    RowLayout {
+                        Label {
+                            Layout.fillWidth: true; color: Theme.fg
+                            text: "原始帧  " + (sessions.frames.length ? (sessions.offset + 1) + "–"
+                                  + (sessions.offset + sessions.frames.length) : "0") + " / " + (sessions.current?.rows || 0)
+                        }
+                        PillButton {
+                            compact: true; text: "上页"; enabled: sessions.offset > 0
+                            onClicked: sessions.page(sessions.offset - sessions.limit)
+                        }
+                        PillButton {
+                            objectName: "next"
+                            compact: true; text: "下页"; enabled: sessions.offset + sessions.limit < sessions.current?.rows
+                            onClicked: sessions.page(sessions.offset + sessions.limit)
+                        }
+                    }
+                    ListView {
+                        id: table
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        model: sessions.frames
+                        contentWidth: 280 + (sessions.current?.names.length || 0) * 160
+                        flickableDirection: Flickable.AutoFlickDirection
+                        ScrollBar.vertical: ScrollBar {}
+                        ScrollBar.horizontal: ScrollBar {}
+                        headerPositioning: ListView.OverlayHeader
+                        header: Rectangle {
+                            z: 1; width: table.contentWidth; height: 26; color: Theme.headBg
+                            Row {
+                                Repeater {
+                                    model: ["索引", "时间 (秒)"].concat(sessions.current?.names || [])
+                                    Label {
+                                        required property int index
+                                        required property string modelData
+                                        width: index === 0 ? 120 : 160
+                                        text: modelData; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.accent
+                                    }
+                                }
+                            }
+                        }
+                        delegate: Row {
+                            required property var modelData
+                            height: 24
+                            Repeater {
+                                model: [modelData.index, modelData.t].concat(modelData.values)
+                                Label {
+                                    required property int index
+                                    required property var modelData
+                                    width: index === 0 ? 120 : 160
+                                    text: modelData ?? "—"; color: Theme.fg; elide: Text.ElideRight
+                                    font.family: "monospace"; font.pixelSize: 12
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true; text: sessions.message; textFormat: Text.PlainText
+                color: sessions.failed ? Theme.danger : Theme.muted; elide: Text.ElideMiddle
+            }
         }
     }
 }

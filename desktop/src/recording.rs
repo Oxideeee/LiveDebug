@@ -216,6 +216,7 @@ const MAX_LOSSLESS_RAW_BYTES: usize = 1536 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Recording {
+    pub(crate) cache: crate::sessions::Cache,
     inspection: inspection::Session,
     quality: quality::Quality,
     rtt: crate::rtt::Session,
@@ -495,6 +496,7 @@ impl Recording {
             rtt_count: 0,
             rtt_last: None,
             releasing: None,
+            cache: Default::default(),
             inspection: Default::default(),
             quality: Default::default(),
             hex_cache: Default::default(),
@@ -615,6 +617,7 @@ impl Recording {
     }
 
     pub fn disconnect_in_place(&mut self) {
+        self.cache.finish();
         let _ = self.end_capture();
         self.rtt = Default::default();
         self.inspection = Default::default();
@@ -673,6 +676,7 @@ impl Recording {
         if let Some(s) = &self.stream {
             s.injector_channels(&[]);
         }
+        self.cache.finish();
         slot.replace(new_plan);
         self.swd_block_count = swd_blocks;
         if let Some(s) = self.stream.as_mut() {
@@ -714,6 +718,7 @@ impl Recording {
         Ok(self.names())
     }
     pub fn clear_samples(&mut self) {
+        self.cache.finish();
         self.quality =
             quality::Quality::from_baseline(self.stream.as_ref().map_or(0, |s| s.overflows()));
         self.ai_epoch = None;
@@ -1495,6 +1500,7 @@ impl Recording {
         };
         let reset = enabled && !stream.running && stream.error.is_empty();
         stream.set_running(enabled);
+        if !enabled { self.cache.finish(); }
         if reset {
             self.clear_samples();
             if let Some(file) = &mut self.capture {
@@ -1513,6 +1519,10 @@ impl Recording {
             match frame {
                 Ok((id, t, y, timing)) if stream.running && id == stream.generation => {
                     let missing = self.quality.live(t, timing, stream.hardware);
+                    let count = self.probe_count();
+                    self.cache.push(t, &y, missing, || {
+                        self.channels[..count].iter().map(|c| c.name.clone()).collect()
+                    });
                     if let Some(Err(e)) = self.capture.as_mut().map(|file| {
                         if file.rows > 0 {
                             file.skipped += missing;
@@ -1593,6 +1603,8 @@ impl Recording {
             stream.error = format!("CSV: {e}");
             self.capture = None;
         }
+        self.cache.tick();
+        if !stream.error.is_empty() { self.cache.finish(); }
         let err = stream.error.clone();
         self.stream = Some(stream);
         err
@@ -1650,6 +1662,7 @@ impl Recording {
             rtt_count: 0,
             rtt_last: None,
             releasing: None,
+            cache: Default::default(),
             inspection: Default::default(),
             quality: Default::default(),
             hex_cache: Default::default(),

@@ -156,7 +156,13 @@ ApplicationWindow {
             onTriggered: {
                 clock.project.syncReview()
                 ++clock.project.slowTick
-                if (clock.project.slowTick % 4 === 0) ++clock.project.statusTick
+                if (clock.project.slowTick % 4 === 0) {
+                    ++clock.project.statusTick
+                    if (typeof clock.project.recording.sessionWarning === "function") {
+                        const warn = clock.project.recording.sessionWarning()
+                        if (warn) clock.project.notify(warn, "warn")
+                    }
+                }
             }
         }
     }
@@ -689,6 +695,7 @@ ApplicationWindow {
                 )
                 root.recording.setPreferHss(payload.config.prefer_hss !== false)
             }
+            root.syncSessionCache()
         } catch (e) {}
     }
     Shortcut { sequence: "Ctrl+K"; onActivated: symbolPalette.open() }
@@ -734,6 +741,17 @@ ApplicationWindow {
             root.notify("已更新目标配置 · " + root.targetDevice + " · " + root.targetProbe + " (" + root.targetSpeedKhz + " kHz)")
         }
     }
+    function syncSessionCache() {
+        if (typeof root.recording.configureSessions !== "function") return
+        const cfg = Theme.config || {}
+        const label = (profile && profile.name ? String(profile.name) : "") || targetDevice || "LiveDebug"
+        root.recording.configureSessions(
+            cfg.session_enabled !== false,
+            Number(cfg.session_gb ?? 5),
+            Math.max(0, Math.round(Number(cfg.session_days ?? 30))),
+            label
+        )
+    }
     HistoryDialog {
         id: historyDialog
         quality: root.samplingQuality
@@ -744,6 +762,10 @@ ApplicationWindow {
             }
             root.seekTime(t)
         }
+        onReplaySession: path => {
+            if (!root.recording.replayCache(path)) root.notify("打开缓存回放失败")
+        }
+        onSessionSettingsChanged: root.syncSessionCache()
         onExportStatus: message => root.notify(message, message.includes("正在") ? "info" : undefined)
         parent: Overlay.overlay
         backend: root.recording

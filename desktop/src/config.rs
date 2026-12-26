@@ -192,6 +192,9 @@ pub fn default_config() -> Map<String, Value> {
     m.insert("wave_max_hz".into(), json!(1000));
     m.insert("exact_cache_s".into(), json!(300));
     m.insert("archive_compress".into(), json!(false));
+    m.insert("session_enabled".into(), json!(true));
+    m.insert("session_gb".into(), json!(5.0));
+    m.insert("session_days".into(), json!(30));
     m.insert("csv_mode".into(), json!("等间隔重采样 (Ozone)"));
     m.insert("csv_decimals".into(), json!(9));
     m.insert("auto_check_update".into(), json!(true));
