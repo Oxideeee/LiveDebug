@@ -196,13 +196,13 @@ ApplicationWindow {
         return targetProbe + ":" + address
     }
     function connectInPlaceNow(autoRun, resetAfter) {
+        if (releaseCheck.running || root.connected) return false
         const mode = targetMode()
         root.recording.setRetention(
             Number(Theme.config.exact_cache_s || 300),
             !!Theme.config.archive_compress
         )
         root.recording.setPreferHss(Theme.config.prefer_hss !== false)
-        if (root.connected) stopAiControl()
         appendLog("连接探针 · " + targetDevice + " · " + targetProbe + " · " + targetSpeedKhz + " kHz")
         const res = root.recording.connectInPlace(
             mode,
@@ -260,6 +260,29 @@ ApplicationWindow {
         root.notify("已连接 · " + tag + (root.collecting ? "" : "（点击 ▶ 运行 开始采集）"))
         return true
     }
+    Timer {
+        id: releaseCheck
+        interval: 100
+        repeat: true
+        property int ticks: 0
+        onTriggered: root.checkRelease()
+    }
+    function checkRelease() {
+        const status = recording.finishDisconnect()
+        if (status === "pending") {
+            if (!releaseCheck.running) {
+                releaseCheck.ticks = 0
+                releaseCheck.start()
+                root.notify("正在释放探针…", "info")
+            } else if (++releaseCheck.ticks === 20) {
+                root.notify("探针仍未响应，请检查 USB 和目标板连线。释放完成后可重新连接。", "warn")
+            }
+            return
+        }
+        releaseCheck.stop()
+        if (status) root.notify(status, "warn")
+        else root.notify("已断开")
+    }
     function disconnectInPlaceNow() {
         connectionCheck.stop()
         stopAiControl()
@@ -278,7 +301,7 @@ ApplicationWindow {
         root.cliDisconnected = true
         ++root.channelEpoch
         root.bumpAllTicks()
-        root.notify("已断开")
+        checkRelease()
     }
     function loadElfOnly(path) {
         if (!path) return false
@@ -851,6 +874,7 @@ ApplicationWindow {
         if (e.connection!==undefined) {
             inPlaceConnected=e.connection
             cliDisconnected=!e.connection
+            if (!e.connection) checkRelease()
             failure=""
             exitTimeMachine(true)
         }
@@ -2509,7 +2533,8 @@ ApplicationWindow {
                     compact: true
                     implicitHeight: 32
                     variant: root.connected ? "ok" : "primary"
-                    text: root.connected ? "断开" : "连接 ▾"
+                    enabled: !releaseCheck.running
+                    text: releaseCheck.running ? "释放中…" : root.connected ? "断开" : "连接 ▾"
                     onClicked: {
                         if (root.connected) {
                             root.disconnectInPlaceNow()

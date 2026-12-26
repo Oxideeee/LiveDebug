@@ -707,7 +707,17 @@ fn real_hardware_readonly_smoke() {
     );
     assert_eq!(got_hex.len(), 16, "async HUD hex cache must populate cleanly");
     live_rec.set_live_pace(5.0, false);
-    live_rec.disconnect_in_place();
+    let start = std::time::Instant::now();
+    live_rec.disconnect_from_ui();
+    let ui = start.elapsed();
+    assert!(!live_rec.live());
+    while live_rec.disconnect_pending() {
+        assert!(start.elapsed().as_secs() < 5, "J-Link did not close");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(live_rec.finish_disconnect(), "");
+    assert_eq!(ACTIVE_JLINK_SERIAL.load(Ordering::Relaxed), 0);
+    eprintln!("J-Link disconnect UI={ui:?}, released in {:?}", start.elapsed());
 }
 
 #[test]

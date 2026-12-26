@@ -133,7 +133,8 @@ mod ffi {
             adaptive_pace: bool,
             auto_run: bool,
         ) -> Result<Vec<String>>;
-        fn disconnect_in_place(&mut self);
+        fn disconnect_from_ui(&mut self);
+        fn finish_disconnect(&mut self) -> String;
         fn set_live_pace(&mut self, poll_ms: f64, adaptive_pace: bool);
         fn set_retention(&mut self, exact_cache_secs: f64, archive_compress: bool);
         fn update_live_watches(&mut self, project_json: &str) -> Result<Vec<String>>;

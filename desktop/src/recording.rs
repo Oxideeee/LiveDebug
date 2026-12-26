@@ -227,6 +227,7 @@ pub struct Recording {
     capture: Option<Capture>,
     trail_history: f64,
     stream: Option<crate::stream::Stream>,
+    releasing: Option<crate::stream::Release>,
     live_plan_slot: Option<std::sync::Arc<crate::jlink::PlanSlot>>,
     prefer_hss: bool,
     swd_block_count: u32,
@@ -487,6 +488,7 @@ impl Recording {
             ai_epoch: None,
             rtt_count: 0,
             rtt_last: None,
+            releasing: None,
             hex_cache: Default::default(),
             demo_stream: false,
             shared_t: Vec::new(),
@@ -509,6 +511,10 @@ impl Recording {
         adaptive_pace: bool,
         auto_run: bool,
     ) -> Result<Vec<String>, String> {
+        if self.disconnect_pending() {
+            return Err("正在释放上一次连接的探针".into());
+        }
+        self.releasing = None;
         // A shadow preview may already be running when the user clicks Attach.
         let ai_names = self.channels[self.probe_count()..self.channels.len() - self.rtt_count]
             .iter().map(|c| c.name.clone()).collect::<Vec<_>>();
@@ -577,6 +583,28 @@ impl Recording {
         }
         Ok(self.names())
     }
+    pub fn disconnect_pending(&self) -> bool {
+        self.releasing.as_ref().is_some_and(|r| r.pending())
+    }
+
+    pub fn finish_disconnect(&mut self) -> String {
+        if self.disconnect_pending() {
+            return "pending".into();
+        }
+        self.releasing
+            .take()
+            .and_then(|r| r.result().err())
+            .map(|e| format!("已断开，无法确认 MCU 恢复运行 · {e}"))
+            .unwrap_or_default()
+    }
+
+    pub fn disconnect_from_ui(&mut self) {
+        if self.is_hardware() {
+            self.releasing = self.stream.take().map(crate::stream::Stream::release_from_ui);
+        }
+        self.disconnect_in_place();
+    }
+
     pub fn disconnect_in_place(&mut self) {
         let _ = self.end_capture();
         self.rtt = Default::default();
@@ -587,9 +615,8 @@ impl Recording {
         self.stream = None;
         self.live_plan_slot = None;
         self.swd_block_count = 0;
-        if let Ok(mut cache) = self.hex_cache.lock() {
-            cache.clear();
-        }
+        // Late reads from the old worker can only populate its own cache.
+        self.hex_cache = Default::default();
         self.demo_stream = false;
         self.reset_shared_t();
         self.channels.clear();
@@ -1603,6 +1630,7 @@ impl Recording {
             ai_epoch: None,
             rtt_count: 0,
             rtt_last: None,
+            releasing: None,
             hex_cache: Default::default(),
             demo_stream: false,
             shared_t,
@@ -2016,6 +2044,40 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disconnect_isolates_late_hex_results_and_discards_queued_reads() {
+        use crate::stream::{ProbeOp, Stream};
+        use std::{sync::mpsc, time::Duration};
+        let (entered, reads) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let limit = Duration::from_secs(3);
+        let stream = Stream::hardware_paced_with_start(
+            |_| unreachable!(),
+            move |op| {
+                if let ProbeOp::ReadMemAsync { addr, done, .. } = op {
+                    entered.send(addr).unwrap();
+                    if addr == 0x2000_0000 {
+                        gate.recv_timeout(limit).unwrap();
+                    }
+                    done(Ok(vec![0xab]));
+                }
+            },
+            1.,
+            false,
+        );
+        let mut rec = Recording::streaming(vec![], stream);
+        let old = rec.hex_cache.clone();
+        rec.read_raw_hex(0x2000_0000, 1);
+        assert_eq!(reads.recv_timeout(limit).unwrap(), 0x2000_0000);
+        rec.read_raw_hex(0x2000_0001, 1);
+        rec.disconnect_from_ui();
+        assert_eq!(rec.finish_disconnect(), "pending");
+        release.send(()).unwrap();
+        assert_eq!(reads.recv_timeout(limit), Err(mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(old.lock().unwrap()[&(0x2000_0000, 1)].2, "AB");
+        assert!(rec.hex_cache.lock().unwrap().is_empty());
+    }
+
     fn export_csv(rec: &Recording, mode: &str, decimals: u32) -> String {
         let path = std::env::temp_dir().join(format!(
             "ld_csv_{}_{:?}.csv",

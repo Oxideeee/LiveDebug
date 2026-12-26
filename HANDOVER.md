@@ -984,3 +984,10 @@ desktop/src/ai_engine.rs 迁移安全影子计算引擎（const/sine/square/tria
 
 - Qt Quick 的 ListView 在替换 JS 数组模型时会重置滚动位置。HudCapsule 在换表前保存相对 originY 的偏移，按根监视项、层级和成员键定位点击行。子成员同时单独监视时，上方新增的行也要计入偏移。收起后按固定行高与间距限制滚动范围。
 - 在仓库根目录运行 `desktop/tests/run_hud.sh`（Qt 6 Quick Test，可设 `QMLTESTRUNNER`）。覆盖普通与 AI 胶囊、嵌套数组、重复成员、监视增删、底部收起及快速点击。旧版离屏烟测只验证子项存在，不能替代这里的像素位置断言。
+
+### v1.0.0 后续修复 · 探针失联后断开
+
+- 用户报告 J-Link 线松动后点击断开卡死。原调用路径在 Qt 主线程析构 Stream，可能同步等待恢复指令和采集线程退出。用本地模拟驱动阻塞 ReadMemEx、延迟 Close，旧版需等待驱动返回才显示新建菜单。
+- GUI 和 GUI 的 AI 控制入口统一调用 Recording::disconnect_from_ui。界面先解除会话绑定，旧读取仅能更新原会话缓存。采集线程收到关闭请求后放弃积压命令，清理注入器，若此前暂停成功则尝试恢复 MCU，再释放驱动。CLI 等同步调用仍保留原退出语义。
+- 界面每 100 ms 检查一次释放状态，约 2 秒仍未完成会提示检查连线。后台驱动返回前禁止重连，不在其他线程强制关闭 USB 句柄。若恢复失败，界面提示无法确认 MCU 运行状态。拔线时无法保证恢复命令送达。
+- 真机只读回归使用 HeavyEngineer_Gimbal.elf 与 STM32F407IG，命令为 `cargo test --locked --manifest-path desktop/Cargo.toml jlink::real_hardware_readonly_smoke -- --ignored --nocapture`。增加断开后界面状态及 J-Link 句柄释放检查。实际失联使用模拟驱动验证，真机不拔线、不写入、不复位。

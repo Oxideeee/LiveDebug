@@ -510,7 +510,7 @@ impl Runtime {
         if !self.allow {
             return Err("write_locked".into());
         }
-        if self.control_busy {
+        if self.control_busy || r.disconnect_pending() {
             return Err("probe busy".into());
         }
         let run = match action {
@@ -581,8 +581,7 @@ impl Runtime {
         }
         if action == "disconnect" {
             self.stop_all(r);
-            let old = std::mem::take(r);
-            io::submit(move || drop(old));
+            r.disconnect_from_ui();
             self.events.push_back(
                 json!({"connection":false,"channels":[],"running":false,"paused":false}),
             );

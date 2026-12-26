@@ -206,7 +206,8 @@ public:
         }
         return res;
     }
-    Q_INVOKABLE void disconnectInPlace() { data.disconnect_in_place(); }
+    Q_INVOKABLE void disconnectInPlace() { data.disconnect_from_ui(); }
+    Q_INVOKABLE QString finishDisconnect() { return text(data.finish_disconnect()); }
     Q_INVOKABLE void setLivePace(double pollMs, bool adaptivePace) { data.set_live_pace(pollMs, adaptivePace); }
     Q_INVOKABLE void setRetention(double exactCacheSecs, bool archiveCompress) { data.set_retention(exactCacheSecs, archiveCompress); }
     Q_INVOKABLE QVariantMap updateLiveWatches(const QString &projectJson) {

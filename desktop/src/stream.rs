@@ -54,6 +54,31 @@ enum Command {
     ClearInjectors(Option<Box<dyn FnOnce() + Send>>),
     Op(ProbeOp),
 }
+
+// A GUI disconnect must not wait for a driver call, even when the command
+// queue is full of stale reads. Only a confirmed pause needs a final resume.
+struct Shutdown {
+    resume: Option<Sender<Result<(), String>>>,
+}
+
+pub(crate) struct Release {
+    worker: JoinHandle<()>,
+    resume: Option<Receiver<Result<(), String>>>,
+}
+
+impl Release {
+    pub fn pending(&self) -> bool {
+        !self.worker.is_finished()
+    }
+
+    pub fn result(self) -> Result<(), String> {
+        match self.resume {
+            Some(rx) => rx.try_recv().map_err(|_| "未收到恢复响应".to_owned())?,
+            None => Ok(()),
+        }
+    }
+}
+
 pub struct Stream {
     pub(crate) startup: Option<crate::probes::Startup>,
     pub frames: Receiver<Frame>,
@@ -61,6 +86,7 @@ pub struct Stream {
     hss: std::sync::Arc<std::sync::atomic::AtomicBool>,
     commands: std::sync::Arc<Sender<Command>>,
     worker: Option<JoinHandle<()>>,
+    shutdown: std::sync::Arc<std::sync::OnceLock<Shutdown>>,
     pub generation: u64,
     pub running: bool,
     pub paused: bool,
@@ -287,6 +313,8 @@ impl Stream {
     ) -> Self {
         let hss = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let active = hss.clone();
+        let shutdown = std::sync::Arc::new(std::sync::OnceLock::<Shutdown>::new());
+        let closing = shutdown.clone();
         let (commands, control) = mpsc::channel::<Command>();
         let (tx, frames) = mpsc::sync_channel(16384);
         let worker = thread::spawn(move || {
@@ -307,7 +335,7 @@ impl Stream {
             let mut paused_at: Option<Instant> = None;
             let mut paused_total = Duration::ZERO;
             let mut start = Instant::now();
-            'outer: loop {
+            'outer: while closing.get().is_none() {
                 // A command also wakes long polling waits and empty HSS reads.
                 let poll_wait =
                     (generation != 0).then(|| poll_due.saturating_duration_since(Instant::now()));
@@ -328,6 +356,9 @@ impl Stream {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
                 while let Some(cmd) = next.take().or_else(|| control.try_recv().ok()) {
+                    if closing.get().is_some() {
+                        break 'outer;
+                    }
                     if matches!(
                         cmd,
                         Command::Run(_)
@@ -419,6 +450,9 @@ impl Stream {
                         }
                     }
                 }
+                if closing.get().is_some() {
+                    break;
+                }
                 writes.run(&mut sampler);
                 if generation == 0 || paused || Instant::now() < poll_due {
                     continue;
@@ -434,6 +468,9 @@ impl Stream {
                         }
                         Err(_) => break 'outer,
                     }
+                }
+                if closing.get().is_some() {
+                    break;
                 }
                 let iter_start = Instant::now();
                 let t = start.elapsed().saturating_sub(paused_total).as_secs_f64();
@@ -472,6 +509,9 @@ impl Stream {
                 }
             }
             writes.clear(&mut sampler);
+            if let Some(reply) = closing.get().and_then(|s| s.resume.as_ref()) {
+                sampler.op(ProbeOp::Resume { reply: reply.clone() });
+            }
         });
         Self {
             startup: None,
@@ -480,6 +520,7 @@ impl Stream {
             hss,
             commands: commands.into(),
             worker: Some(worker),
+            shutdown,
             generation: 1,
             running: start_running,
             paused: false,
@@ -640,9 +681,29 @@ impl Stream {
         rx.recv_timeout(Duration::from_secs(2))
             .map_err(|_| "probe core-reg read timeout".to_owned())?
     }
+
+    pub(crate) fn release_from_ui(mut self) -> Release {
+        let (resume, result) = if self.paused {
+            let (tx, rx) = mpsc::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let _ = self.shutdown.set(Shutdown { resume });
+        self.startup.take();
+        // Wake paused/idle workers. Dropping frames also frees blocked sends.
+        let _ = self.commands.send(Command::WakeInjectors);
+        Release {
+            worker: self.worker.take().expect("live stream owns its worker"),
+            resume: result,
+        }
+    }
 }
 impl Drop for Stream {
     fn drop(&mut self) {
+        if self.worker.is_none() {
+            return; // The worker owns cleanup after a GUI disconnect.
+        }
         let _ = self.commands.send(Command::ClearInjectors(None));
         self.startup.take(); // Cancel pending managed server launches before joining.
         // If MCU was halted by pause, resume cleanly before releasing probe (HANDOVER §2.3).
