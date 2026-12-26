@@ -8,6 +8,7 @@ import QtQuick.Dialogs as Dialogs
 ApplicationWindow {
     id: root
     required property QtObject recording
+    required property bool smokeMode
     required property list<string> channels
     property var dynamicChannels: null
     readonly property var activeChannels: dynamicChannels !== null ? dynamicChannels : Array.from(channels)
@@ -620,8 +621,23 @@ ApplicationWindow {
         projectJson: root.buildLiveProjectJson()
         onToast: msg => root.notice = msg
     }
+    Timer {
+        interval: 2500
+        running: !root.smokeMode
+        onTriggered: {
+            if (Theme.config.auto_check_update !== false && !settingsDialog.checkedOnce)
+                settingsDialog.checkForUpdates(false)
+        }
+    }
+    UpdateDialog {
+        id: updateDialog
+        parent: Overlay.overlay
+        backend: root.recording
+    }
     SettingsDialog {
         id: settingsDialog
+        updatesEnabled: !root.smokeMode
+        onUpdateAvailable: info => updateDialog.showUpdate(info)
         parent: Overlay.overlay
         backend: root.recording
         onConfigApplied: cfg => {

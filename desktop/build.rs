@@ -31,6 +31,7 @@ fn main() {
         "src/HistoryDialog.qml",
         "src/TopSnapBar.qml",
         "src/SettingsDialog.qml",
+        "src/UpdateDialog.qml",
         "src/HudCapsule.qml",
         "src/SymbolPaletteDialog.qml",
         "src/OpenProject.qml",

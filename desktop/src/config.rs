@@ -180,6 +180,7 @@ pub fn default_config() -> Map<String, Value> {
     m.insert("csv_mode".into(), json!("等间隔重采样 (Ozone)"));
     m.insert("csv_decimals".into(), json!(9));
     m.insert("auto_check_update".into(), json!(true));
+    m.insert("skipped_update_version".into(), json!(""));
     m.insert("workspace_presets".into(), json!({}));
     m.insert("hud_x".into(), json!(16));
     m.insert("hud_y".into(), json!(44));
@@ -473,6 +474,8 @@ mod tests {
         let path = dir.join("quick_config.json");
         let initial = load_from(&path);
         assert_eq!(initial["config"]["theme_id"], "dark");
+        assert_eq!(initial["config"]["skipped_update_version"], "");
+        save_to(&path, r#"{"skipped_update_version":"v2.0.0"}"#).unwrap();
         let saved = save_to(
             &path,
             r#"{"theme_id":"cyber","bg_win_opacity":0.85,"animations":false}"#,
@@ -484,6 +487,7 @@ mod tests {
 
         let reloaded = load_from(&path);
         assert_eq!(reloaded["config"]["theme_id"], "cyber");
+        assert_eq!(reloaded["config"]["skipped_update_version"], "v2.0.0");
         assert_eq!(reloaded["config"]["default_speed_khz"], 4000);
 
         // Verify directory listing and text export helper used by ThemedFileDialog / FaultDialog

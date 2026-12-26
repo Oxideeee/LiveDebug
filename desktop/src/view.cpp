@@ -105,6 +105,12 @@ public:
     Q_INVOKABLE QString appVersionInfo() const {
         return text(version_summary_json());
     }
+    Q_INVOKABLE QString startUpdateCheck(bool manual, const QString &skippedVersion) const {
+        return text(start_update_check(manual, skippedVersion.toStdString()));
+    }
+    Q_INVOKABLE QString pollUpdateCheck() const { return text(poll_update_check()); }
+    Q_INVOKABLE QString startUpdateApply() const { return text(start_update_apply()); }
+    Q_INVOKABLE QString pollUpdateApply() const { return text(poll_update_apply()); }
     Q_INVOKABLE QString loadUiConfig() const {
         return text(load_ui_config());
     }
@@ -538,6 +544,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TopSnapBar.qml")), "LiveDebug", 1, 0, "TopSnapBar");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SettingsDialog.qml")), "LiveDebug", 1, 0, "SettingsDialog");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/UpdateDialog.qml")), "LiveDebug", 1, 0, "UpdateDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HudCapsule.qml")), "LiveDebug", 1, 0, "HudCapsule");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SymbolPaletteDialog.qml")), "LiveDebug", 1, 0, "SymbolPaletteDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/RecordButton.qml")), "LiveDebug", 1, 0, "RecordButton");
@@ -687,7 +694,7 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     });
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"recording",QVariant::fromValue<QObject *>(&recording)},
-                                 {"channels",channels},{"writer", QVariant::fromValue<QObject *>(&writer)}, {"snapshot", QString::fromUtf8(json.data(), json.size())}});
+                                 {"channels",channels},{"smokeMode",smoke},{"writer", QVariant::fromValue<QObject *>(&writer)}, {"snapshot", QString::fromUtf8(json.data(), json.size())}});
     engine.loadData(QByteArray(source.data(), source.size()));
     if (engine.rootObjects().isEmpty()) return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

@@ -49,6 +49,35 @@ Dialog {
     property bool draftAutoCheckUpdate: Theme.config.auto_check_update !== false
     property bool syncingRate: false
     property string updateHint: ""
+    property bool updatesEnabled: true
+    property bool checkedOnce: false
+    signal updateAvailable(var info)
+
+    function checkForUpdates(manual) {
+        if (!updatesEnabled || checkPoll.running) return
+        checkedOnce = true
+        if (manual) updateHint = ""
+        handleCheck(JSON.parse(backend.startUpdateCheck(manual, Theme.config.skipped_update_version || "")))
+    }
+
+    function handleCheck(info) {
+        checkPoll.running = info.state === "running"
+        if (checkPoll.running) return
+        if (info.state === "error") {
+            if (info.manual) updateHint = "检查更新失败：" + info.error
+        } else if (info.has_update && !info.skipped) {
+            updateAvailable(info)
+        } else if (info.manual) {
+            updateHint = "当前已是最新版本 v" + info.current
+        }
+    }
+
+    Timer {
+        id: checkPoll
+        repeat: true
+        interval: 100
+        onTriggered: dlg.handleCheck(JSON.parse(dlg.backend.pollUpdateCheck()))
+    }
 
     readonly property var fontChoices: [
         "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC",
@@ -491,17 +520,17 @@ Dialog {
                         Label { Layout.preferredWidth: 92; text: "版本更新"; color: Theme.muted; font.pixelSize: 12 }
                         ThemedCheckBox { Layout.fillWidth: true; text: "启动时自动检查最新版本"; checked: dlg.draftAutoCheckUpdate; onToggled: dlg.draftAutoCheckUpdate = checked }
                         PillButton {
-                            compact: true; variant: "ghost"; text: "立即检查更新"
-                            onClicked: {
-                                try {
-                                    const info = JSON.parse(dlg.backend.appVersionInfo())
-                                    dlg.updateHint = "当前版本 v" + (info.current || "0.1.0")
-                                } catch (e) { dlg.updateHint = "已是最新版本" }
-                            }
+                            compact: true; variant: "ghost"
+                            enabled: dlg.updatesEnabled && !checkPoll.running
+                            text: checkPoll.running ? "正在检查更新…" : "立即检查更新"
+                            onClicked: dlg.checkForUpdates(true)
                         }
                     }
                     Label {
                         visible: dlg.updateHint.length > 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
                         text: dlg.updateHint
                         color: Theme.accent
                         font.pixelSize: 11

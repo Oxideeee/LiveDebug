@@ -37,7 +37,9 @@ mod stream;
 mod svd;
 use svd::{demo_registers, discover_svds, load_svd};
 mod updater;
-use updater::version_summary_json;
+use updater::{
+    poll_update_apply, poll_update_check, start_update_apply, start_update_check, version_summary_json,
+};
 #[path = "../../native/src/symbols.rs"]
 mod symbols;
 mod watch;
@@ -75,6 +77,10 @@ mod ffi {
         fn diagnose_demo(source: &str, elf_raw: &str, device: &str, scenario: &str) -> String;
         fn discover_probes() -> String;
         fn version_summary_json() -> String;
+        fn start_update_check(manual: bool, skipped_version: &str) -> String;
+        fn poll_update_check() -> String;
+        fn start_update_apply() -> String;
+        fn poll_update_apply() -> String;
         fn load_ui_config() -> String;
         fn save_ui_config(patch_json: &str) -> Result<String>;
         fn reset_ui_config() -> Result<String>;
