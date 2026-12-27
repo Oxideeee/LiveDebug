@@ -8,6 +8,7 @@ Canvas {
     required property bool normalized
     required property bool annotations
     clip: true
+    antialiasing: true
     onRowsChanged: requestPaint()
     onSelectedChanged: requestPaint()
     onNormalizedChanged: requestPaint()
@@ -85,15 +86,17 @@ Canvas {
             }
             for (const col of [1, 2]) {
                 ctx.setLineDash(col === 1 ? [5, 5] : []);
+                ctx.globalAlpha = col === 1 ? 0.4 : 1;
                 ctx.lineWidth = col === 2 && e === selected ? 2 : 1;
                 ctx.beginPath();
                 e.points.forEach((p, j) => {
-                    if (j)
+                    if (j && (!e.plotPeriod || p[0] - e.points[j-1][0] <= 3*e.plotPeriod))
                         ctx.lineTo(x(p[0]), y(p[col]));
                     else
                         ctx.moveTo(x(p[0]), y(p[col]));
                 });
                 ctx.stroke();
+                ctx.globalAlpha = 1;
             }
         });
     }

@@ -27,9 +27,13 @@ Item {
         name:"Response"
         when:windowShown
         function test_tuning() {
-            const row={name:"kp",min:0,max:10,step:0.1,delta:1,hz:5}
+            const row={name:"kp",min:0,max:10,step:0.1,delta:1,hz:1000}
             tune.configure("PID",[row])
             verify(!tune.unlocked)
+            compare(tune.rows[0].hz,1000)
+            let rejected=false
+            try{tune.configure("PID",[Object.assign({},row,{hz:1001})])}catch(e){rejected=true}
+            verify(rejected)
             tune.load({kp:{value:5}})
             compare(tune.drafts.kp,5)
             verify(!tune.unlocked)

@@ -98,8 +98,7 @@ Item {
         const req = Object.assign({}, config, {
             target: project.names.indexOf(config.target),
             feedback: project.names.indexOf(config.feedback),
-            output: project.names.indexOf(config.output),
-            maxPoints: 800
+            output: project.names.indexOf(config.output)
         });
         if (req.target < 0 || req.feedback < 0 || (config.output && req.output < 0))
             throw Error("请先配置有效采样通道");
@@ -137,7 +136,12 @@ Item {
                 };
             }
         let count = 0;
-        experiments = [e].concat(experiments).filter(x => x.pinned || ++count <= 50);
+        // Automatic captures replace the previous live trace. Keep explicitly
+        // selected comparisons and the baseline visible.
+        const older = auto ? experiments.map(x => x.autoTrace && x.id !== baseId
+            ? Object.assign({}, x, {shown:false,autoTrace:false}) : x) : experiments;
+        e.autoTrace = auto;
+        experiments = [e].concat(older).filter(x => x.pinned || ++count <= 50);
         chosen = e.id;
         if (!reference)
             baseId = 0;
@@ -146,6 +150,7 @@ Item {
         return e;
     }
     function edit(id, patch) {
+        if (patch.shown !== undefined) patch.autoTrace = false;
         let count = 0;
         experiments = experiments.map(e => e.id === id ? Object.assign({}, e, patch) : e).filter(e => e.pinned || ++count <= 50);
         if (!reference)
@@ -333,6 +338,11 @@ Item {
                         font.bold: true
                     }
                     Caption {
+                        visible: !!view.selected?.plotHz
+                        text: visible ? "源 " + Math.round(view.selected.sourceHz) + " Hz  ·  曲线 " + Math.round(view.selected.plotHz) + " Hz" : ""
+                        color: Theme.muted
+                    }
+                    Caption {
                         text: !view.selected ? "" : (view.selected.gaps ? "有丢帧  " : "") + (view.selected.truncated ? "已截断  " : !view.selected.complete ? "后窗不足  " : view.selected.archived ? "压缩历史  " : "") + (view.selected.settled ? "已稳定" : "未稳定")
                         color: Theme.warn
                     }
@@ -450,7 +460,10 @@ Item {
                         Layout.fillWidth: true
                         variant: "ghost"
                         text: (modelData.pinned ? "★ " : "") + modelData.label + "   " + view.fmt(modelData.from) + " → " + view.fmt(modelData.to) + "     " + ["rise", "overshoot", "settling", "error"].map(k => view.fmt(modelData.metrics[k])).join("    /    ") + "    " + Object.keys(modelData.params).map(n => n + "=" + view.fmt(modelData.params[n].value)).join("  ") + "    " + modelData.note
-                        onClicked: view.chosen = modelData.id
+                        onClicked: {
+                            view.chosen = modelData.id;
+                            if (!modelData.shown) view.edit(modelData.id, {shown:true});
+                        }
                     }
                     Btn {
                         text: modelData.pinned ? "取消固定" : "固定"

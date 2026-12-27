@@ -257,7 +257,7 @@
 
 ## 4. 现行模块与开发记录
 
-- **调参和实验**。TuningPanel.qml 保存白名单配置，解锁和草稿仅限会话。recording/tuning.rs 通过弱引用 MemoryPort 在后台串行读、写和核对，急停取消未发送项。ResponseView.qml 独立扫描目标边沿，recording/response.rs 用采样时间计算指标并保留最多 800 点供 ExperimentPlot.qml 叠加。实验和配置随工程保存，不改变原始会话。调参组的快照是触发时刻的采样值，不代表写入确认。桌面 MCP 新增 7 项，见双语 README。
+- **调参和实验**。TuningPanel.qml 保存白名单配置，解锁和草稿仅限会话。recording/tuning.rs 通过弱引用 MemoryPort 在后台串行读、写和核对，急停取消未发送项。ResponseView.qml 独立扫描目标边沿，recording/response.rs 用采样时间计算指标，按 1 ms 取真实反馈点供 ExperimentPlot.qml 叠加，不填补缺口。调参写入频率可设至 1000 Hz，逐笔异步读回仍会限制实际吞吐。实验和配置随工程保存，不改变原始会话。调参组的快照是触发时刻的采样值，不代表写入确认。桌面 MCP 新增 7 项，见双语 README。
 
 
 | 从哪里接手 | 主线入口 | 实现与验证过程 |
@@ -287,7 +287,7 @@
 
 ## 6. 验证基线与待补项
 
-- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#36、#52、#65、#66、#69 和 #98、#99 首批能力，Rust 默认测试 179 项通过、13 项忽略。Qt Quick 57 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
+- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#36、#52、#65、#66、#69 和 #98、#99 首批能力，Rust 默认测试 180 项通过、13 项忽略。Qt Quick 57 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
 - [发布实测](开发日志/2026-12-26.md#release)覆盖 STM32F407IG 与 J-Link、Horco CMSIS-DAP、ST-LINK/V2 的读写、注入、急停、停核、恢复和复位。历史操作记录不授予后续真机写入权限。
 - **待补测**。高性能 J-Link HSS、ST-LINK/V3、probe-rs 直连和 pyOCD 高速长采。既有 Gimbal 固件缺少 RTT 控制块，扫描未找到的处理已验证，真实双向 RTT 数据流仍缺验证。
 - **分发**。Linux x86_64 发行包已验证。Windows、macOS 实体机打包与安装、托管 CI 仍待验证。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。

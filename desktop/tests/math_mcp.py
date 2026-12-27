@@ -58,7 +58,7 @@ void step(const Input& in,Output& out,double dt){
     assert tool("run_algorithm", id="pid", action="status")["active"]
     tool("run_algorithm", id="pid", action="stop")
     assert not tool("get_state")["math"]
-    rows = [dict(name="uwTick", min=0, max=100000, step=1, delta=10, hz=5)]
+    rows = [dict(name="uwTick", min=0, max=100000, step=1, delta=10, hz=1000)]
     groups = tool("manage_tuning", action="create", title="PID", rows=rows)["groups"]
     assert not groups[0]["unlocked"]
     tool("apply_tuning", False, group=1, values={"uwTick": 1})
@@ -73,6 +73,8 @@ void step(const Input& in,Output& out,double dt){
     tool("manage_response", action="stop", window=window)
     history = tool("manage_experiments", window=window)["experiments"]
     assert history, tool("manage_response", window=window)
+    assert sum(e["shown"] for e in history) == 1
+    assert history[0]["plotHz"] > 0 and history[0]["sourceHz"] > 0
     sample = tool("analyze_response", window=window, trigger=history[0]["trigger"])
     assert sample["points"] and sample["params"]["uwTick"]["state"] == "采样"
     tool("manage_experiments", action="edit", id=sample["id"], pinned=True, offset=0.1)

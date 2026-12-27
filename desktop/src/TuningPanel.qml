@@ -102,7 +102,7 @@ GlassPanel {
         const seen = new Set();
         const next = list.map(r => {
             const w = resolve(r.name);
-            if (![0, 1, 2].includes(r.mode ?? 0) || ![0, 1, 2].includes(r.kind ?? 0) || seen.has(r.name) || !["min", "max", "step", "delta", "hz"].every(k => Number.isFinite(r[k])) || !(r.min < r.max && r.step > 0 && r.delta > 0 && r.hz > 0 && r.hz <= 50))
+            if (![0, 1, 2].includes(r.mode ?? 0) || ![0, 1, 2].includes(r.kind ?? 0) || seen.has(r.name) || !["min", "max", "step", "delta", "hz"].every(k => Number.isFinite(r[k])) || !(r.min < r.max && r.step > 0 && r.delta > 0 && r.hz > 0 && r.hz <= 1000))
                 throw Error("请检查重复项、范围、步进和频率");
             seen.add(r.name);
             return {
@@ -212,7 +212,7 @@ GlassPanel {
     property real lastMove: 0
     Timer {
         running: panel.pending
-        interval: 40
+        interval: 1
         repeat: true
         onTriggered: {
             const out = JSON.parse(project.recording.tune(JSON.stringify({
@@ -562,8 +562,8 @@ GlassPanel {
                     onClicked: {
                         try {
                             const d = settings.draft;
-                            if (!["min", "max", "step", "delta", "hz"].every(k => Number.isFinite(d[k])) || !(d.min < d.max && d.step > 0 && d.delta > 0 && d.hz > 0 && d.hz <= 50))
-                                throw Error("范围或步进无效，频率应在 0 至 50 Hz 之间");
+                            if (!["min", "max", "step", "delta", "hz"].every(k => Number.isFinite(d[k])) || !(d.min < d.max && d.step > 0 && d.delta > 0 && d.hz > 0 && d.hz <= 1000))
+                                throw Error("范围或步进无效，频率应在 0（不含）至 1000 Hz 之间");
                             if (!panel.rows.some(r => r.name === d.name))
                                 project.ensureSampledWatch(settings.source, settings.dtype);
                             panel.configure(panel.title, panel.rows.filter(r => r.name !== d.name).concat([d]));

@@ -1265,7 +1265,7 @@
     "name": "ld_manage_tuning",
     "aliases": [],
     "permission": "ui",
-    "description": "调参胶囊。配置后须在界面解锁。rows 为标量参数白名单。 仅支持已加入采样的标量，必须指定 name、min、max、step、delta（单次最大变化）、hz（最高 50），kind 0 滑条 1 步进 2 开关，mode 0 手动 1 松手 2 实时。",
+    "description": "调参胶囊。配置后须在界面解锁。rows 为标量参数白名单。 仅支持已加入采样的标量，必须指定 name、min、max、step、delta（单次最大变化）、hz（最高 1000），kind 0 滑条 1 步进 2 开关，mode 0 手动 1 松手 2 实时。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1321,7 +1321,9 @@
                 "type": "number"
               },
               "hz": {
-                "type": "number"
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000
               },
               "mode": {
                 "type": "number"

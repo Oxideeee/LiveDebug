@@ -128,7 +128,7 @@ impl Recording {
         let limit = number("limit", 0.)?;
         let threshold = number("threshold", 0.)?;
         let band = number("band", 0.02)?;
-        let max = number("maxPoints", 800.)?.clamp(8., 10000.) as usize;
+        let max = number("maxPoints", 120_002.)?.clamp(8., 120_002.) as usize;
         let manual = !q["start"].is_null() || !q["end"].is_null();
         let right = number("end", self.end)?.min(self.end);
         let after = number("after", self.start)?;
@@ -217,10 +217,12 @@ impl Recording {
         if !complete {
             metrics["settling"] = Value::Null;
         }
+        let points = plot_samples(&rows, dt, max);
+        let plot_hz = (points.len() - 1) as f64 / (points.last().unwrap().0 - points[0].0);
         Ok(
             json!({"ok":true,"trigger":t,"start":t+rows[0].0,"end":t+last,"from":from,"to":to,
             "complete":complete,"truncated":truncated,"settled":!metrics["settling"].is_null(),
-            "gaps":gaps,"metrics":metrics,"points":decimate(&rows,max),
+            "gaps":gaps,"metrics":metrics,"points":points,"sourceHz":1./dt,"plotHz":plot_hz,"plotPeriod":dt.max(0.001),
             "archived":start<self.archive_end()}),
         )
     }
@@ -302,6 +304,32 @@ fn measure(
     )
 }
 
+// One real feedback sample per millisecond, aligned to the trigger. Keep
+// hardware timestamps and gaps. Do not fabricate data on slower recordings.
+fn plot_samples(rows: &[Row], dt: f64, max: usize) -> Vec<Row> {
+    if dt >= 0.001 - 1e-12 {
+        return decimate(rows, max);
+    }
+    let mut previous = None;
+    let mut points = Vec::with_capacity(rows.len().min(max));
+    for &row in rows {
+        let bucket = (row.0.mul_add(1000., 1e-7)).floor();
+        if previous != Some(bucket) {
+            points.push(row);
+            previous = Some(bucket);
+        }
+    }
+    // Very short captures must still have a drawable start and end.
+    if points.len() < 2 {
+        return rows.to_vec();
+    }
+    if points.len() > max {
+        decimate(&points, max)
+    } else {
+        points
+    }
+}
+
 // Preserve both sides of the trigger and feedback extrema in each bucket.
 fn decimate(rows: &[Row], max: usize) -> Vec<Row> {
     if rows.len() <= max {
@@ -344,6 +372,33 @@ fn decimate(rows: &[Row], max: usize) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plot_uses_real_samples_at_one_khz_without_filling_gaps() {
+        let rows: Vec<Row> = (-1000..=6000)
+            .map(|i| {
+                (
+                    i as f64 / 2000.,
+                    if i < 0 { 0. } else { 1. },
+                    i as f64,
+                    None,
+                )
+            })
+            .collect();
+        let points = plot_samples(&rows, 0.0005, 120_002);
+        assert_eq!(points.len(), 3501);
+        assert_eq!(points[500], rows[1000]);
+        assert!(points
+            .windows(2)
+            .all(|w| (w[1].0 - w[0].0 - 0.001).abs() < 1e-10));
+        let sparse: Vec<Row> = rows.iter().step_by(4).copied().collect();
+        assert_eq!(plot_samples(&sparse, 0.002, 120_002), sparse);
+        let gap: Vec<Row> = rows
+            .into_iter()
+            .filter(|r| r.0 <= 0. || r.0 >= 1.)
+            .collect();
+        assert_eq!(plot_samples(&gap, 0.0005, 120_002)[501].0, 1.);
+    }
 
     fn recording() -> Recording {
         let mut csv = String::from("Index,Time,x,y,u\n");

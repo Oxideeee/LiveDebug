@@ -74,7 +74,7 @@ fn prepare(r: &Value, rollback: bool) -> Result<Change, String> {
         num("hz")?,
     );
     let k = (v - lo) / step;
-    if !(lo < hi && v >= lo && v <= hi && step > 0. && max_delta > 0. && hz > 0. && hz <= 50.)
+    if !(lo < hi && v >= lo && v <= hi && step > 0. && max_delta > 0. && hz > 0. && hz <= 1000.)
         || (!rollback && (!k.is_finite() || (k - k.round()).abs() > 1e-6))
     {
         return Err(format!("{name} 超出范围、步进或频率限制"));
@@ -222,11 +222,15 @@ mod tests {
     }
     #[test]
     fn bounds_and_width() {
+        let mut allowed = row();
+        allowed["hz"] = json!(1000);
+        assert_eq!(prepare(&allowed, false).unwrap().hz, 1000.);
         for (key, v) in [
             ("addr", 1.),
             ("size", 2.),
             ("value", 2.25),
-            ("hz", 51.),
+            ("hz", 1001.),
+            ("hz", 0.),
             ("value", 11.),
         ] {
             let mut r = row();
