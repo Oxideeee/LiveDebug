@@ -29,6 +29,8 @@ Popup {
         ["高通","highpass(A,10)"], ["均值","mean(A,0.1)"], ["有效值","rms(A,0.1)"],
         ["标准差","std(A,0.1)"], ["峰峰值","peak_to_peak(A,0.1)"], ["延迟","delay(A,0.1)"]
     ]
+    property bool custom: true
+    readonly property int templateIndex: templates.findIndex(t => t[1] === channel?.expr)
     property var channels: []
     property var trigger: defaults
     property int selected: -1
@@ -54,6 +56,7 @@ Popup {
     function select(index, isTrigger) {
         selected = index
         triggering = isTrigger
+        custom = templateIndex < 0
         clearStatus()
         scroll.contentItem.contentY = 0
     }
@@ -64,9 +67,10 @@ Popup {
             expr:"A", inputs:(seeds || []).slice(), visible:true}])
         select(channels.length - 1, false)
     }
-    property bool standalone: false
-    function editMath(name, seeds, independent=false) {
-        standalone = independent
+    signal created()
+    property bool creating: false
+    function editMath(name, seeds) {
+        creating = !name
         open()
         if (!name) addChannel(seeds)
         else {
@@ -75,7 +79,7 @@ Popup {
         }
     }
     function editTrigger(source) {
-        standalone = false
+        creating = false
         open()
         select(selected, true)
         if (source) {
@@ -104,6 +108,7 @@ Popup {
     function handleDrag(stage, pos, name, release) {
         if (!visible || !contentItem.contains(contentItem.mapFromItem(stage, pos.x, pos.y))) return false
         if (release) {
+            if (!sources.includes(name)) { error = "请选择可用的同步输入"; return true }
             if (!editor) addChannel([name])
             else if (!formula) update("source", name)
             else if (!editor.inputs.includes(name)) toggleInput(name)
@@ -120,11 +125,24 @@ Popup {
             }
             t[key] = Number(t[key])
         }
-        const config = {math:channels, trigger:t}
+        const current = project.analysisConfig || {}
+        const config = triggering ? {math:current.math || [], trigger:t}
+                                  : {math:channels, trigger:Object.assign({},defaults,current.trigger)}
+        if (!triggering && !creating && channel) {
+            const before = current.math?.[selected]?.name
+            if (before && before !== channel.name) {
+                const rename = name => name === before ? channel.name : name
+                config.trigger.source = rename(config.trigger.source)
+                config.trigger.inputs = config.trigger.inputs.map(rename)
+            }
+        }
         if (isPreview) preview = project.previewAnalysis(config, channel.name)
         else {
-            error = project.applyAnalysis(config, false, !standalone)
-            if (!error) close()
+            error = project.applyAnalysis(config)
+            if (!error) {
+                if (creating) created()
+                close()
+            }
         }
     }
 
@@ -158,23 +176,14 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 14
         RowLayout {
-            PillButton {
-                text: "数学通道"
-                highlighted: !dlg.triggering
-                onClicked: dlg.select(dlg.selected, false)
-            }
-            PillButton {
-                text: "触发"
-                highlighted: dlg.triggering
-                onClicked: dlg.select(dlg.selected, true)
+            Label {
+                text: dlg.triggering ? "触发设置" : "F(x)  ·  变量设置"
+                color: Theme.fg
+                font.bold: true
+                font.pixelSize: 16
             }
             Item { Layout.fillWidth: true }
-            PillButton {
-                objectName: "add"
-                visible: !dlg.triggering
-                text: "＋ 新建"
-                onClicked: dlg.addChannel([])
-            }
+            Caption { text: dlg.triggering ? "" : (dlg.creating ? "新增变量" : "编辑变量") }
         }
         ScrollView {
             id: scroll
@@ -195,25 +204,11 @@ Popup {
                 }
                 RowLayout {
                     visible: !dlg.triggering && !!dlg.channel
-                    ThemedComboBox {
-                        objectName: "channel"
-                        Layout.fillWidth: true
-                        model: dlg.channels.map(c => c.name)
-                        currentIndex: dlg.selected
-                        onActivated: i => dlg.select(i, false)
-                    }
+                    Caption { text: "名称与单位"; Layout.fillWidth: true }
                     ThemedCheckBox {
                         text: "显示"
                         checked: !!dlg.channel?.visible
                         onToggled: dlg.update("visible", checked)
-                    }
-                    PillButton {
-                        objectName: "remove"
-                        text: "删除"; variant: "danger"; compact: true
-                        onClicked: {
-                            dlg.channels = dlg.channels.filter((c,i) => i !== dlg.selected)
-                            dlg.select(Math.min(dlg.selected, dlg.channels.length - 1), false)
-                        }
                     }
                 }
                 RowLayout {
@@ -286,7 +281,7 @@ Popup {
                         Item { Layout.fillWidth: true }
                         PillButton {
                             objectName: "inputs"
-                            text: "选择变量"; compact: true
+                            text: "＋ 添加输入"; compact: true
                             onClicked: choices.open()
                             Popup {
                                 id: choices
@@ -339,18 +334,55 @@ Popup {
                         }
                     }
                     RowLayout {
-                        Caption { text: dlg.triggering ? "触发条件" : "公式" }
+                        Caption { text: dlg.triggering ? "触发条件" : "计算方式" }
                         Item { Layout.fillWidth: true }
                         ThemedComboBox {
+                            id: method
                             objectName: "template"
                             visible: !dlg.triggering
-                            Layout.preferredWidth: 138
-                            model: dlg.templates.map(t => t[0])
-                            displayText: "插入模板"
-                            onActivated: i => dlg.update("expr", dlg.templates[i][1])
+                            Layout.preferredWidth: 176
+                            model: dlg.templates.map(t => "模板 · " + t[0]).concat(["自定义代码"])
+                            currentIndex: dlg.custom ? dlg.templates.length : dlg.templateIndex
+                            onActivated: i => {
+                                dlg.custom = i === dlg.templates.length
+                                if (!dlg.custom) dlg.update("expr", dlg.templates[i][1])
+                            }
                         }
                     }
-                    Field { key: "expr"; placeholderText: dlg.triggering ? "abs(A)>5" : "wrap180(A-B)" }
+                    Field { visible: dlg.triggering; key: "expr"; placeholderText: "abs(A)>5" }
+                    Label {
+                        visible: !dlg.triggering && !dlg.custom
+                        text: dlg.channel?.expr || ""
+                        textFormat: Text.PlainText
+                        font.family: "monospace"
+                        color: Theme.primary
+                    }
+                    TextArea {
+                        objectName: "code"
+                        visible: !dlg.triggering && dlg.custom
+                        Layout.fillWidth: true
+                        Layout.minimumHeight: 98
+                        wrapMode: TextEdit.WrapAnywhere
+                        textFormat: TextEdit.PlainText
+                        font.family: "monospace"
+                        font.pixelSize: 14
+                        color: Theme.fg
+                        selectionColor: Theme.primary
+                        selectedTextColor: Theme.primaryText
+                        padding: 12
+                        background: Rectangle {
+                            color: Theme.entryBg
+                            radius: 10
+                            border.color: parent.activeFocus ? Theme.primary : Theme.glassBorder
+                        }
+                        text: dlg.channel?.expr || ""
+                        onTextChanged: if (activeFocus && !dlg.triggering && dlg.channel && text !== dlg.channel.expr) dlg.update("expr",text)
+                    }
+                    Caption {
+                        Layout.fillWidth: true
+                        visible: !dlg.triggering && dlg.custom
+                        text: "可直接写表达式，也可分步计算。例如\nlet err = A - B;\nreturn lowpass(err, 10);"
+                    }
                     Caption {
                         Layout.fillWidth: true
                         text: "t、dt（秒） · 算术、比较、条件运算 · deg、rad、wrap180、wrap360、unwrap（度）\n滤波截止频率用 Hz，窗口与延迟用秒。"

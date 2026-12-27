@@ -488,10 +488,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             });
                         }
                     }
+                    let math_only = input["profile"]["math_hud"]["shown"] == true;
                     let windows = input["profile"]["windows"]
                         .as_array_mut()
                         .ok_or("invalid windows")?;
-                    if windows.is_empty() {
+                    if windows.is_empty() && !math_only {
                         windows.push(serde_json::json!({"kind":"wave","win_id":"wave-1","short_tag":"波1","title":"波形 1","snap_zone":"full","active":true,"state":{}}));
                     }
                     let data = input.to_string();
@@ -511,9 +512,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let launch_data = if !smoke {
                 if let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&data) {
-                    if doc["profile"]["windows"]
-                        .as_array()
-                        .is_some_and(Vec::is_empty)
+                    if doc["profile"]["math_hud"]["shown"] != true
+                        && doc["profile"]["windows"]
+                            .as_array()
+                            .is_some_and(Vec::is_empty)
                     {
                         doc["profile"]["windows"] = serde_json::json!([{
                             "kind": "wave",

@@ -30,7 +30,7 @@ pub(crate) fn signal_function(name: &str) -> bool {
 struct Formula {
     inputs: Vec<usize>,
     slots: Vec<f64>,
-    stages: Vec<(Expr, Signal)>,
+    stages: Vec<(Expr, Option<Signal>)>,
     expression: Expr,
 }
 impl Formula {
@@ -52,10 +52,54 @@ impl Formula {
             .map(|i| ((b'A' + i as u8) as char).to_string())
             .collect();
         aliases.push("dt".into());
-        let mut expression = parse_signal(def["expr"].as_str().ok_or("未填写公式")?, &aliases)?;
-        let mut stages = vec![];
-        lower(&mut expression, aliases.len(), &mut stages)?;
-        let slots = vec![0.; aliases.len() + stages.len()];
+        let code = def["expr"].as_str().ok_or("未填写公式")?.trim();
+        if code.len() > 4096 {
+            return Err("代码不能超过 4096 字节".into());
+        }
+        // Compile once. Local values and filter results occupy successive slots.
+        // Empty names reserve private filter slots without exposing them as aliases.
+        let mut lines = code.strip_suffix(';').unwrap_or(code).split(';').peekable();
+        let mut stages = Vec::new();
+        let mut locals = 0;
+        let expression = loop {
+            let line = lines.next().ok_or("缺少结果表达式")?.trim();
+            let (name, rhs) = if lines.peek().is_some() {
+                let (name, rhs) = line
+                    .strip_prefix("let ")
+                    .and_then(|s| s.split_once('='))
+                    .ok_or("中间变量请使用 let name = 表达式;")?;
+                let name = name.trim();
+                if !name.starts_with(|c: char| c.is_ascii_lowercase())
+                    || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    || matches!(
+                        name,
+                        "t" | "e" | "pi" | "let" | "return" | "and" | "or" | "if" | "else" | "not"
+                    )
+                    || aliases.iter().any(|a| a == name)
+                {
+                    return Err(format!("无效或重复的中间变量 · {name}"));
+                }
+                (Some(name), rhs)
+            } else {
+                (None, line.strip_prefix("return ").unwrap_or(line))
+            };
+            let mut expr = parse_signal(rhs, &aliases)?;
+            let mut ops = Vec::new();
+            lower(&mut expr, aliases.len(), &mut ops)?;
+            if stages.len() - locals + ops.len() > 12 {
+                return Err("单条公式最多 12 个信号运算".into());
+            }
+            aliases.resize(aliases.len() + ops.len(), String::new());
+            stages.extend(ops.into_iter().map(|(arg, op)| (arg, Some(op))));
+            let Some(name) = name else { break expr };
+            locals += 1;
+            if locals > 12 {
+                return Err("最多 12 个中间变量".into());
+            }
+            stages.push((expr, None));
+            aliases.push(name.into());
+        };
+        let slots = vec![0.; aliases.len()];
         Ok(Self {
             inputs,
             slots,
@@ -71,7 +115,7 @@ impl Formula {
         self.slots[n] = dt;
         for (i, (expr, state)) in self.stages.iter_mut().enumerate() {
             let x = expr.eval(t, &self.slots).unwrap_or(f64::NAN);
-            self.slots[n + 1 + i] = state.step(t, dt, x);
+            self.slots[n + 1 + i] = state.as_mut().map_or(x, |op| op.step(t, dt, x));
         }
         self.expression.eval(t, &self.slots).unwrap_or(f64::NAN)
     }
@@ -206,6 +250,23 @@ mod tests {
             .map(|(i, e)| json!({"name":format!("M{i}"),"expr":e,"inputs":["raw"]}))
             .collect();
         Engine::new(&json!({"math":math}), &["raw".into()]).unwrap()
+    }
+    #[test]
+    fn local_values_are_ordered_and_evaluated_once() {
+        let mut e = engine(&["let area = integral(A);\nlet gain = area * 2;\nreturn gain + area;"]);
+        e.step(0., &[1.], false);
+        e.step(1., &[3.], false);
+        assert_eq!(e.values(), &[6.]);
+        e.step(2., &[4.], true);
+        assert_eq!(e.values(), &[0.]);
+        for expr in [
+            "let a = a; a",
+            "let dt = 1; dt",
+            "let a = A; let a = 2; a",
+            "let a = A;",
+        ] {
+            assert!(Formula::new(&json!({"inputs":["raw"],"expr":expr}), &["raw".into()]).is_err());
+        }
     }
     #[test]
     fn actual_dt_and_discontinuities() {

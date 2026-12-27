@@ -13,8 +13,7 @@ Item {
             expr:"A+B", inputs:["x","y"], visible:true}], trigger:{source:"x", mode:"auto"}})
         property var applied
         property string failure
-        property bool autoPlot: true
-        function applyAnalysis(config, restore, plot) { autoPlot = plot; applied = config; return failure }
+        function applyAnalysis(config) { applied = config; return failure }
         function previewAnalysis(config, name) { return name + " = " + config.math[1].expr }
     }
     AnalysisDialog { id: panel; project: backend }
@@ -40,16 +39,20 @@ Item {
             backend.failure = ""
             backend.applied = null
         }
-        function test_standalone() {
-            panel.editMath("", ["x"], true)
+        function test_custom() {
+            panel.editMath("", ["x","y"])
             tryCompare(panel, "opened", true)
+            control("template").activated(1)
+            compare(panel.channel.expr,"A-B")
+            verify(!control("code").visible)
+            control("template").activated(panel.templates.length)
+            const code = control("code")
+            verify(code.visible)
+            code.forceActiveFocus()
+            code.text = "A +\n B"
             mouseClick(control("apply"))
-            tryCompare(panel, "visible", false)
-            compare(backend.autoPlot, false)
-            panel.editMath("sum", [])
-            tryCompare(panel, "opened", true)
-            mouseClick(control("apply"))
-            compare(backend.autoPlot, true)
+            compare(backend.applied.math[1].expr, "A +\n B")
+            compare(backend.applied.trigger.source,"x")
         }
         function test_math() {
             panel.editMath("", ["x","y"])
@@ -84,8 +87,6 @@ Item {
             panel.editMath("sum", [])
             tryCompare(panel, "opened", true)
             edit("unit", "mv")
-            mouseClick(control("remove"))
-            compare(panel.channels.length, 0)
             mouseClick(control("cancel"))
             tryCompare(panel, "visible", false)
             verify(!backend.applied)
@@ -117,7 +118,7 @@ Item {
         function test_rename() {
             panel.editMath("", ["sum"])
             tryCompare(panel, "opened", true)
-            control("channel").activated(0)
+            panel.select(0, false)
             edit("name", "total")
             mouseClick(control("apply"))
             compare(backend.applied.math[1].inputs, ["total"])

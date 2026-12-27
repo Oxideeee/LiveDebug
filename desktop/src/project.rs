@@ -157,6 +157,13 @@ pub fn load_profile(
             return Err(format!("invalid {key}").into());
         }
     }
+    // Older projects represented the shared math capsule as a workspace window.
+    let windows = data["windows"].as_array_mut().unwrap();
+    let previous = windows.len();
+    windows.retain(|w| w["kind"] != "math");
+    if previous != windows.len() && data["math_hud"].is_null() {
+        data["math_hud"] = json!({"shown":true});
+    }
     // Missing means a legacy project. An explicit empty list must stay empty.
     if data.get("hud_vars").is_none() {
         data["hud_vars"] = json!(
@@ -349,8 +356,6 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 ("pose", "newPose", "3D", "3D 姿态")
             } else if entry["newWave"].is_string() {
                 ("wave", "newWave", "波", "波形")
-            } else if entry["newMath"].is_string() {
-                ("math", "newMath", "ƒx", "虚拟数学通道")
             } else if entry["newXY"].is_string() {
                 ("xy", "newXY", "XY", "XY 相图")
             } else if entry["newSvd"].is_string() {
@@ -827,6 +832,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
         if let Some(names) = patch.get(key) {
             profile[key] = json!(serde_json::from_value::<Vec<String>>(names.clone())?);
         }
+    }
+    if let Some(hud) = patch.get("math_hud") {
+        profile["math_hud"] = hud.clone();
     }
     if let Some(analysis) = patch.get("analysis") {
         profile["analysis"] = analysis.clone();
@@ -1506,16 +1514,16 @@ fn capsule_order_empty_and_legacy_membership() {
 
 #[test]
 fn scope_settings_round_trip_without_creating_a_probe_watch() {
-    let project = json!({"watch":[{"name":"sensor"}],"windows":[]});
+    let project = json!({"watch":[{"name":"sensor"}],"windows":[{"kind":"math"}]});
     let snapshot = load_profile(Path::new("scope.livedebug"), project, None).unwrap();
     let analysis = json!({"version":1, "math":[{"name":"d","inputs":["sensor"],"expr":"diff(A)"}],
                           "trigger":{"mode":"single","kind":"fall","source":"d","level":-1.25}});
-    let patch = json!({"watch":[[0,""]],"analysis":analysis,"layout":[
-        {"newMath":"math-1","float_rect":[64,48,460,410],"active":true,"minimized":false}
-    ]});
+    let hud = json!({"shown":true,"x":320,"y":80,"collapsed":true});
+    let patch = json!({"watch":[[0,""]],"analysis":analysis,"math_hud":hud});
     let (path, saved) = edited(&snapshot, &patch.to_string()).unwrap();
     let reopened: Value = serde_json::from_str(&load_profile(&path, saved, None).unwrap()).unwrap();
     assert_eq!(reopened["profile"]["analysis"], analysis);
-    assert_eq!(reopened["profile"]["windows"][0]["kind"], "math");
+    assert_eq!(reopened["profile"]["windows"], json!([]));
+    assert_eq!(reopened["profile"]["math_hud"], hud);
     assert_eq!(reopened["profile"]["watch"].as_array().unwrap().len(), 1);
 }

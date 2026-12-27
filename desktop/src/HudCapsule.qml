@@ -17,6 +17,7 @@ Rectangle {
     required property var formats
     property var windowBadgesFor: null // function(name) -> ["波1", "3D1", ...]
 
+    property bool mathMode: false
     property bool aiMode: false
     property string titleText: aiMode ? "AI 变量" : "变量"
     signal dragVariable(var row, point pos, bool release)
@@ -26,6 +27,7 @@ Rectangle {
     signal openHistoryRequested()
     signal setTrigger(var watch)
     signal mathRequested(var watch)
+    signal hideRequested()
     signal writeRequested(var watch, string newValueText)
     signal watchColorPicked(var watch, string hexColor)
     signal visibilityToggled(var watch)
@@ -285,10 +287,12 @@ Rectangle {
         if (!item) return false
         hud.menuTargetRow = item.modelData
         hud.menuTargetItem = item
-        rowMenu.popup(item, Math.min(180, item.width * 0.65), item.height * 0.5)
+        const menu = hud.mathMode ? mathMenu : rowMenu
+        menu.popup(item, Math.min(180, item.width * 0.65), item.height * 0.5)
         return true
     }
     function closeRowMenu(idx) {
+        mathMenu.close()
         rowMenu.close()
     }
     function caretPointForKey(key) {
@@ -320,7 +324,7 @@ Rectangle {
     readonly property int expandedHeight: {
         const n = flatRows.length
         const listH = n === 0 ? 52 : Math.min(n, 14) * 30 + 12
-        return Math.min(548, 38 + listH + 40)
+        return Math.min(548, 38 + listH + (mathMode ? 0 : 40))
     }
 
     x: Math.max(8, Math.min(savedX, Math.max(8, (parent?.width || 900) - width - 8)))
@@ -345,6 +349,30 @@ Rectangle {
         }
     }
 
+    ThemedMenu {
+        id: mathMenu
+        readonly property var target: hud.menuTargetRow?.item || ({})
+        ThemedMenuItem {
+            objectName: "mathSettings"
+            text: "变量设置…"
+            onTriggered: hud.mathRequested(mathMenu.target)
+        }
+        ThemedMenuItem {
+            text: "添加到波形"
+            enabled: !mathMenu.target.draft
+            onTriggered: hud.subplotAssigned(mathMenu.target, 0)
+        }
+        ThemedMenuItem {
+            text: "设为触发源…"
+            enabled: !mathMenu.target.draft
+            onTriggered: hud.setTrigger(mathMenu.target)
+        }
+        ThemedMenuItem {
+            text: "移除变量"
+            onTriggered: hud.removeRequested(mathMenu.target)
+        }
+    }
+
     // Single shared context menu hosted outside ListView delegates so rapid expand/collapse
     // model updates never cancel a half-incubated nested QQuickMenu (prevents Qt 6.9 SIGSEGV).
     ThemedMenu {
@@ -359,7 +387,7 @@ Rectangle {
         }
         ThemedMenuItem {
             visible: !hud.aiMode && !rowMenu.targetW.is_struct && Number(rowMenu.targetW.count || 1) === 1
-            text: rowMenu.targetW.math ? "编辑数学通道…" : "创建数学通道…"
+            text: "创建数学通道…"
             onTriggered: hud.mathRequested(rowMenu.targetW)
         }
         ThemedMenuItem {
@@ -453,7 +481,7 @@ Rectangle {
         }
         ThemedMenuItem {
             visible: rowMenu.targetIsRoot
-            text: rowMenu.targetW.math ? "管理数学通道…" : "移除监视项"
+            text: "移除监视项"
             onTriggered: if (hud.menuTargetRow) hud.removeRequested(rowMenu.targetW)
         }
     }
@@ -547,6 +575,13 @@ Rectangle {
                         hud.positionCommitted(Math.round(hud.savedX), Math.round(hud.savedY), hud.collapsed)
                     }
                 }
+                PillButton {
+                    visible: hud.mathMode && !hud.collapsed
+                    compact: true; variant: "ghost"; text: "×"
+                    implicitWidth: 24; implicitHeight: 24
+                    leftPadding: 0; rightPadding: 0
+                    onClicked: hud.hideRequested()
+                }
             }
         }
 
@@ -559,7 +594,7 @@ Rectangle {
             Label {
                 anchors.centerIn: parent
                 visible: hud.flatRows.length === 0
-                text: hud.aiMode ? "等待 AI 观测" : "无变量 (Ctrl+K)"
+                text: hud.mathMode ? "点击 ＋ 添加数学变量" : hud.aiMode ? "等待 AI 观测" : "无变量 (Ctrl+K)"
                 color: Theme.muted
                 font.pixelSize: 12
                 MouseArea {
@@ -592,15 +627,15 @@ Rectangle {
                 onPressed: {
                     crossing = dragged = false
                     origin = mapToItem(hud,mouseX,mouseY)
-                    hold.restart()
+                    if (!row.w.draft) hold.restart()
                 }
                 onPositionChanged: {
-                    if (!pressed) return
+                    if (!pressed || row.w.draft) return
                     const pt = mapToItem(hud,mouseX,mouseY)
                     const outside = pt.x < 0 || pt.x > hud.width
                     if (crossing || (!dragged && outside && Math.abs(pt.x-origin.x)>18)) {
                         sendDrag(false)
-                    } else if (!hud.aiMode && row.isRoot && hud.watches.length>1 &&
+                    } else if (!hud.aiMode && !hud.mathMode && row.isRoot && hud.watches.length>1 &&
                                (dragged || (!outside && Math.abs(pt.y-origin.y)>6))) {
                         hold.stop()
                         dragged = true
@@ -783,7 +818,7 @@ Rectangle {
                         }
 
                         Label {
-                            text: (w.math ? "ƒx  " : "") + hud.shortLeaf(modelData.key, modelData.depth)
+                            text: hud.shortLeaf(modelData.key, modelData.depth)
                             color: w.visible === false ? Theme.muted : Theme.fg
                             font.pixelSize: modelData.depth === 0 ? 12 : 11
                             font.weight: modelData.depth === 0 ? Font.DemiBold : Font.Normal
@@ -887,7 +922,8 @@ Rectangle {
                         onTapped: {
                             hud.menuTargetRow = modelData
                             hud.menuTargetItem = rowItem
-                            rowMenu.popup(rowItem, Math.min(180, rowItem.width * 0.65), rowItem.height * 0.5)
+                            const menu = hud.mathMode ? mathMenu : rowMenu
+                            menu.popup(rowItem, Math.min(180, rowItem.width * 0.65), rowItem.height * 0.5)
                         }
                     }
                     function beginInlineEdit() {
@@ -910,7 +946,7 @@ Rectangle {
 
         // Exact Python 4-button footer: "清空  历史  导入  导出"
         RowLayout {
-            visible: !hud.aiMode && !hud.collapsed
+            visible: !hud.aiMode && !hud.mathMode && !hud.collapsed
             Layout.fillWidth: true
             Layout.leftMargin: 8
             Layout.rightMargin: 8

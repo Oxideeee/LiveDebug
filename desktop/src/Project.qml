@@ -195,12 +195,15 @@ ApplicationWindow {
     readonly property bool triggering: analysisReady && trigger.mode !== "free"
     readonly property string triggerLabel: !analysisReady ? "触发" :
         ({busy:"重算中",free:"触发",armed:replay?(triggerState.serial?"已捕获":"未命中"):"等待触发",post:"采集后窗",auto:"自动",held:"已捕获",error:"重算失败"})[triggerState.status] || "触发"
-    function showMath(name,seeds,standalone=false) {
-        analysisDialog.editMath(name,seeds,standalone)
+    function showMath(name,seeds) {
+        if (analysisDialog.visible || triggerDialog.visible) { notify("请先应用或取消当前设置","warn"); return }
+        mathHud.reveal()
+        analysisDialog.editMath(name,seeds)
     }
     function showTrigger(source) {
-        analysisDialog.editTrigger(source)
-        if (source && analysisDialog.trigger.mode==="free") analysisDialog.update("mode","single")
+        if (analysisDialog.visible || triggerDialog.visible) { notify("请先应用或取消当前设置","warn"); return }
+        triggerDialog.editTrigger(source)
+        if (source && triggerDialog.trigger.mode==="free") triggerDialog.update("mode","single")
     }
     function clearTrigger() {
         triggerState = {}
@@ -209,25 +212,15 @@ ApplicationWindow {
     function previewAnalysis(config,name) {
         return connected || replay ? recording.previewScope(JSON.stringify(config),name) : "连接后预览"
     }
-    function applyAnalysis(config,restore=false,autoPlot=true) {
+    function applyAnalysis(config,restore=false) {
         const next=Object.assign({},config,{version:1})
         const err=recording.configureScope(JSON.stringify(next),JSON.stringify(analysisSources))
         if (err) return err
         const wasTriggering=triggering
-        const previous=mathRows.map(m=>m.name)
         analysisConfig=next
         analysisReady=connected || replay
         clearTrigger()
-        if (!restore) {
-            stage.dirty=true
-            const added=mathRows.filter(m=>!previous.includes(m.name)).map(m=>m.name)
-            if (autoPlot && added.length) {
-                const i=stage.focused>=0 && allWindows[stage.focused]?.kind==="wave" && !stage.closed.includes(stage.focused)
-                    ? stage.focused : allWindows.findIndex((w,j)=>w.kind==="wave"&&!stage.closed.includes(j))
-                if (i<0) stage.addWave(added,1)
-                else added.forEach(n=>panels.itemAt(i).autoIncludeVar(n))
-            }
-        }
+        if (!restore) stage.dirty=true
         if (connected && (triggering || wasTriggering)) followLatest()
         bumpAllTicks()
         if (analysisReady) refreshTrigger()
@@ -273,7 +266,12 @@ ApplicationWindow {
         running: (root.triggering && root.collecting) || root.triggerState.status==="busy"
         onTriggered: root.refreshTrigger()
     }
-    AnalysisDialog { id: analysisDialog; project: root }
+    AnalysisDialog {
+        id: analysisDialog
+        project: root
+        onCreated: mathHud.draft = null
+    }
+    AnalysisDialog { id: triggerDialog; project: root }
     ThemedMenu {
         id: triggerMenu
         readonly property var hits: root.triggerState.hits || []
@@ -477,7 +475,9 @@ ApplicationWindow {
         stopAiControl()
         const nextElf = parsed.profile?.target?.elf || path
         if (nextElf !== root.targetElf) {
+            analysisDialog.close(); triggerDialog.close()
             analysisConfig={}
+            mathHud.restore({})
             analysisReady=false
             clearTrigger()
             recording.configureScope("{}","[]")
@@ -521,7 +521,9 @@ ApplicationWindow {
         }
         if (root.connected || aiHasChannels) disconnectInPlaceNow()
         root.docOverride = parsed
+        analysisDialog.close(); triggerDialog.close()
         analysisConfig=readAnalysis(parsed.profile.analysis)
+        mathHud.restore(parsed.profile)
         analysisReady=false
         clearTrigger()
         root.liveSymbols = parsed.symbols || []
@@ -812,6 +814,7 @@ ApplicationWindow {
     onFailureChanged: if (failure) appendLog(failure, "error")
     Component.onCompleted: {
         analysisConfig=readAnalysis(profile.analysis)
+        mathHud.restore(profile)
         if (connected || replay) Qt.callLater(root.restoreAnalysis)
         appendLog("LiveDebug 就绪", "ok")
         appendLog("工程 · " + (projectSource || "空白工程"))
@@ -2257,7 +2260,7 @@ ApplicationWindow {
         })
     }
     function currentEdits() {
-        return JSON.stringify({analysis:analysisConfig,hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+        return JSON.stringify({analysis:analysisConfig,math_hud:mathHud.snapshot(),hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
     }
     function saveCopy(url) {
         const edits = currentEdits()
@@ -2441,14 +2444,8 @@ ApplicationWindow {
         if (!mathRows.length) return recording.rate()>0
         const i=names.indexOf(mathRows[0].name)
         const panel=panels.itemAt(0)
-        if (i<0 || !isFinite(recording.at(i,1)) || !panel) return false
-        if (panel.dropCanvas.mathPanel) {
-            const count = panels.count
-            stage.closeWindow(0)
-            stage.addMath()
-            return panels.count === count && panel.visible && stage.focused === 0
-                && analysisReady && (!triggering || triggerZero !== null)
-        }
+        if (i<0 || !isFinite(recording.at(i,1))) return false
+        if (!panel) return mathHud.visible && mathHud.hasVisibleKey(mathRows[0].name)
         if (!panel.dropCanvas.bound.includes(i)) return false
         if (triggering) {
             if (triggerZero===null || !triggerState.hits?.length) return false
@@ -2715,7 +2712,7 @@ ApplicationWindow {
                         id: newWinMenu
                         ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave([], 1) } }
                         ThemedMenuItem { text: "🧊 3D 姿态"; onTriggered: { tabs.currentIndex = 2; stage.addPose([]) } }
-                        ThemedMenuItem { text: "ƒx 虚拟数学通道"; onTriggered: { tabs.currentIndex = 2; stage.addMath() } }
+                        ThemedMenuItem { text: "F(x) 数学通道"; onTriggered: { tabs.currentIndex = 2; mathHud.reveal() } }
                         ThemedMenuItem { text: "🎯 XY 相图"; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
                         ThemedMenuItem { text: "📊 FFT 频谱"; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
                         ThemedMenuSeparator {}
@@ -3103,19 +3100,6 @@ ApplicationWindow {
                     panelRows.append({slot:i})
                     activate(i)
                 }
-                function addMath() {
-                    const existing = root.allWindows.findIndex(w => w.kind === "math")
-                    if (existing >= 0) {
-                        closed = closed.filter(i => i !== existing)
-                        activate(existing)
-                        return
-                    }
-                    const i = root.allWindows.length
-                    root.extraWindows = root.extraWindows.concat([{kind:"math",win_id:"math-1",
-                        short_tag:"ƒx1",title:"虚拟数学通道 1",state:{},float_rect:[Math.max(12, Math.round((stage.width-460)/2)),48,460,410]}])
-                    panelRows.append({slot:i})
-                    activate(i)
-                }
                 function addXY() {
                     const i=root.allWindows.length
                     let n=1
@@ -3183,7 +3167,6 @@ ApplicationWindow {
                                 newPose:i>=root.profile.windows.length && w.kind==="pose" ? w.win_id : null,
                                 poseObjects:p.poseEdits ?? (i>=root.profile.windows.length && w.kind==="pose" ? w.state.pose_objects : null),
                                 newWave:i>=root.profile.windows.length && w.kind==="wave" ? w.win_id : null,
-                                newMath:i>=root.profile.windows.length && w.kind==="math" ? w.win_id : null,
                                 newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
                                 xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
                                 newSvd:i>=root.profile.windows.length && w.kind==="svd" ? w.win_id : null,
@@ -3398,14 +3381,14 @@ ApplicationWindow {
                     }
                     if (!hit) return null
                     const kind = hit.modelData.kind
-                    if (!["wave","fft","xy","pose","math"].includes(kind)) return null
+                    if (!["wave","fft","xy","pose"].includes(kind)) return null
                     const canvas = hit.dropCanvas
                     const origin = canvas.mapToItem(stage,0,0)
                     const height = kind==="wave" ? canvas.paneHeight : canvas.height
                     const pane = kind==="wave" ? Math.max(0,Math.min(canvas.panes-1,Math.floor((pos.y-origin.y)/height))) : 0
                     const slot = kind==="pose" ? poseSlotFor(w) : kind==="xy" ?
                         (!canvas.xyConfig.x_var ? "x_var" : !canvas.xyConfig.y_var ? "y_var" : "") : ""
-                    const hint = kind==="math" ? "松手新建数学通道" : kind==="wave" ? "松手添加到 图"+(pane+1) : kind==="fft" ? "松手添加到 FFT 频谱" :
+                    const hint = kind==="wave" ? "松手添加到 图"+(pane+1) : kind==="fft" ? "松手添加到 FFT 频谱" :
                         kind==="xy" ? "松手绑定到 XY 相图" : slot ? "松手绑定："+poseLabels[slot] : "松手选择 3D 绑定槽位…"
                     return {panel:hit,kind:kind,row:w,pane:pane,slot:slot,hint:hint,
                             x:origin.x,y:origin.y+pane*height,width:canvas.width,height:height}
@@ -3413,12 +3396,6 @@ ApplicationWindow {
                 function commitDrop(t,slot) {
                     if (!t?.panel || closed.includes(t.panel.index)) return
                     const n = root.watchName(t.row)
-                    if (t.kind==="math") {
-                        activate(t.panel.index)
-                        if (root.analysisSources.includes(n) || t.row.math) root.showMath("",[n],true)
-                        else root.notify("请选择同步采样的标量或数学通道","warn")
-                        return
-                    }
                     root.ensureSampledWatch(t.row,t.row.dtype || "f32")
                     if (t.kind==="wave") t.panel.assignVarToPane(n,t.pane)
                     else if (t.kind==="fft") t.panel.autoIncludeVar(n)
@@ -3436,7 +3413,19 @@ ApplicationWindow {
                     dropTarget = null
                 }
                 function variableDrag(w,pos,release) {
-                    if (analysisDialog.handleDrag(stage,pos,root.watchName(w),release)) { cancelDrop(); return }
+                    const name = root.watchName(w)
+                    if (analysisDialog.handleDrag(stage,pos,name,release) || triggerDialog.handleDrag(stage,pos,name,release)) {
+                        cancelDrop()
+                        return
+                    }
+                    if (mathHud.visible && mathHud.contains(mathHud.mapFromItem(stage,pos.x,pos.y))) {
+                        if (release && !w.math) {
+                            if (root.analysisSources.includes(name)) root.showMath("",[name])
+                            else root.notify("请选择同步采样的标量","warn")
+                        }
+                        cancelDrop()
+                        return
+                    }
                     if (!dragRow) root.appendLog("开始拖拽 "+root.watchName(w))
                     dragRow = w
                     dragPos = pos
@@ -3540,6 +3529,14 @@ ApplicationWindow {
                         root.aiWatch({action:"clear"})
                     }
                 }
+                MathView {
+                    id: mathHud
+                    project: root
+                    windowBadgesFor: hudCapsule.windowBadgesFor
+                    onDragVariable: (w,pos,release) => stage.variableDrag(w,pos,release)
+                    onCancelVariable: stage.cancelDrop()
+                    onSubplotAssigned: (w,pane) => hudCapsule.subplotAssigned(w,pane)
+                }
                 HudCapsule {
                     id: hudCapsule
                     onDragVariable: (w,pos,release) => stage.variableDrag(w,pos,release)
@@ -3547,9 +3544,9 @@ ApplicationWindow {
                     visible: root.showHudCapsule && stage.width > 340
                     z: 50
                     backend: root.recording
-                    watches: root.hudRows.concat(root.mathRows)
+                    watches: root.hudRows
                     onSetTrigger: w => root.showTrigger(root.watchName(w))
-                    onMathRequested: w => root.showMath(w.math?w.name:"",w.math?[]:[root.watchName(w)])
+                    onMathRequested: w => root.showMath("",[root.watchName(w)])
                     symbols: root.liveSymbols
                     live: root.live
                     hardwareConnected: (root.inPlaceConnected && root.targetProbe !== "mock") || (!root.inPlaceConnected && root.recording.isHardware())
@@ -3570,7 +3567,7 @@ ApplicationWindow {
                     valueFormatter: w => {
                         const ids = root.channelIds(w)
                         const samples = ids.map(i => i < 0 ? NaN : root.recording.at(i, root.fraction))
-                        return root.valueText(w, samples, true) + (w.math && w.unit ? " "+w.unit : "")
+                        return root.valueText(w, samples, true)
                     }
                     onChildWatchRemoved: fullName => root.removeWatchEntry({name:fullName})
                     onWatchReordered: (fromIdx, toIdx) => {
@@ -3589,12 +3586,10 @@ ApplicationWindow {
                         root.notify(err ? ("写入失败 · " + err) : ("已写入 " + (w.watch_name || w.name) + " = " + newText))
                     }
                     onWatchColorPicked: (w, hex) => {
-                        if (w.math) { root.editMathStyle(w,{color:hex}); return }
                         root.watches = root.watches.map(x => (x.watch_name || x.name) === (w.watch_name || w.name)
                             ? Object.assign({}, x, {color: hex}) : x)
                     }
                     onVisibilityToggled: w => {
-                        if (w.math) { root.editMathStyle(w,{visible:w.visible===false}); return }
                         root.watches = root.watches.map(x => (x.watch_name || x.name) === (w.watch_name || w.name)
                             ? Object.assign({}, x, {visible: x.visible === false}) : x)
                     }
@@ -3666,7 +3661,7 @@ ApplicationWindow {
                         if (isFinite(addr)) stage.addMem(addr)
                     }
                     onSourceRequested: w => root.showSource(w)
-                    onRemoveRequested: w => w.math ? root.showMath(w.name,[]) : root.removeWatchEntry(w)
+                    onRemoveRequested: w => root.removeWatchEntry(w)
                     onClearPlotsRequested: {
                         root.clearTrigger()
                         root.recording.clearSamples()

@@ -4,42 +4,43 @@ import LiveDebug 1.0
 
 Item {
     id: app
-    width: 460
-    height: 390
+    width: 700
+    height: 450
     property var mathRows: []
+    property var analysisSources: ["raw"]
     property var names: ["M1"]
     property bool analysisReady: false
     property int slowTick: 0
     property real fraction: 1
-    property var recording: ({at: (i, f) => i === 0 ? f * 10 : NaN})
+    property QtObject recording: QtObject { function at(i,f) { return f*10 } }
     property string action: ""
     function numberText(v) { return String(v) }
-    function showMath(name, seeds, independent) { if (independent) action = "edit:" + name }
-    function showTrigger(name) { action = "trigger:" + name }
-    MathView {
-        id: manager
-        anchors.fill: parent
-        project: app
-        onPlot: name => app.action = "plot:" + name
-    }
+    function showMath(name, seeds) { action = "edit:" + name }
+    MathView { id: manager; project: app }
     TestCase {
         name: "MathView"
         when: windowShown
         function test_withoutWave() {
-            mouseClick(findChild(manager, "addMathChannel"))
-            compare(app.action, "edit:")
-            app.mathRows = [{name:"M1", unit:"V", expr:"A-B", inputs:["x","y"]}]
-            tryVerify(() => !!findChild(manager, "mathReading"))
-            const reading = findChild(manager, "mathReading")
-            compare(reading.text, "—")
+            manager.restore({})
+            verify(!manager.visible)
+            manager.create([])
+            compare(manager.titleText,"F(x)")
+            verify(manager.hasVisibleKey("M1"))
+            tryVerify(() => manager.openRowMenu(0))
+            const settings = findChild(manager,"mathSettings")
+            verify(!!settings)
+            settings.triggered()
+            compare(app.action,"edit:")
+            manager.closeRowMenu()
+            manager.draft = null
+            app.mathRows = [{name:"M1", math:true, virtual:true, unit:"V", expr:"A-B", inputs:["x","y"]}]
             app.analysisReady = true
-            compare(reading.text, "10 V")
+            compare(manager.valueFormatter(app.mathRows[0]), "10 V")
             app.fraction = 0.25
-            compare(reading.text, "2.5 V")
-            for (const op of ["edit", "plot", "trigger"]) {
-                mouseClick(findChild(manager, op + "MathChannel"))
-                compare(app.action, op + ":M1")
-            }
+            compare(manager.valueFormatter(app.mathRows[0]), "2.5 V")
+            manager.restore({math_hud:{x:123,y:150,collapsed:true,shown:true}})
+            compare(manager.snapshot().x,123)
+            verify(manager.collapsed)
         }
     }
 }
