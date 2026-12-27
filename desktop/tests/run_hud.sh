@@ -14,8 +14,10 @@ mkdir "$temp/LiveDebug"
         echo "$type 1.0 $type.qml"
     done
     echo "PoseGeometry 1.0 PoseGeometry.qml"
+    echo "LabCurve 1.0 LabCurve.qml"
     echo "Wave 1.0 Wave.qml"
 } > "$temp/LiveDebug/qmldir"
+echo "import QtQuick; Item { property int uploads: 0; function load(graph,lo,hi,log,colors,shade) { uploads++ } }" > "$temp/LiveDebug/LabCurve.qml"
 echo "import QtQuick; Item {}" > "$temp/LiveDebug/PoseGeometry.qml"
 cat > "$temp/LiveDebug/Wave.qml" <<'QML'
 import QtQuick

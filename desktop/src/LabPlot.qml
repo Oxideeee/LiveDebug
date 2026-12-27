@@ -25,14 +25,14 @@ Item {
         frequency = 0;
         readout = "";
     }
-    onGraphsChanged: canvas.requestPaint()
-    onResultChanged: canvas.requestPaint()
+    onGraphsChanged: if (!accelerated) canvas.requestPaint()
+    onResultChanged: if (!accelerated) canvas.requestPaint()
     onLogAxisChanged: {
         reset();
-        canvas.requestPaint();
+        if (!accelerated) canvas.requestPaint();
     }
-    onPanChanged: canvas.requestPaint()
-    onZoomChanged: canvas.requestPaint()
+    onPanChanged: if (!accelerated) canvas.requestPaint()
+    onZoomChanged: if (!accelerated) canvas.requestPaint()
     function fmt(x) {
         return Number.isFinite(x) ? String(+x.toPrecision(4)) : "—";
     }
@@ -82,7 +82,100 @@ Item {
             return {lo: 0, hi: 1};
         return hi === lo ? {lo: lo - 0.5, hi: hi + 0.5} : {lo, hi};
     })
+    readonly property bool accelerated: !heat && GraphicsInfo.api !== GraphicsInfo.Software
+                                       && !graphs.some(g => g.bars)
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.plotBg
+        visible: chart.accelerated
+        Repeater {
+            model: chart.accelerated && chart.result ? chart.graphs.length : 0
+            Item {
+                id: panel
+                required property int index
+                readonly property var graph: chart.graphs[index]
+                readonly property var bounds: chart.ranges[index]
+                readonly property var scaleX: graph?.rows?.length ? chart.axis(graph.rows) : null
+                readonly property real areaHeight: height - 43
+                width: chart.pw
+                height: chart.height / Math.max(1, chart.graphs.length)
+                x: 62
+                y: index * height
+                visible: width >= 30 && height >= 54 && !!scaleX
+                Text {
+                    text: panel.graph?.title || ""
+                    font.pixelSize: 11
+                    color: Theme.fg
+                }
+                Repeater {
+                    model: 5
+                    Rectangle {
+                        required property int index
+                        x: Math.round(panel.width * index / 4)
+                        y: 21
+                        width: 1
+                        height: panel.areaHeight
+                        color: Theme.glassBorder
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: parent.height + 2
+                            font.pixelSize: 11
+                            color: Theme.muted
+                            text: panel.scaleX ? chart.fmt(panel.scaleX.v(chart.pan + parent.index / (4 * chart.zoom))) : ""
+                        }
+                    }
+                }
+                Repeater {
+                    model: 3
+                    Rectangle {
+                        required property int index
+                        y: 21 + Math.round(panel.areaHeight * index / 2)
+                        width: panel.width
+                        height: 1
+                        color: Theme.glassBorder
+                        Text {
+                            width: 55
+                            horizontalAlignment: Text.AlignRight
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 8
+                            anchors.right: parent.left
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            font.pixelSize: 11
+                            color: Theme.muted
+                            text: panel.bounds ? chart.fmt(panel.bounds.hi - (panel.bounds.hi - panel.bounds.lo) * parent.index / 2) : ""
+                        }
+                    }
+                }
+                Item {
+                    y: 21
+                    width: panel.width
+                    height: panel.areaHeight
+                    clip: true
+                    LabCurve {
+                        objectName: "labCurve" + panel.index
+                        width: 1
+                        height: 1
+                        x: -chart.pan * panel.width * chart.zoom
+                        transform: Scale {
+                            xScale: panel.width * chart.zoom
+                            yScale: panel.areaHeight
+                        }
+                        readonly property var inputs: [panel.graph, panel.bounds, chart.logAxis,
+                            [Theme.primary, Theme.warn, Theme.ok], Theme.withAlpha(Theme.muted, 0.19)]
+                        onInputsChanged: Qt.callLater(refresh)
+                        function refresh() {
+                            if (panel.graph && panel.bounds)
+                                load(panel.graph, panel.bounds.lo, panel.bounds.hi, inputs[2], inputs[3], inputs[4])
+                        }
+                    }
+                }
+            }
+        }
+    }
     Canvas {
+        visible: !chart.accelerated
+        onVisibleChanged: if (visible) requestPaint()
         id: canvas
         renderStrategy: Canvas.Threaded
         anchors.fill: parent
@@ -91,6 +184,7 @@ Item {
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
         onPaint: {
+            if (chart.accelerated) return;
             const ctx = getContext("2d");
             ctx.reset();
             ctx.fillStyle = Theme.plotBg;

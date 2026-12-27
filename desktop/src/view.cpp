@@ -28,6 +28,105 @@ static QString text(const rust::String &s) {
     return QString::fromUtf8(s.data(), s.size());
 }
 
+// Geometry is normalized once per analysis result. The parent transform handles
+// scrolling, zoom and resizing without touching the samples on the render thread.
+class LabCurve : public QQuickItem {
+    Q_OBJECT
+    using Point = QSGGeometry::Point2D;
+    struct Batch {
+        QColor color;
+        std::vector<Point> vertices;
+    };
+    std::vector<Batch> batches;
+public:
+    LabCurve() { setFlag(ItemHasContents); }
+    Q_INVOKABLE void load(const QJSValue &graph, double lo, double hi, bool logarithmic,
+                          const QVariantList &colors, const QColor &shade) {
+        batches.clear();
+        update();
+        const auto rows = graph.property("rows"), cols = graph.property("cols");
+        const int n = rows.property("length").toInt();
+        const int count = cols.property("length").toInt();
+        if (!n || !count || !(hi > lo)) return;
+        const bool mask = graph.property("valid").toBool();
+        const double start = rows.property(0).property(0).toNumber();
+        const bool log = logarithmic && start > 0;
+        auto axis = [log](double x) { return log ? std::log(x) : x; };
+        const double origin = axis(start);
+        const double span = axis(rows.property(n-1).property(0).toNumber()) - origin;
+        std::vector<int> indices;
+        std::vector<bool> active(count, false);
+        std::vector<Point> last(count);
+        batches.resize(count + 1);
+        batches[0].color = shade;
+        for (int c=0; c<count; ++c) {
+            indices.push_back(cols.property(c).toInt());
+            batches[c+1].color = colors.value(c).value<QColor>();
+            batches[c+1].vertices.reserve(2*n);
+        }
+        float left = -1;
+        for (int i=0; i<n; ++i) {
+            const auto row = rows.property(i);
+            const float x = (axis(row.property(0).toNumber()) - origin) / (span ? span : 1.);
+            if (mask) {
+                const bool valid = row.property(4).toBool();
+                if (!valid && left < 0) left = x;
+                if (left >= 0 && (valid || i == n-1)) {
+                    auto &v = batches[0].vertices;
+                    v.insert(v.end(), {{left,0},{x,0},{x,1},{left,0},{x,1},{left,1}});
+                    left = -1;
+                }
+            }
+            for (int c=0; c<count; ++c) {
+                const auto value = row.property(indices[c]);
+                if (!value.isNumber() || !std::isfinite(value.toNumber())) {
+                    active[c] = false;
+                    continue;
+                }
+                const Point p{x, float((hi-value.toNumber())/(hi-lo))};
+                if (active[c]) {
+                    auto &v = batches[c+1].vertices;
+                    v.push_back(last[c]);
+                    v.push_back(p);
+                }
+                last[c] = p;
+                active[c] = true;
+            }
+        }
+    }
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override {
+        auto *root = old ? old : new QSGNode;
+        auto *child = root->firstChild();
+        for (size_t i=0; i<batches.size(); ++i) {
+            const auto &batch = batches[i];
+            auto *node = static_cast<QSGGeometryNode *>(child);
+            if (!node) {
+                node = new QSGGeometryNode;
+                node->setGeometry(new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 0));
+                node->setFlag(QSGNode::OwnsGeometry);
+                node->setMaterial(new QSGFlatColorMaterial);
+                node->setFlag(QSGNode::OwnsMaterial);
+                root->appendChildNode(node);
+            }
+            child = node->nextSibling();
+            static_cast<QSGFlatColorMaterial *>(node->material())->setColor(batch.color);
+            auto *g = node->geometry();
+            g->setDrawingMode(i ? QSGGeometry::DrawLines : QSGGeometry::DrawTriangles);
+            const int n = int(batch.vertices.size());
+            if (g->vertexCount()!=n) g->allocate(n);
+            if (n) std::copy(batch.vertices.begin(), batch.vertices.end(), g->vertexDataAsPoint2D());
+            node->markDirty(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial);
+        }
+        while (child) {
+            auto *next = child->nextSibling();
+            root->removeChildNode(child);
+            delete child;
+            child = next;
+        }
+        return root;
+    }
+};
+
 class Source : public QObject {
     Q_OBJECT
 public:
@@ -890,6 +989,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/FaultDialog.qml")), "LiveDebug", 1, 0, "FaultDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AiBridgeDialog.qml")), "LiveDebug", 1, 0, "AiBridgeDialog");
     qmlRegisterType<PoseGeometry>("LiveDebug", 1, 0, "PoseGeometry");
+    qmlRegisterType<LabCurve>("LiveDebug", 1, 0, "LabCurve");
     qmlRegisterType<Wave>("LiveDebug", 1, 0, "Wave");
 }
 

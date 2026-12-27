@@ -53,6 +53,30 @@ Item {
             compare(chart.pan, 0)
             chart.visible = false
         }
+        function test_graph_transforms(){
+            chart.graphs = [{title:"amp", rows:[[1,2],[10,null],[100,4]], cols:[1], unit:"Hz"}]
+            chart.logAxis = true
+            chart.visible = true
+            wait(50)
+            const curve = findChild(chart, "labCurve0")
+            if (chart.accelerated) {
+                verify(!!curve)
+                verify(curve.uploads > 0)
+                const uploads = curve.uploads
+                chart.zoom = 2
+                chart.pan = 0.25
+                wait(50)
+                compare(curve.uploads, uploads)
+                fuzzyCompare(curve.x, -chart.pw / 2, 0.001)
+                chart.graphs = [{title:"amp", rows:[[1,1],[100,2]], cols:[1], unit:"Hz"}]
+                tryVerify(() => curve.uploads > uploads)
+            }
+            fuzzyCompare(chart.axis(chart.graphs[0].rows).v(0.5), 10, 0.001)
+            chart.graphs = [{title:"hist", rows:[[1,2]], cols:[1], bars:true}]
+            verify(!chart.accelerated)
+            chart.logAxis = false
+            chart.visible = false
+        }
         function test_chain(){
             lab.blank()
             lab.configure({input:"x"})
