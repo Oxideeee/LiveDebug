@@ -1,0 +1,88 @@
+"""Run against an isolated GUI demo using its ephemeral read-only MCP port."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+
+def verify(url):
+    def tool(command, ok=True, **args):
+        payload = dict(jsonrpc="2.0", id=1, method="tools/call",
+                       params=dict(name="ld_" + command, arguments=args))
+        req = urllib.request.Request(url, json.dumps(payload).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            result = json.load(response)["result"]
+        value = json.loads(result["content"][0]["text"])
+        assert value.get("ok") is ok, (command, value)
+        return value
+
+    assert "uwTick" in tool("manage_math")["sources"]
+    tool("manage_capsule", action="create", kind="math")
+    tool("manage_capsule", action="fold", number=2, kind="math")
+    tool("preview_math", name="gain", inputs=["uwTick"], expr="2*A")
+    tool("manage_math", action="create", name="gain", inputs=["uwTick"], expr="2*A")
+    tool("manage_math", action="create", name="child", inputs=["gain"], expr="A+1", capsule=2)
+    tool("manage_math", False, action="update", name="gain", inputs=["child"])
+    tool("manage_trigger", action="configure", source="child", kind="rise", mode="single", level=3)
+    tool("bind_plots", target="wave", vars=["ai.demo_sine.ref", "child"])
+    assert "child" in tool("manage_math", False, action="delete", name="gain")["dependencies"]
+    tool("manage_math", action="delete", name="gain", cascade=True)
+    assert tool("manage_trigger")["trigger"]["mode"] == "free"
+    tool("create_algorithm", id="pid", language="cpp", inputs=["x"], outputs=["p", "total"],
+         params={"Kp": 2}, code="""static double total;
+void init(){total=0;}
+void step(const Input& in,Output& out,double dt){
+  total+=in.x; out.total=total; out.p=param.Kp*in.x;
+}""")
+    tool("compile_algorithm", id="pid")
+    samples = [[2], [3]]
+    tool("test_algorithm", id="pid", samples=samples, dt=0.001)
+    assert tool("compare_algorithm", id="pid", samples=samples,
+                reference=[[4, 2], [6, 5]], dt=0.001)["rmse"] == 0
+    tool("bind_algorithm", id="pid", bindings=["uwTick"])
+    tool("run_algorithm", id="pid")
+    tool("set_algorithm_params", id="pid", params={"Kp": 3})
+    assert tool("test_algorithm", id="pid", samples=samples, dt=0.001)["values"][1] == [9, 5]
+    time.sleep(.15)
+    assert len(tool("get_state")["math"]) == 2
+    v = tool("read_snapshot", names=["pid.p", "uwTick"], fresh=False)["values"]
+    assert v["pid.p"]["value"] == 3 * v["uwTick"]["value"], v
+    tool("analyze_wave", names=["pid.total"])
+    tool("update_algorithm", id="pid", code="bad source")
+    tool("compile_algorithm", False, id="pid")
+    assert tool("run_algorithm", id="pid", action="status")["active"]
+    tool("run_algorithm", id="pid", action="stop")
+    assert not tool("get_state")["math"]
+
+
+def smoke(executable):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "demo.livedebug"
+        path.write_text(json.dumps(dict(name="demo", target=dict(device="STM32F407IG", elf=""),
+             watch=[dict(name="uwTick", addr=536873364, size=4, dtype="u32", count=1,
+                         manual=True, visible=True, color="#62dfce")],
+             windows=[dict(kind="wave", win_id="wave-1", state=dict(vars=["uwTick"]))])))
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", LIVEDEBUG_SMOKE_AI="1",
+                   XDG_CONFIG_HOME=folder, XDG_DATA_HOME=folder, XDG_CACHE_HOME=folder)
+        with subprocess.Popen([executable, "--workspace", "--monitor=demo", "--smoke", str(path)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env) as p:
+            for line in p.stdout:
+                if line.startswith("AI_SMOKE "):
+                    port = json.loads(line.split(" ", 1)[1])["port"]
+                    verify(f"http://127.0.0.1:{port}/mcp")
+                    break
+                print(line, end="")
+            else:
+                raise AssertionError("missing demo bridge")
+            log = p.communicate(timeout=10)[0]
+            assert p.returncode == 0 and "Error:" not in log and "qrc:/" not in log, log
+            print("GUI MCP math, trigger, WASM and deletion passed")
+
+
+if __name__ == "__main__":
+    smoke(sys.argv[1])

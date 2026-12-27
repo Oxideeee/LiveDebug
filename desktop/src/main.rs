@@ -1,4 +1,5 @@
 mod ai_engine;
+mod algorithm;
 mod analysis;
 mod config;
 use config::{
@@ -203,6 +204,7 @@ mod ffi {
         fn configure_scope(&mut self, request: &str, sources: &str) -> Result<()>;
         fn scope_sources(&self) -> Vec<String>;
         fn scope_state(&mut self, command: &str) -> String;
+        fn preview_stats(&self, request: &str, name: &str) -> Result<String>;
         fn preview_scope(&self, request: &str, name: &str) -> Result<String>;
         fn trigger_snapshot(&self, zero: f64) -> Result<Box<Recording>>;
         fn pump(&mut self) -> String;

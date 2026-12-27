@@ -17,6 +17,7 @@ object = { version = "0.37", default-features = false, features = ["read", "comp
 probe-rs = { version = "0.30", optional = true }
 cxx = "1"
 rustfft = "6.4"
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 
 [build-dependencies]
 cxx-build = "1"

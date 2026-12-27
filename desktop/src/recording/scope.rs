@@ -40,18 +40,34 @@ fn number(v: &Value, key: &str, default: f64) -> f64 {
 fn defs(v: &Value) -> &[Value] {
     v["math"].as_array().map_or(&[], Vec::as_slice)
 }
-fn signature(v: &Value) -> Vec<(&Value, &Value, &Value)> {
+fn signature(v: &Value) -> Vec<[&Value; 5]> {
     defs(v)
         .iter()
-        .map(|d| (&d["name"], &d["inputs"], &d["expr"]))
+        .map(|d| {
+            [
+                &d["name"],
+                &d["inputs"],
+                &d["expr"],
+                &d["algorithm"],
+                &d["output"],
+            ]
+        })
         .collect()
 }
 impl Scope {
-    fn compile(config: Value, raw: &[String]) -> Result<Self, String> {
+    fn compile(mut config: Value, raw: &[String]) -> Result<Self, String> {
+        // A legacy CLI recording starts before Qt restores the same profile.
+        // An empty algorithm dictionary must not count as a CSV schema edit.
+        if config["algorithms"]
+            .as_object()
+            .is_some_and(|m| m.is_empty())
+        {
+            config.as_object_mut().unwrap().remove("algorithms");
+        }
         let mut names = raw.to_vec();
         let mut columns = Vec::new();
-        if defs(&config).len() > 32 || config.to_string().len() > 65536 {
-            return Err("最多 32 个数学通道，配置上限 64 KiB".into());
+        if defs(&config).len() > 32 || config.to_string().len() > 512 * 1024 {
+            return Err("最多 32 个数学通道，配置上限 512 KiB".into());
         }
         for def in defs(&config) {
             let name = def["name"].as_str().unwrap_or_default();
@@ -73,7 +89,7 @@ impl Scope {
             None
         } else {
             Some(Engine::new(
-                &json!({"math":config["math"],"trigger":{"mode":"free"}}),
+                &json!({"math":config["math"],"algorithms":config["algorithms"],"trigger":{"mode":"free"}}),
                 raw,
             )?)
         };
@@ -191,7 +207,8 @@ impl Recording {
         if self.stream.is_none() && !self.shared_t.is_empty() && self.probe_count() == 0 {
             return Err("缺少同步采样源".into());
         }
-        let same = signature(&next.config) == signature(&self.scope.config);
+        let same = signature(&next.config) == signature(&self.scope.config)
+            && next.config["algorithms"] == self.scope.config["algorithms"];
         if self.capture.is_some() && !same {
             return Err("请先结束 CSV 录制再更改数学公式".into());
         }
@@ -259,6 +276,27 @@ impl Recording {
             gaps,
         }
     }
+    pub fn preview_stats(&self, request: &str, name: &str) -> Result<String, String> {
+        let mut scope =
+            self.scope_compile(serde_json::from_str(request).map_err(|e| e.to_string())?)?;
+        let i = scope
+            .columns
+            .iter()
+            .position(|c| c.name == name)
+            .ok_or("找不到预览通道")?;
+        let n = self.shared_t.len();
+        if n == 0 {
+            return Ok(json!({"samples":0,"finite":0}).to_string());
+        }
+        let input = self.analysis_input(n.saturating_sub(128), n);
+        input.evaluate(&mut scope, &AtomicBool::new(false));
+        let y = &scope.columns[i].y;
+        let values: Vec<_> = y.iter().copied().filter(|x| x.is_finite()).collect();
+        Ok(json!({"samples":y.len(),"finite":values.len(),"last":y.last(),
+            "min":values.iter().copied().reduce(f64::min),"max":values.iter().copied().reduce(f64::max),
+            "mean":values.iter().sum::<f64>() / values.len() as f64,
+            "start":input.times.first(),"end":input.times.last()}).to_string())
+    }
     pub fn preview_scope(&self, request: &str, name: &str) -> Result<String, String> {
         let mut s =
             self.scope_compile(serde_json::from_str(request).map_err(|e| e.to_string())?)?;
@@ -294,7 +332,7 @@ impl Recording {
             }
         }
         let status = s.trigger.as_ref().map_or("free", Engine::status);
-        json!({"status":status,"serial":s.serial,"hits":s.hits,"first":self.shared_t.first()})
+        json!({"algorithm_errors":s.math.as_ref().map(Engine::algorithm_errors),"status":status,"serial":s.serial,"hits":s.hits,"first":self.shared_t.first()})
             .to_string()
     }
     pub fn trigger_snapshot(&self, zero: f64) -> Result<Box<Self>, String> {
@@ -393,12 +431,18 @@ mod tests {
             vec!["[模拟] ref".into(), "[模拟] yaw".into()],
             Stream::spawn(|t| Ok(vec![if t < 0.04 { 179. } else { -170. }, 179.])),
         );
-        assert!(r.validate_scope(&config().to_string(), r#"["ref"]"#).is_err());
-        r.validate_scope(&config().to_string(), r#"["ref","yaw"]"#).unwrap();
+        assert!(r
+            .validate_scope(&config().to_string(), r#"["ref"]"#)
+            .is_err());
+        r.validate_scope(&config().to_string(), r#"["ref","yaw"]"#)
+            .unwrap();
         assert!(r.scope.columns.is_empty());
         r.configure_scope(&config().to_string(), "[]").unwrap();
         let path = std::env::temp_dir().join(format!("scope-{}.csv", std::process::id()));
         r.record(path.to_str().unwrap()).unwrap();
+        let mut restored = config();
+        restored["algorithms"] = json!({});
+        r.configure_scope(&restored.to_string(), "[]").unwrap();
         assert!(r.configure_scope("{}", "[]").is_err());
         wait_for(&mut r, |r| r.end > 0.090);
         r.end_capture().unwrap();
@@ -441,6 +485,11 @@ mod tests {
         }
         assert_eq!(r.scope.hits, VecDeque::from([0.04]));
         assert_eq!(r.scope.columns[0].y, [0., 8., 8., 0., 8., 9., 10.]);
+        let stats: Value =
+            serde_json::from_str(&r.preview_stats(&config().to_string(), "err").unwrap()).unwrap();
+        assert_eq!(stats["samples"], 7);
+        assert_eq!(stats["max"], 10.);
+        assert_eq!(r.ai_samples("err", 0.).unwrap().1, &[10.]);
         assert_eq!(r.interval(2, 0., 0.06, "折线")[5], 10.);
         assert_eq!(r.at(2, 1.), 10.);
         assert!(!r.points(2, 200, 1., 1.).is_empty());

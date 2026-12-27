@@ -28,7 +28,7 @@ Popup {
     signal toast(string msg)
     signal activity(string message, string level)
     signal refreshContext()
-    readonly property string toolNames: "ld_get_state / ld_search_symbols / ld_get_code_location / ld_read_snapshot / ld_analyze_wave / ld_read_svd / ld_diagnose_fault / ld_read_rtt / ld_manage_window / ld_manage_watch / ld_bind_plots / ld_bind_pose / ld_batch / ld_write_vars / ld_inject_signal / ld_bind_external_policy / ld_emergency_stop / ld_probe_control"
+    readonly property string toolNames: "ld_get_state / ld_search_symbols / ld_get_code_location / ld_read_snapshot / ld_analyze_wave / ld_read_svd / ld_diagnose_fault / ld_read_rtt / ld_manage_window / ld_manage_watch / ld_bind_plots / ld_bind_pose / ld_batch / ld_write_vars / ld_inject_signal / ld_bind_external_policy / ld_emergency_stop / ld_probe_control / ld_manage_capsule / ld_manage_math / ld_preview_math / ld_manage_trigger / ld_create_algorithm / ld_update_algorithm / ld_compile_algorithm / ld_bind_algorithm / ld_run_algorithm / ld_set_algorithm_params / ld_test_algorithm / ld_compare_algorithm"
     readonly property string prompt:
         "你是连接到 LiveDebug 嵌入式实时调试器的 AI 控制与诊断工程师。\n当前上下文：芯片 `" +
         (device || "STM32F407IG") +
@@ -46,7 +46,7 @@ Popup {
         bridgePort +
         "/command）；不要凭空猜测变量名、地址或当前值，先调用 ld_get_state / ld_search_symbols / ld_read_snapshot 获取事实（含 decl_file/decl_line 定义行号）。\n2. 给变量绑定神经网络（PyTorch/ONNX）或 LQR/正弦信号时：\n   - 默认先用 mode='shadow' 在波形图产生 nn.* / ai.* 对比曲线，确认曲线合理且设置了 [min, max] 硬限幅，再由用户打开「允许 AI 写入目标内存」切换 mode='write'。\n   - 实机 write 由 Rust 探针线程直接写入（默认 1000 Hz，最高 2000 Hz），请查看 actual_write_hz / p95_dt_ms / max_dt_ms。极窄滤波或高 Kd 对象（如 TD h ≤ 1.5 ms）做连续扫频或正弦精度验收时，请关注 USB 探针约 1 ms 的帧粒度，必要时使用板端连续波形或放宽滤波步长。\n   - 外部 Python/PyTorch 推理循环务必使用单次往返端点 POST http://127.0.0.1:" +
         bridgePort +
-        "/controller/step；简单正弦/方波/LQR/导出 MLP(.npz/.json) 直接调用 ld_inject_signal。\n3. 读外设寄存器优先保持 include_side_effect=false，避免误清中断标志或弹出 FIFO。\n4. 多步界面编排（开 3D 窗、绑四元数、展开结构体、分配波形子图）尽量用 ld_batch 一次完成；任何异常震荡立即调用 ld_emergency_stop。\n\n可用工具：" +
+        "/controller/step；简单正弦/方波/LQR/导出 MLP(.npz/.json) 直接调用 ld_inject_signal。\n3. 读外设寄存器优先保持 include_side_effect=false，避免误清中断标志或弹出 FIFO。\n4. 多步界面编排（开 3D 窗、绑四元数、展开结构体、分配波形子图）尽量用 ld_batch 一次完成；任何异常震荡立即调用 ld_emergency_stop。\n5. F(x) 先用 ld_preview_math 验证，复杂算法先编译并用已知样本测试，再绑定并启动。输出只读。级联删除或替换前先向用户确认。\n\n可用工具：" +
         toolNames
 
     function copyPrompt() {
@@ -394,6 +394,6 @@ Popup {
     }
     function promptReady() {
         return cards.contentHeight > cards.height && promptArea.height > 0 && promptArea.width > 0 &&
-            promptArea.text === prompt && prompt.includes("4. 多步界面编排") && toolNames.split(" / ").length === 18
+            promptArea.text === prompt && prompt.includes("4. 多步界面编排") && toolNames.split(" / ").length === 30
     }
 }

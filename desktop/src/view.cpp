@@ -1,4 +1,6 @@
 #include "livedebug-quick/src/main.rs.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QProcess>
@@ -435,6 +437,12 @@ public:
         return names;
     }
     Q_INVOKABLE QString scopeState(const QString &command) { return text(data.scope_state(command.toStdString())); }
+    Q_INVOKABLE QString previewStats(const QString &config, const QString &name) const {
+        try { return text(data.preview_stats(config.toStdString(),name.toStdString())); }
+        catch (const std::exception &e) {
+            return QString::fromUtf8(QJsonDocument(QJsonObject{{"error",QString::fromUtf8(e.what())}}).toJson(QJsonDocument::Compact));
+        }
+    }
     Q_INVOKABLE QString previewScope(const QString &config, const QString &name) const {
         try { return text(data.preview_scope(config.toStdString(),name.toStdString())); }
         catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
@@ -830,6 +838,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AnalysisDialog.qml")), "LiveDebug", 1, 0, "AnalysisDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MathView.qml")), "LiveDebug", 1, 0, "MathView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AnalysisTools.qml")), "LiveDebug", 1, 0, "AnalysisTools");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TopSnapBar.qml")), "LiveDebug", 1, 0, "TopSnapBar");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SettingsDialog.qml")), "LiveDebug", 1, 0, "SettingsDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/UpdateDialog.qml")), "LiveDebug", 1, 0, "UpdateDialog");

@@ -755,5 +755,491 @@
         "action"
       ]
     }
+  },
+  {
+    "name": "ld_manage_capsule",
+    "aliases": [],
+    "permission": "ui",
+    "description": "管理独立变量或 F(x) 胶囊。close 仅隐藏，assign 用已观测变量名列表替换该变量胶囊的成员。编号从 1 开始。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "create",
+            "move",
+            "fold",
+            "show",
+            "close",
+            "assign"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "math",
+            "watch"
+          ]
+        },
+        "number": {
+          "type": "integer"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "collapsed": {
+          "type": "boolean"
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "ld_manage_math",
+    "aliases": [],
+    "permission": "ui",
+    "description": "查询、创建或编辑只读数学输出。输入依次为 A 至 Z，支持 dt、t、let、return、lowpass、integral 等。删除有引用的输出须确认 cascade，复制时给 new_name。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "create",
+            "update",
+            "duplicate",
+            "move",
+            "delete"
+          ]
+        },
+        "new_name": {
+          "type": "string"
+        },
+        "cascade": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expr": {
+          "type": "string"
+        },
+        "capsule": {
+          "type": "integer"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string"
+        },
+        "visible": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "ld_preview_math",
+    "aliases": [],
+    "permission": "read",
+    "description": "验证数学配置并预览最近最多 128 帧，保持原工程不变。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expr": {
+          "type": "string"
+        },
+        "capsule": {
+          "type": "integer"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string"
+        },
+        "visible": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "ld_manage_trigger",
+    "aliases": [],
+    "permission": "ui",
+    "description": "配置或读取触发及命中列表，locate 使用从 0 开始的命中序号。时间单位秒。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "configure",
+            "rearm",
+            "force",
+            "disable",
+            "locate"
+          ]
+        },
+        "index": {
+          "type": "integer"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "free",
+            "auto",
+            "normal",
+            "single"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "rise",
+            "fall",
+            "either",
+            "enter",
+            "exit",
+            "above",
+            "below",
+            "rate",
+            "expr"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "expr": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "level": {
+          "type": "number"
+        },
+        "low": {
+          "type": "number"
+        },
+        "hysteresis": {
+          "type": "number"
+        },
+        "dwell": {
+          "type": "number"
+        },
+        "holdoff": {
+          "type": "number"
+        },
+        "pre": {
+          "type": "number"
+        },
+        "post": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "ld_create_algorithm",
+    "aliases": [],
+    "permission": "ui",
+    "description": "创建主机算法草稿。id 用字母开头，输入输出和 params 使用 C 标识符，字段为 double。例 void init(){} void step(const Input& in, Output& out,double dt){out.y=param.Kp*in.x;}。C 用指针。无头文件、系统调用或 MCU 写入。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string",
+          "enum": [
+            "c",
+            "cpp"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "language",
+        "code",
+        "inputs",
+        "outputs"
+      ]
+    }
+  },
+  {
+    "name": "ld_update_algorithm",
+    "aliases": [],
+    "permission": "ui",
+    "description": "修改草稿后需要重新编译和绑定，保留运行中的版本。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string",
+          "enum": [
+            "c",
+            "cpp"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "ld_compile_algorithm",
+    "aliases": [],
+    "permission": "ui",
+    "description": "在 Linux 隔离环境编译草稿为受限 WASM，并检查初始化。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "ld_bind_algorithm",
+    "aliases": [],
+    "permission": "ui",
+    "description": "按声明顺序指定输入通道名，输出为 id.字段。绑定后执行 ld_run_algorithm。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "capsule": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "bindings"
+      ]
+    }
+  },
+  {
+    "name": "ld_run_algorithm",
+    "aliases": [],
+    "permission": "ui",
+    "description": "在 F(x) 中启动、重置、停止或查询算法。替换活动版本必须 replace=true。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "start",
+            "status",
+            "reset",
+            "stop",
+            "discard"
+          ]
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "ld_set_algorithm_params",
+    "aliases": [],
+    "permission": "ui",
+    "description": "仅修改已有数值参数。无草稿时直接应用并重置算法状态，无需编译。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "params"
+      ]
+    }
+  },
+  {
+    "name": "ld_test_algorithm",
+    "aliases": [],
+    "permission": "read",
+    "description": "独立实例测试 1–1024 帧，按声明顺序传入二维数组，dt 为秒，首帧 dt=0。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "dt": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "samples",
+        "dt"
+      ]
+    }
+  },
+  {
+    "name": "ld_compare_algorithm",
+    "aliases": [],
+    "permission": "read",
+    "description": "逐帧比较测试输出与 reference 矩阵，返回最大绝对误差和 RMSE。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "reference": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "dt": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "samples",
+        "reference",
+        "dt"
+      ]
+    }
   }
 ]

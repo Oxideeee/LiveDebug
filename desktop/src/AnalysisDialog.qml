@@ -150,6 +150,7 @@ Popup {
         const current = project.analysisConfig || {}
         const config = triggering ? {math:current.math || [], trigger:t}
                                   : {math:channels, trigger:Object.assign({},defaults,current.trigger)}
+        if (current.algorithms) config.algorithms=current.algorithms
         if (!triggering && !creating && channel) {
             const before = current.math?.[selected]?.name
             if (before && before !== channel.name) {

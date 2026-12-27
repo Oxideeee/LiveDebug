@@ -11,6 +11,7 @@ fn tools(active: bool) -> Value {
         {"name":"ld_get_code_location","description":"按 Thumb 指令地址、函数名或变量名查询启动 ELF 的源码位置","inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "addr":{"type":["integer","string"]},"address":{"type":["integer","string"]},"func_name":{"type":"string"},"var_name":{"type":"string"}
         }}},
+        {"name":"ld_manage_math","description":"只读列出启动工程的数学输出及输入。编辑运行中窗口请连接 GUI /mcp。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list"]}},"additionalProperties":false}},
         {"name":"ld_get_state","description":"查询启动时载入的工程、监视项和窗口","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"ld_search_symbols","description":"检索 ELF 变量及成员，支持 * 和 ?，数组下标按字面匹配","inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "query":{"type":"string","maxLength":256},"offset":{"type":"integer","minimum":0},
@@ -109,6 +110,7 @@ fn state(data: &Value) -> Value {
     json!({"ok":true,"offline":true,"connected":false,"running":false,"paused":false,"write_unlocked":false,
         "device":t["device"],"elf":t["elf"],"elf_path":t["elf"],"warning":data["warning"],
         "symbol_count":data["symbols"].as_array().map_or(0,Vec::len),"watch_count":watches.len(),
+        "math":p["analysis"]["math"],"trigger":p["analysis"]["trigger"],
         "watch":watches,"watches":watches,"windows":windows,"window_count":windows.len()})
 }
 
@@ -261,6 +263,9 @@ fn call(data: &Value, code: &Code, live: Option<&Live>, p: &Value) -> Result<Val
     }
     if p["name"] == "ld_get_code_location" {
         return code.query(data, a);
+    }
+    if p["name"] == "ld_manage_math" {
+        return Ok(json!({"ok":true,"read_only":true,"math":data["profile"]["analysis"]["math"].as_array().cloned().unwrap_or_default()}));
     }
     if p["name"] == "ld_get_state" {
         Ok(live.map_or_else(|| state(data), |l| l.state(state(data))))

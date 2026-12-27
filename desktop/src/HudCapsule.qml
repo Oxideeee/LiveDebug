@@ -18,6 +18,20 @@ Rectangle {
     property var windowBadgesFor: null // function(name) -> ["波1", "3D1", ...]
 
     property bool mathMode: false
+    property var mathTargets: []
+    signal transferRequested(var watch, var destination, bool copyOutput)
+    property string selectedMath: ""
+    function selectMath(w) {
+        if (!mathMode) return
+        selectedMath = w.name
+        forceActiveFocus()
+    }
+    onWatchesChanged: if (mathMode && !watches.some(w => w.name === selectedMath)) selectedMath = ""
+    Keys.onDeletePressed: event => {
+        const w = mathMode && !collapsed && watches.find(w => w.name === selectedMath)
+        event.accepted = !!w
+        if (w) removeRequested(w)
+    }
     property bool closable: mathMode
     property bool aiMode: false
     property string titleText: aiMode ? "AI 变量" : "变量"
@@ -286,6 +300,7 @@ Rectangle {
         treeList.forceLayout()
         const item = treeList.itemAtIndex(idx)
         if (!item) return false
+        hud.selectMath(item.w)
         hud.menuTargetRow = item.modelData
         hud.menuTargetItem = item
         const menu = hud.mathMode ? mathMenu : rowMenu
@@ -369,8 +384,22 @@ Rectangle {
             onTriggered: hud.setTrigger(mathMenu.target)
         }
         ThemedMenuItem {
-            text: "移除变量"
+            objectName: "mathDelete"
+            text: mathMenu.target.draft ? "删除草稿    Delete" : "删除数学输出    Delete"
             onTriggered: hud.removeRequested(mathMenu.target)
+        }
+        Instantiator {
+            model: hud.mathTargets.length * 2
+            delegate: ThemedMenuItem {
+                required property int index
+                readonly property var destination: hud.mathTargets[Math.floor(index / 2)]
+                readonly property bool copying: index % 2 === 0
+                text: (copying ? "复制到 " : "移动到 ") + (destination?.titleText || "")
+                enabled: !!destination && !(mathMenu.target.draft && destination.draft)
+                onTriggered: hud.transferRequested(mathMenu.target, destination, copying)
+            }
+            onObjectAdded: (i, item) => mathMenu.addItem(item)
+            onObjectRemoved: (i, item) => mathMenu.removeItem(item)
         }
     }
 
@@ -626,6 +655,7 @@ Rectangle {
                     onTriggered: if (grab.pressed && !grab.dragged) grab.sendDrag(false)
                 }
                 onPressed: {
+                    hud.selectMath(row.w)
                     crossing = dragged = false
                     origin = mapToItem(hud,mouseX,mouseY)
                     if (!row.w.draft) hold.restart()
@@ -746,7 +776,7 @@ Rectangle {
                         anchors.fill: parent
                         row: rowItem
                     }
-                    color: rowHover.hovered ? Theme.withAlpha(Theme.hover, 0.72) : "transparent"
+                    color: hud.mathMode && hud.activeFocus && hud.selectedMath === rowItem.w.name ? Theme.selBg : rowHover.hovered ? Theme.withAlpha(Theme.hover, 0.72) : "transparent"
                     HoverHandler { id: rowHover }
 
                     // Poll struct raw hex and expanded child values every fourth value update (~5Hz, non-blocking async cache)
@@ -921,6 +951,7 @@ Rectangle {
                         enabled: !hud.aiMode
                         acceptedButtons: Qt.RightButton
                         onTapped: {
+                            hud.selectMath(rowItem.w)
                             hud.menuTargetRow = modelData
                             hud.menuTargetItem = rowItem
                             const menu = hud.mathMode ? mathMenu : rowMenu

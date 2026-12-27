@@ -160,6 +160,7 @@ pub fn serve_http(port: u16, state: BridgeState) -> std::io::Result<()> {
 // ---------------------------------------------------------------------------
 // In-GUI stoppable HTTP / MCP bridge controller (1:1 Python AiBridgeDialog)
 // ---------------------------------------------------------------------------
+mod algorithms;
 mod dispatch;
 pub(crate) mod io;
 mod runtime;
@@ -388,7 +389,7 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .len(),
-                18
+                30
             );
             let initial = state();
             assert_eq!(initial["watch_count"], 0);

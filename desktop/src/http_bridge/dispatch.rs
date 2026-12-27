@@ -127,11 +127,15 @@ impl Dispatcher {
             .flatten()
             .take(5)
             .map(|(key, v)| {
-                let value = match v {
-                    Value::Array(a) => format!("[{}]", a.len()),
-                    Value::Object(o) => format!("{{{}}}", o.len()),
-                    Value::String(s) => s.chars().take(48).collect(),
-                    _ => v.to_string(),
+                let value = if key == "code" {
+                    "[源码]".to_owned()
+                } else {
+                    match v {
+                        Value::Array(a) => format!("[{}]", a.len()),
+                        Value::Object(o) => format!("{{{}}}", o.len()),
+                        Value::String(s) => s.chars().take(48).collect(),
+                        _ => v.to_string(),
+                    }
                 };
                 format!("{}={value}", key.chars().take(32).collect::<String>())
             })
@@ -187,6 +191,18 @@ impl Dispatcher {
         if name != "ld_emergency_stop" && !args.is_null() && !args.is_object() {
             return error("expected arguments object");
         }
+        if name.starts_with('_') {
+            return error("private operation");
+        }
+        if matches!(
+            name,
+            "ld_compile_algorithm" | "ld_test_algorithm" | "ld_compare_algorithm"
+        ) {
+            return algorithms::run(self, name, args).unwrap_or_else(error);
+        }
+        self.enqueue(name, args)
+    }
+    pub(super) fn enqueue(&self, name: &str, args: &Value) -> Value {
         // A slow model load must not restart an injector after emergency stop.
         let stop_generation = self.stop_generation();
         let injector = if name == "ld_inject_signal"

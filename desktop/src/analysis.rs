@@ -2,6 +2,7 @@
 //! injector, file system or probe. All signal state belongs to one engine.
 mod signal;
 mod trigger;
+mod wasm;
 use crate::ai_engine::expr::{parse_signal, Expr};
 use serde_json::Value;
 use signal::Signal;
@@ -161,10 +162,22 @@ fn lower(e: &mut Expr, base: usize, stages: &mut Vec<(Expr, Signal)>) -> Result<
     }
     Ok(())
 }
+enum Operation {
+    Formula(usize, Formula),
+    Algorithm(wasm::Worker),
+}
+impl Operation {
+    fn inputs(&self) -> &[usize] {
+        match self {
+            Self::Formula(_, f) => &f.inputs,
+            Self::Algorithm(w) => &w.inputs,
+        }
+    }
+}
 pub(crate) struct Engine {
     raw: usize,
     frame: Vec<f64>,
-    plan: Vec<(usize, Formula)>,
+    plan: Vec<Operation>,
     trigger: Option<Trigger>,
     last: Option<f64>,
 }
@@ -179,25 +192,70 @@ impl Engine {
             }
             names.push(n.to_owned());
         }
-        let mut pending = defs
-            .iter()
-            .enumerate()
-            .map(|(i, d)| {
-                Formula::new(d, &names)
-                    .map(|f| (i + raw.len(), f))
-                    .map_err(|e| format!("{} · {e}", names[i + raw.len()]))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut pending = Vec::new();
+        for (i, d) in defs.iter().enumerate() {
+            let index = i + raw.len();
+            if let Some(id) = d["algorithm"].as_str() {
+                let spec = &config["algorithms"][id];
+                let output = spec["outputs"]
+                    .as_array()
+                    .and_then(|a| a.iter().position(|v| v == &d["output"]))
+                    .ok_or("缺少算法输出")?;
+                let inputs = d["inputs"]
+                    .as_array()
+                    .ok_or("缺少输入")?
+                    .iter()
+                    .map(|v| {
+                        names
+                            .iter()
+                            .position(|n| v == n)
+                            .ok_or_else(|| format!("缺少算法输入 · {v}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let worker = pending.iter_mut().find_map(|op| match op {
+                    Operation::Algorithm(w) if w.id == id => Some(w),
+                    _ => None,
+                });
+                if let Some(w) = worker {
+                    if w.inputs != inputs {
+                        return Err("同一算法各输出必须使用相同输入".into());
+                    }
+                    w.outputs.push((index, output));
+                } else {
+                    if pending
+                        .iter()
+                        .filter(|op| matches!(op, Operation::Algorithm(_)))
+                        .count()
+                        >= 4
+                    {
+                        return Err("最多同时运行 4 个算法".into());
+                    }
+                    let mut w = wasm::Worker::new(id, spec, inputs)?;
+                    w.outputs.push((index, output));
+                    pending.push(Operation::Algorithm(w));
+                }
+            } else {
+                let f = Formula::new(d, &names).map_err(|e| format!("{} · {e}", names[index]))?;
+                pending.push(Operation::Formula(index, f));
+            }
+        }
         let mut plan = Vec::new();
         let mut ready = vec![false; names.len()];
         ready[..raw.len()].fill(true);
         while !pending.is_empty() {
             let i = pending
                 .iter()
-                .position(|(_, f)| f.inputs.iter().all(|&j| ready[j]))
+                .position(|op| op.inputs().iter().all(|&j| ready[j]))
                 .ok_or("数学通道循环引用")?;
             let op = pending.swap_remove(i);
-            ready[op.0] = true;
+            match &op {
+                Operation::Formula(i, _) => ready[*i] = true,
+                Operation::Algorithm(w) => {
+                    for &(i, _) in &w.outputs {
+                        ready[i] = true
+                    }
+                }
+            }
             plan.push(op);
         }
         let trigger = Trigger::new(&config["trigger"], &names)?;
@@ -221,10 +279,24 @@ impl Engine {
             return None;
         }
         self.frame[..self.raw].copy_from_slice(raw);
-        for (i, f) in &mut self.plan {
-            self.frame[*i] = f.step(t, dt, &self.frame)
+        for op in &mut self.plan {
+            match op {
+                Operation::Formula(i, f) => self.frame[*i] = f.step(t, dt, &self.frame),
+                Operation::Algorithm(w) => w.step(t, dt, &mut self.frame),
+            }
         }
         self.trigger.as_mut()?.step(t, dt, &self.frame)
+    }
+    pub fn algorithm_errors(&self) -> Value {
+        let mut errors = serde_json::Map::new();
+        for op in &self.plan {
+            if let Operation::Algorithm(w) = op {
+                if let Some(e) = &w.error {
+                    errors.insert(w.id.clone(), Value::String(e.clone()));
+                }
+            }
+        }
+        Value::Object(errors)
     }
     pub fn values(&self) -> &[f64] {
         &self.frame[self.raw..]

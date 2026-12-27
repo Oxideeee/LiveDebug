@@ -177,7 +177,7 @@ ApplicationWindow {
     function readAnalysis(value) {
         if (!value || !Array.isArray(value.math)) return ({})
         if (!value.math.every(m=>m && typeof m.name==="string" && Array.isArray(m.inputs))) return ({})
-        return {math:value.math,trigger:Object.assign({},analysisDialog.defaults,value.trigger)}
+        return {math:value.math,algorithms:value.algorithms || {},trigger:Object.assign({},analysisDialog.defaults,value.trigger)}
     }
     property var analysisConfig: ({})
     property bool analysisReady: false
@@ -217,9 +217,28 @@ ApplicationWindow {
     }
     function showMath(name,seeds,owner=mathHud,draftName="") {
         if (analysisDialog.visible || triggerDialog.visible) { notify("请先应用或取消当前设置","warn"); return }
+        const row=mathRows.find(m=>m.name===name)
+        if (row?.algorithm) {
+            algorithmInfo.text=analysisConfig.algorithms[row.algorithm].code
+            algorithmInfoDialog.title="F(x) · "+row.algorithm+" · 只读源码"
+            algorithmInfoDialog.open()
+            return
+        }
         owner.reveal()
         editingCapsule = owner
         analysisDialog.editMath(name,seeds,owner.groupNumber,draftName)
+    }
+    Dialog {
+        id: algorithmInfoDialog
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(680,root.width-40)
+        height: Math.min(520,root.height-40)
+        background: GlassPanel { underlay: true }
+        contentItem: ScrollView {
+            TextArea { id: algorithmInfo; readOnly:true; color:Theme.fg; font.family:"monospace"; selectByMouse:true }
+        }
+        standardButtons: Dialog.Close
     }
     function showTrigger(source) {
         if (analysisDialog.visible || triggerDialog.visible) { notify("请先应用或取消当前设置","warn"); return }
@@ -235,6 +254,11 @@ ApplicationWindow {
     }
     function applyAnalysis(config,restore=false) {
         const next=Object.assign({},config,{version:1})
+        const algorithms={}
+        for (const row of next.math || []) {
+            if (row.algorithm && config.algorithms?.[row.algorithm]) algorithms[row.algorithm]=config.algorithms[row.algorithm]
+        }
+        if (config.algorithms) next.algorithms=algorithms
         const err=recording.configureScope(JSON.stringify(next),JSON.stringify(analysisSources))
         if (err) return err
         const wasTriggering=triggering
@@ -253,6 +277,70 @@ ApplicationWindow {
         if (!analysisConfig.math?.length && (!trigger.mode || trigger.mode==="free")) return
         const err=applyAnalysis(analysisConfig,true)
         if (err) notify("分析配置未启用 · "+err,"warn")
+    }
+    function analysisEditBusy() {
+        return analysisDialog.visible || triggerDialog.visible || mathConfirmation.visible ? "请先完成当前设置或删除确认" : ""
+    }
+    function mathEditError() {
+        if (recording.capturePath()) return "请先结束 CSV 录制"
+        if (analysisDialog.visible || triggerDialog.visible) return "请先应用或取消当前设置"
+        return ""
+    }
+    function freeTrigger() { return Object.assign({}, analysisDialog.defaults) }
+    function mathDependents(name) { return mathHud.dependents(name) }
+    function removeMath(name, cascade=false) { return mathHud.removeOutput(name, cascade) }
+    function requestMathRemoval(name) {
+        const lock = mathEditError()
+        if (lock) { notify(lock, "warn"); return }
+        const plan = mathHud.removalPlan(name)
+        if (plan.warning) {
+            mathConfirmation.outputName = name
+            mathConfirmation.warning = plan.warning
+            mathConfirmation.open()
+            return
+        }
+        const err = removeMath(name)
+        if (err) notify(err, "warn")
+    }
+    Dialog {
+        id: mathConfirmation
+        property string outputName
+        property string warning
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(460, root.width - 32)
+        title: "删除数学输出"
+        background: GlassPanel { underlay: true }
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                color: Theme.fg
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: "删除 " + mathConfirmation.outputName + " 将" + mathConfirmation.warning + "。原始变量会保留。"
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                PillButton { text: "取消"; variant: "ghost"; onClicked: mathConfirmation.reject() }
+                PillButton { text: "确认删除"; onClicked: mathConfirmation.accept() }
+            }
+        }
+        onAccepted: {
+            if (mathHud.removalPlan(outputName).warning !== warning) {
+                root.notify("引用已变化，请重新确认删除", "warn")
+                return
+            }
+            const err = root.removeMath(outputName, true)
+            if (err) root.notify(err, "warn")
+        }
+    }
+    function unbindMath(names) {
+        // Normal chart edits prune unowned inputs. Removing a formula must keep its raw watches.
+        for (let i = 0; i < panels.count; ++i) {
+            const p = panels.itemAt(i)
+            if (!p || !p.bindingsList().some(n => names.includes(n))) continue
+            mathHud.unbindPanel(p, names)
+        }
     }
     function editMathStyle(w,change) {
         analysisConfig=Object.assign({},analysisConfig,{math:analysisConfig.math.map(m=>m.name===w.name?Object.assign({},m,change):m)})
@@ -648,6 +736,7 @@ ApplicationWindow {
         if (item) extraCapsules = extraCapsules.concat([item])
     }
     function restoreCapsules(doc) {
+        analysisTools.drafts={}
         const old = extraCapsules
         extraCapsules = []
         for (const c of old) c.destroy()
@@ -1041,6 +1130,7 @@ ApplicationWindow {
         return {ok:true,win_id:allWindows[i].win_id,windows:aiWindows()}
     }
     function aiAdd(name) {
+        if (mathRows.some(m=>m.name===name)) return
         if (virtualName(name) && names.includes(name)) return
         if (!watches.some(w=>watchName(w)===name) && !arrayOwner(name)) {
             const row=liveSymbols.find(s=>watchName(s)===name)
@@ -1058,6 +1148,7 @@ ApplicationWindow {
     function aiWatch(a) {
         const ns=a.names || (a.name ? [a.name] : [])
         const op=a.action
+        if (ns.some(n=>mathRows.some(m=>m.name===n))) throw Error("数学输出请使用 ld_manage_math")
         if (op==="clear_samples") recording.clearSamples()
         else if (op==="clear" || op==="remove") {
             aiVarNames = op==="clear" ? [] : aiVarNames.filter(n => !ns.includes(n))
@@ -1095,8 +1186,21 @@ ApplicationWindow {
         appendLog("[AI] 绑定 " + kind + " · " + needed.filter(Boolean).join(", "))
         return {ok:true,win_id:allWindows[i].win_id}
     }
+    function markAnalysisDirty() { stage.dirty=true }
+    AnalysisTools {
+        id: analysisTools
+        project: root
+        hud: hudCapsule
+        defaults: analysisDialog.defaults
+    }
     function aiContext(cmd,a) {
+        if (cmd.endsWith("_algorithm") || cmd==="ld_set_algorithm_params" || cmd.startsWith("_algorithm_"))
+            return analysisTools.algorithm(cmd,a)
         switch(cmd) {
+        case "ld_manage_capsule": return analysisTools.capsule(a)
+        case "ld_manage_math": return analysisTools.math(a,false)
+        case "ld_preview_math": return analysisTools.math(a,true)
+        case "ld_manage_trigger": return analysisTools.trigger(a)
         case "ld_manage_window": return aiWindow(a)
         case "ld_manage_watch": return aiWatch(a)
         case "ld_bind_pose": return aiBind("pose",a)
@@ -1119,7 +1223,7 @@ ApplicationWindow {
             }
             // fall through
         case "ld_get_state":
-            return {watch:watches,windows:aiWindows(),device:targetDevice,elf:targetElf,elf_path:targetElf,probe:connected&&!isHardware?"mock":targetProbe,symbol_count:liveSymbols.length}
+            return {watch:watches.concat(mathRows),math:mathRows,trigger,trigger_state:triggerState,capsules:analysisTools.list(),algorithms:Object.keys(analysisConfig.algorithms || {}),windows:aiWindows(),device:targetDevice,elf:targetElf,elf_path:targetElf,probe:connected&&!isHardware?"mock":targetProbe,symbol_count:liveSymbols.length}
         case "ld_search_symbols": case "ld_get_code_location":
             return {symbols:liveSymbols,source:projectSource,profile:{target:{elf:targetElf}}}
         case "ld_diagnose_fault": case "ld_read_svd": {
@@ -1129,9 +1233,11 @@ ApplicationWindow {
         }
         case "ld_inject_signal": case "ld_bind_external_policy": case "ld_write_vars": case "ld_read_snapshot": {
             const wanted=a.names || (a.outputs || a.writes || [a]).map(o=>typeof o==="string"?o:o.target || o.name || o.var)
-            const targets=watches.map(w=>w.currentAddress ? Object.assign({},w,{addr:w.currentAddress}) : w)
+            const mathNames=mathRows.map(m=>m.name)
+            if (cmd!=="ld_read_snapshot" && wanted.some(n=>mathNames.includes(n))) throw Error("数学输出只读")
+            const targets=watches.filter(w=>!mathNames.includes(watchName(w))).map(w=>w.currentAddress ? Object.assign({},w,{addr:w.currentAddress}) : w)
             for (const n of wanted.concat(a.inputs || [])) {
-                if (!n || targets.some(w=>(w.watch_name || w.name)===n)) continue
+                if (!n || mathNames.includes(n) || targets.some(w=>(w.watch_name || w.name)===n)) continue
                 const row=liveSymbols.find(s=>(s.watch_name || s.name)===n)
                 if (row) targets.push(row)
             }
@@ -1691,7 +1797,7 @@ ApplicationWindow {
                     logEntries.filter(e => e.msg === "重复日志测试").length !== 2) return "FAIL:log_rows"
             if (!aiBridgeDialog.promptReady() || !aiBridgeDialog.prompt.includes(targetElf)) return "FAIL:prompt_card"
             aiBridgeDialog.close()
-            return "OK:log_rows=" + logDrawer.listView.count + ",prompt_tools=18,dirs=persisted"
+            return "OK:log_rows=" + logDrawer.listView.count + ",prompt_tools=30,dirs=persisted"
         }
         return "FAIL:unknown_step"
     }

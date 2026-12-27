@@ -86,7 +86,7 @@ fn names(r: &Recording, a: &Value) -> Vec<String> {
         .map(str::to_owned)
         .collect();
     if a["include_watch"].as_bool().unwrap_or(ns.is_empty()) {
-        for s in r.names() {
+        for s in r.names().into_iter().chain(r.math_names()) {
             let n = s.trim_start_matches("[模拟] ").to_string();
             if !ns.contains(&n) {
                 ns.push(n)
@@ -371,6 +371,9 @@ impl Runtime {
             return Err("write_locked".into());
         }
         let b = Binding::parse(a, external)?;
+        if b.write && r.math_names().any(|name| b.inputs.contains(&name) || b.outputs.iter().any(|o| o.target == name)) {
+            return Err("数学通道仅用于主机分析".into());
+        }
         let mut destinations = Vec::new();
         let ns: Vec<_> = b.outputs.iter().map(|o| o.name.clone()).collect();
         for o in &b.outputs {
@@ -694,7 +697,21 @@ impl Runtime {
         }
         let value = match req.command.as_str() {
             "ld_get_state" => self.state(r, ctx),
-            "ld_manage_window" | "ld_manage_watch" | "ld_bind_plots" | "ld_bind_pose" => ctx,
+            "ld_manage_capsule"
+            | "ld_manage_math"
+            | "ld_preview_math"
+            | "ld_manage_trigger"
+            | "ld_create_algorithm"
+            | "ld_update_algorithm"
+            | "ld_bind_algorithm"
+            | "ld_run_algorithm"
+            | "ld_set_algorithm_params"
+            | "_algorithm_source"
+            | "_algorithm_compiled"
+            | "ld_manage_window"
+            | "ld_manage_watch"
+            | "ld_bind_plots"
+            | "ld_bind_pose" => ctx,
             "ld_read_rtt" => {
                 let mut out = ctx;
                 out["stream_channels"] = json!(r

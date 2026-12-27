@@ -35,6 +35,7 @@ fn main() {
         "src/HistoryDialog.qml",
         "src/AnalysisDialog.qml",
         "src/MathView.qml",
+        "src/AnalysisTools.qml",
         "src/TopSnapBar.qml",
         "src/SettingsDialog.qml",
         "src/UpdateDialog.qml",

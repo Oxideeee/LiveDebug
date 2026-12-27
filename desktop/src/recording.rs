@@ -1543,6 +1543,7 @@ impl Recording {
         let c = self
             .channels
             .iter()
+            .chain(self.scope.columns.iter())
             .chain(self.magnitudes.iter().map(|m| &m.data))
             .find(|c| c.name.trim_start_matches("[模拟] ") == name)?;
         let ts = c.times(&self.shared_t);
@@ -1873,6 +1874,10 @@ impl Recording {
     }
     pub fn duration(&self) -> f64 {
         self.end - self.start
+    }
+
+    pub(crate) fn math_names(&self) -> impl Iterator<Item = String> + '_ {
+        self.scope.columns.iter().map(|c| c.name.clone())
     }
 
     pub fn names(&self) -> Vec<String> {
