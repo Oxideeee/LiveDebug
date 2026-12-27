@@ -28,7 +28,7 @@ Popup {
     signal toast(string msg)
     signal activity(string message, string level)
     signal refreshContext()
-    readonly property string toolNames: "ld_get_state / ld_search_symbols / ld_get_code_location / ld_read_snapshot / ld_analyze_wave / ld_read_svd / ld_diagnose_fault / ld_read_rtt / ld_manage_window / ld_manage_watch / ld_bind_plots / ld_bind_pose / ld_batch / ld_write_vars / ld_inject_signal / ld_bind_external_policy / ld_emergency_stop / ld_probe_control / ld_manage_capsule / ld_manage_math / ld_preview_math / ld_manage_trigger / ld_create_algorithm / ld_update_algorithm / ld_compile_algorithm / ld_bind_algorithm / ld_run_algorithm / ld_set_algorithm_params / ld_test_algorithm / ld_compare_algorithm"
+    readonly property string toolNames: "ld_get_state / ld_search_symbols / ld_get_code_location / ld_read_snapshot / ld_analyze_wave / ld_read_svd / ld_diagnose_fault / ld_read_rtt / ld_manage_window / ld_manage_watch / ld_bind_plots / ld_bind_pose / ld_batch / ld_write_vars / ld_inject_signal / ld_bind_external_policy / ld_emergency_stop / ld_probe_control / ld_manage_capsule / ld_manage_math / ld_preview_math / ld_manage_tuning / ld_apply_tuning / ld_rollback_tuning / ld_manage_response / ld_analyze_response / ld_manage_experiments / ld_compare_experiments / ld_manage_trigger / ld_create_algorithm / ld_update_algorithm / ld_compile_algorithm / ld_bind_algorithm / ld_run_algorithm / ld_set_algorithm_params / ld_test_algorithm / ld_compare_algorithm"
     readonly property string prompt:
         "你是连接到 LiveDebug 嵌入式实时调试器的 AI 控制与诊断工程师。\n当前上下文：芯片 `" +
         (device || "STM32F407IG") +

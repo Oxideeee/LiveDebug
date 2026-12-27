@@ -437,6 +437,8 @@ public:
         try { data.validate_scope(config.toStdString(),sources.toStdString()); return {}; }
         catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
     }
+    Q_INVOKABLE QString tune(const QString &request) { return text(data.tune(request.toStdString())); }
+    Q_INVOKABLE QString response(const QString &request) const { return text(data.response(request.toStdString())); }
     Q_INVOKABLE QString configureScope(const QString &config, const QString &sources) {
         try { data.configure_scope(config.toStdString(),sources.toStdString()); return {}; }
         catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
@@ -848,6 +850,9 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AnalysisDialog.qml")), "LiveDebug", 1, 0, "AnalysisDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MathView.qml")), "LiveDebug", 1, 0, "MathView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ResponseView.qml")), "LiveDebug", 1, 0, "ResponseView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TuningPanel.qml")), "LiveDebug", 1, 0, "TuningPanel");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ExperimentPlot.qml")), "LiveDebug", 1, 0, "ExperimentPlot");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AnalysisTools.qml")), "LiveDebug", 1, 0, "AnalysisTools");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TopSnapBar.qml")), "LiveDebug", 1, 0, "TopSnapBar");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SettingsDialog.qml")), "LiveDebug", 1, 0, "SettingsDialog");

@@ -389,7 +389,7 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .len(),
-                30
+                37
             );
             let initial = state();
             assert_eq!(initial["watch_count"], 0);

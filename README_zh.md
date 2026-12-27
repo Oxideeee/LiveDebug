@@ -108,9 +108,17 @@ Python 在 Linux 上用 Bubblewrap、util-linux 和系统 `/usr/bin/python3` 独
 - 🚨 **HardFault 一键诊断**：读取 SCB 与栈帧寄存器、`EXC_RETURN` 自动展开并反解 ELF 函数与 DWARF 行号，生成可复制诊断报告。
 - 💬 **SEGGER RTT 终端**：自动扫描 SRAM `_SEGGER_RTT` 控制块，支持 ANSI 彩色日志、命令历史、HEX 发送、UTF-8 导出及 JustFloat / Fixed / FireWater 二进制流直通 `rtt.ch*` 波形。
 
+## 参数调节与阶跃响应
+
+在 **＋ → 调参胶囊** 拖入已采样的 RAM 标量，或点加号选择符号。双击标题改名，右键参数设置范围、步进、单次最大变化、写入频率（最高 50 Hz）、单位、颜色和控件。默认手动应用，松手和实时模式也需要本地解锁。逐项查看读回结果，回滚会尝试写入上一次修改前的值，仍可能失败。重连不会自动恢复写权限。
+
+在 **＋ → 响应分析** 选择目标和反馈，可指定输出、饱和限幅、角度周期和调参胶囊编号。自动捕获只观察目标变化，不发送运动指令。回放时定位到阶跃附近再截取。勾选实验后以阶跃起点对齐，可编辑时间偏移、归一化或选择基准。延迟取 10% 到达时间，上升取 10%～90%，调节时间要求在误差带内持续到后窗结束且达到保持时长。查看尾段误差前先核对丢帧、截断和稳定状态。工程保存最近 50 组未固定实验及固定实验，曲线经过降采样，可单独导出 JSON。载入参数只填充锁定的草稿。
+
+桌面 MCP 增加 `ld_manage_tuning`、`ld_apply_tuning`、`ld_rollback_tuning`、`ld_manage_response`、`ld_analyze_response`、`ld_manage_experiments` 和 `ld_compare_experiments`。写入需要本地和 AI 双重授权。返回 pending 后用调参列表查询异步读回结果。
+
 ## AI 调试接口与 `1,000 Hz` 闭环控制
 
-- 🤖 **本地 HTTP + MCP 网桥** 只监听 `127.0.0.1`。在桌面「AI 接口」启动后，连接该端口的 `/mcp` 可使用 30 个工具。`--mcp` 是独立进程，可用 `ld_manage_math` 的 `list` 读取启动工程，不能修改桌面窗口。
+- 🤖 **本地 HTTP + MCP 网桥** 只监听 `127.0.0.1`。在桌面「AI 接口」启动后，连接该端口的 `/mcp` 可使用 37 个工具。`--mcp` 是独立进程，可用 `ld_manage_math` 的 `list` 读取启动工程，不能修改桌面窗口。
 - **用 AI 创建主机算法（主线新增）** 先用 `ld_manage_math` 查询同步输入，简单公式用 `ld_preview_math` 预览最近 128 帧，再创建。用 `ld_manage_capsule` 管理分组，用 `ld_manage_trigger` 绑定触发。复杂算法通过 `ld_create_algorithm` 提供 C 或 C++ 源码，依次调用 `ld_compile_algorithm`、`ld_test_algorithm`、`ld_compare_algorithm`、`ld_bind_algorithm`、`ld_run_algorithm`。活动输出可用于波形、快照和分析。右键设置可查看和修改源码。`ld_set_algorithm_params` 修改已声明参数，无需重新编译，会重置计算状态。修改源码请使用 `ld_update_algorithm`，新草稿不影响当前版本。保存工程时保留活动算法，未应用的草稿只在本窗口内保留。
 - **C/C++ 编译环境** 源码编译仅支持启用了用户命名空间的 Linux，需安装 Bubblewrap、util-linux、Clang 和 LLD，工具链放在 `~/.local/opt/ld-wasm/bin` 或 PATH。执行使用内置 wasmi，禁止系统导入、头文件和标准库。首帧和采样断点的 `dt` 为零，后续单位为秒。示例声明 `inputs=["x"]`、`outputs=["y"]`、`params={"gain":2}`，C++ 源码为 `void init(){} void step(const Input& in, Output& out, double dt){out.y=param.gain*in.x;}`。C 使用结构体指针。算法只在主机运行，无需改 MCU 固件。
 - 🎛️ **探针线程直写注入**：实机 `write` 注入器直接运行于 Rust 探针工作线程（默认 **`1,000 Hz`**，上限 **`2,000 Hz`**），零 FIFO 堆积，实时回报 `actual_write_hz / p95_dt_ms / max_dt_ms`；支持 `expr`（22 个数学函数）、`lqr`、`.npz`/`.json` `mlp` 与外部 `/controller/step` 策略。

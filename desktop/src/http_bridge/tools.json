@@ -239,7 +239,8 @@
             "fft",
             "svd",
             "mem",
-            "rtt"
+            "rtt",
+            "response"
           ],
           "description": "spawn 时窗口类型"
         },
@@ -567,10 +568,28 @@
             }
           }
         },
-        "expr": {"type":"string","description":"可用 t、x[i]、x0 和清洗后的输入名称"},
-        "exprs": {"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},
-        "layers": {"type":"array","items":{"type":"object"}},
-        "model_path": {"type":"string","description":"本地 .npz 或 .json 权重文件"},
+        "expr": {
+          "type": "string",
+          "description": "可用 t、x[i]、x0 和清洗后的输入名称"
+        },
+        "exprs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "model_path": {
+          "type": "string",
+          "description": "本地 .npz 或 .json 权重文件"
+        },
         "params": {
           "type": "object",
           "description": "amp/freq/offset/K/ref/layers/model_path/expr/exprs"
@@ -1240,6 +1259,217 @@
         "reference",
         "dt"
       ]
+    }
+  },
+  {
+    "name": "ld_manage_tuning",
+    "aliases": [],
+    "permission": "ui",
+    "description": "调参胶囊。配置后须在界面解锁。rows 为标量参数白名单。 仅支持已加入采样的标量，必须指定 name、min、max、step、delta（单次最大变化）、hz（最高 50），kind 0 滑条 1 步进 2 开关，mode 0 手动 1 松手 2 实时。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "create",
+            "configure"
+          ]
+        },
+        "group": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "min",
+              "max",
+              "step",
+              "delta",
+              "hz"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              },
+              "color": {
+                "type": "string"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "step": {
+                "type": "number"
+              },
+              "delta": {
+                "type": "number"
+              },
+              "hz": {
+                "type": "number"
+              },
+              "mode": {
+                "type": "number"
+              },
+              "kind": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_apply_tuning",
+    "aliases": [],
+    "permission": "write",
+    "description": "提交已授权胶囊的 values 参数名到数值映射，查询 list 获取异步读回状态。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "integer"
+        },
+        "values": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_rollback_tuning",
+    "aliases": [],
+    "permission": "write",
+    "description": "恢复上次修改前的值，需要 AI 写权限和胶囊解锁。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_manage_response",
+    "aliases": [],
+    "permission": "ui",
+    "description": "响应窗口，config 含 target feedback output 通道名，pre post hold 秒，threshold 阶跃量，band 比例，period 角度周期，limit 饱和幅度，group 调参编号。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "get",
+            "configure",
+            "start",
+            "stop"
+          ]
+        },
+        "window": {
+          "type": "string"
+        },
+        "config": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_analyze_response",
+    "aliases": [],
+    "permission": "ui",
+    "description": "提取当前记录阶跃并保存实验，可指定 trigger 秒。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_manage_experiments",
+    "aliases": [],
+    "permission": "ui",
+    "description": "按 id 管理实验。edit 支持 label note pinned shown offset 秒。load 只载入草稿。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "get",
+            "edit",
+            "delete",
+            "load"
+          ]
+        },
+        "window": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "shown": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_compare_experiments",
+    "aliases": [],
+    "permission": "read",
+    "description": "相对 baseline 实验编号计算指标变化百分比，可按 ids 筛选。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "string"
+        },
+        "ids": {
+          "type": "array"
+        },
+        "baseline": {
+          "type": "integer"
+        }
+      }
     }
   }
 ]

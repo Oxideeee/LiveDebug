@@ -58,7 +58,9 @@ Rectangle {
     readonly property alias menuLimits: waveView.menuLimits
     readonly property alias menuFit: waveView.menuFit
     readonly property alias menuOverlay: waveView.menuOverlay
+    readonly property alias responseItem: responseLoader.item
     function bindingsList() {
+        if (responseItem) return responseItem.channels()
         if (body.wave || body.spectrum) return body.selected
         if (body.xy) return [xyView.xyConfig.x_var,xyView.xyConfig.y_var].filter(Boolean)
         if (body.pose) return poseView.poseObjectsList.reduce((list,o) =>
@@ -237,6 +239,7 @@ Rectangle {
     property var saved: modelData.float_rect || [40,30,760,500]
     readonly property rect box: workspaceStage.rect(zone,saved)
     function restore() {
+        if (responseItem) responseItem.restore()
         xyEdits = null
         svdEdits = null
         if (svdLoader.item) svdLoader.item.restore()
@@ -415,6 +418,16 @@ Rectangle {
             visible: body.wave || body.pose || body.xy || body.spectrum
         }
         Loader {
+            id: responseLoader
+            anchors.fill: parent
+            active: panel.modelData.kind === "response" && !workspaceStage.closed.includes(panel.index)
+            sourceComponent: ResponseView {
+                windowId: panel.modelData.win_id
+                project: panel.projectWindow
+                initial: body.stateData
+            }
+        }
+        Loader {
             id: rttLoader
             anchors.fill: parent
             active: body.rtt
@@ -501,7 +514,7 @@ Rectangle {
             return q && /^[iu]/.test(w.dtype) ? Math.pow(2,-Number(q[1])) : 1
         }
         Label {
-            visible: !body.wave && !body.pose && !body.spectrum && !body.xy && !body.svd && !body.mem && !body.rtt
+            visible: !responseLoader.active && !body.wave && !body.pose && !body.spectrum && !body.xy && !body.svd && !body.mem && !body.rtt
             width: parent.width
             textFormat: Text.PlainText
             text: "布局预览  ·  " + panel.modelData.kind + "\n" + (body.stateData.vars || []).join("\n")

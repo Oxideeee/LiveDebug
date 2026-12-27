@@ -113,6 +113,7 @@ impl Runtime {
         self.valid = Arc::new(AtomicBool::new(true));
     }
     fn stop_all(&mut self, r: &mut Recording) -> Value {
+        r.cancel_tuning();
         self.dispatcher.cancel_injections();
         self.cancel();
         let (n, safe) = self.hub.emergency_stop();
@@ -700,6 +701,13 @@ impl Runtime {
             "ld_manage_capsule"
             | "ld_manage_math"
             | "ld_preview_math"
+            | "ld_manage_tuning"
+            | "ld_apply_tuning"
+            | "ld_rollback_tuning"
+            | "ld_manage_response"
+            | "ld_analyze_response"
+            | "ld_manage_experiments"
+            | "ld_compare_experiments"
             | "ld_manage_trigger"
             | "ld_create_algorithm"
             | "ld_update_algorithm"

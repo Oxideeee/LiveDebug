@@ -699,6 +699,45 @@ ApplicationWindow {
     function initialHud(doc) {
         return doc.hud_vars ?? doc.watch.map(w => watchName(w)).filter(n => !virtualName(n))
     }
+    property var tuningGroups: []
+    Component {
+        id:tuningFactory
+        TuningPanel { project:root }
+    }
+    function addTuning(cfg={}) {
+        let n=1
+        while (tuningGroups.some(g=>g.number===n)) ++n
+        const item=tuningFactory.createObject(stage,{number:cfg.number||n,initial:cfg,
+            x:cfg.x??(36+20*n),y:cfg.y??(70+25*n)})
+        if (!item) throw Error("无法创建调参胶囊")
+        tuningGroups=tuningGroups.concat([item])
+        return item
+    }
+    function removeTuning(g) {
+        g.lock()
+        tuningGroups=tuningGroups.filter(x=>x!==g)
+        g.destroy()
+        pruneWatches()
+        markAnalysisDirty()
+    }
+    function tuningCommand(cmd,a) {
+        const action=a.action||"list"
+        let g=tuningGroups.find(x=>x.number===a.group)
+        if (cmd!=="ld_manage_tuning") {
+            if (!g || !JSON.parse(recording.guiBridgeStatus()).allow_write) throw Error("write_locked")
+            return g.submit(a.values,cmd==="ld_rollback_tuning")
+        }
+        if (action==="create" || action==="configure") {
+            if (action==="create") {
+                if (tuningGroups.length>=32) throw Error("调参胶囊已达上限")
+                g=addTuning()
+            }
+            if (!g) throw Error("找不到调参胶囊")
+            try { g.configure(a.title||g.title,a.rows||g.rows) }
+            catch(err) { if (action==="create") removeTuning(g); throw err }
+        } else if (action!=="list") throw Error("无效操作")
+        return {ok:true,groups:tuningGroups.map(x=>x.describe())}
+    }
     property var extraCapsules: []
     readonly property var mathCapsules: [mathHud].concat(extraCapsules.filter(c => c.mathMode))
     readonly property var mathDrafts: mathCapsules.filter(c => c.draft).map(c => c.draft.name)
@@ -721,6 +760,9 @@ ApplicationWindow {
         if (item) extraCapsules = extraCapsules.concat([item])
     }
     function restoreCapsules(doc) {
+        for (const g of tuningGroups) { g.lock(); g.destroy() }
+        tuningGroups=[]
+        for (const cfg of (doc.tuning||[])) addTuning(cfg)
         analysisTools.drafts={}
         const old = extraCapsules
         extraCapsules = []
@@ -762,6 +804,7 @@ ApplicationWindow {
     readonly property var poseKeys: ["q","qw","qx","qy","qz","e","roll","yaw","pitch","r9","m4","px","py","pz"]
     function pruneWatches(sync = true, restore = false) {
         const used = new Set(hudVarNames.concat(aiVarNames))
+        for (const g of tuningGroups) for (const row of g.rows) used.add(row.name)
         for (const c of extraCapsules) if (!c.mathMode) for (const name of c.members) used.add(name)
         for (const m of mathRows) for (const input of m.inputs) used.add(input)
         if (trigger.mode!=="free") {
@@ -1084,6 +1127,7 @@ ApplicationWindow {
         switch(kind) {
         case "wave": stage.addWave([],1); break
         case "pose": stage.addPose([]); break
+        case "response": stage.addResponse(); break
         case "xy": stage.addXY(); break
         case "fft": stage.addSpectrum(); break
         case "svd": stage.addSvd(!isHardware); break
@@ -1185,6 +1229,18 @@ ApplicationWindow {
         case "ld_manage_capsule": return analysisTools.capsule(a)
         case "ld_manage_math": return analysisTools.math(a,false)
         case "ld_preview_math": return analysisTools.math(a,true)
+        case "ld_manage_tuning":
+        case "ld_apply_tuning":
+        case "ld_rollback_tuning": return tuningCommand(cmd,a)
+        case "ld_manage_response":
+        case "ld_analyze_response":
+        case "ld_manage_experiments":
+        case "ld_compare_experiments": {
+            const i=allWindows.findIndex((w,i)=>w.kind==="response" && !stage.closed.includes(i) && (!a.window || a.window===w.win_id))
+            const view=cmd==="ld_manage_response" && a.action==="create" ? stage.addResponse() : panels.itemAt(i)?.responseItem
+            if (!view) throw Error("请先创建响应分析窗口")
+            return view.command(cmd,a)
+        }
         case "ld_manage_trigger": return analysisTools.trigger(a)
         case "ld_manage_window": return aiWindow(a)
         case "ld_manage_watch": return aiWatch(a)
@@ -2415,7 +2471,7 @@ ApplicationWindow {
         })
     }
     function currentEdits() {
-        return JSON.stringify({analysis:analysisConfig,math_hud:mathHud.snapshot(),capsules:capsuleSnapshot(),hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+        return JSON.stringify({analysis:analysisConfig,math_hud:mathHud.snapshot(),tuning:tuningGroups.map(g=>g.snapshot()),capsules:capsuleSnapshot(),hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
     }
     function saveCopy(url) {
         const edits = currentEdits()
@@ -2897,6 +2953,8 @@ ApplicationWindow {
                         ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave([], 1) } }
                         ThemedMenuItem { text: "🧊 3D 姿态"; onTriggered: { tabs.currentIndex = 2; stage.addPose([]) } }
                         ThemedMenuItem { text: "＋ 变量胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(false) } }
+                        ThemedMenuItem { text: "响应分析"; onTriggered: { tabs.currentIndex = 2; stage.addResponse() } }
+                        ThemedMenuItem { text: "＋ 调参胶囊"; onTriggered: { tabs.currentIndex = 2; root.addTuning(); root.markAnalysisDirty() } }
                         ThemedMenuItem { text: "＋ F(x) 胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(true) } }
                         ThemedMenuItem { text: "🎯 XY 相图"; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
                         ThemedMenuItem { text: "📊 FFT 频谱"; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
@@ -3285,6 +3343,16 @@ ApplicationWindow {
                     panelRows.append({slot:i})
                     activate(i)
                 }
+                function addResponse() {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some(w=>w.win_id==="response-"+n)) ++n
+                    root.extraWindows=root.extraWindows.concat([{kind:"response",win_id:"response-"+n,short_tag:"阶"+n,
+                        title:"响应分析 "+n,state:{},float_rect:[42,30,980,620]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                    return panels.itemAt(i).responseItem
+                }
                 function addXY() {
                     const i=root.allWindows.length
                     let n=1
@@ -3352,6 +3420,8 @@ ApplicationWindow {
                                 newPose:i>=root.profile.windows.length && w.kind==="pose" ? w.win_id : null,
                                 poseObjects:p.poseEdits ?? (i>=root.profile.windows.length && w.kind==="pose" ? w.state.pose_objects : null),
                                 newWave:i>=root.profile.windows.length && w.kind==="wave" ? w.win_id : null,
+                                newResponse:i>=root.profile.windows.length && w.kind==="response" ? w.win_id : null,
+                                response:p.responseItem?.snapshot(),
                                 newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
                                 xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
                                 newSvd:i>=root.profile.windows.length && w.kind==="svd" ? w.win_id : null,
@@ -3600,6 +3670,12 @@ ApplicationWindow {
                 function variableDrag(w,pos,release) {
                     const name = root.watchName(w)
                     if (analysisDialog.handleDrag(stage,pos,name,release) || triggerDialog.handleDrag(stage,pos,name,release)) {
+                        cancelDrop()
+                        return
+                    }
+                    const tuning=root.tuningGroups.slice().reverse().find(g=>g.contains(g.mapFromItem(stage,pos.x,pos.y)))
+                    if (tuning) {
+                        if (release) tuning.editRow(w,w.dtype)
                         cancelDrop()
                         return
                     }

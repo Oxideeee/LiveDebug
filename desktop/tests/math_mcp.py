@@ -58,6 +58,29 @@ void step(const Input& in,Output& out,double dt){
     assert tool("run_algorithm", id="pid", action="status")["active"]
     tool("run_algorithm", id="pid", action="stop")
     assert not tool("get_state")["math"]
+    rows = [dict(name="uwTick", min=0, max=100000, step=1, delta=10, hz=5)]
+    groups = tool("manage_tuning", action="create", title="PID", rows=rows)["groups"]
+    assert not groups[0]["unlocked"]
+    tool("apply_tuning", False, group=1, values={"uwTick": 1})
+    tool("rollback_tuning", False, group=1)
+    tool("manage_math", action="create", name="commandStep", inputs=["uwTick"], expr="sin(t*25)>0")
+    tool("manage_math", action="create", name="responseY", inputs=["commandStep"], expr="lowpass(A,15)")
+    config = dict(target="commandStep", feedback="responseY", threshold=0.5,
+                  pre=0.03, post=0.08, hold=0.01, group=1)
+    window = tool("manage_response", action="create", config=config)["window"]
+    tool("manage_response", action="start", window=window)
+    time.sleep(0.75)
+    tool("manage_response", action="stop", window=window)
+    history = tool("manage_experiments", window=window)["experiments"]
+    assert history, tool("manage_response", window=window)
+    sample = tool("analyze_response", window=window, trigger=history[0]["trigger"])
+    assert sample["points"] and sample["params"]["uwTick"]["state"] == "采样"
+    tool("manage_experiments", action="edit", id=sample["id"], pinned=True, offset=0.1)
+    assert len(tool("compare_experiments", baseline=sample["id"])["experiments"]) >= 2
+    tool("manage_experiments", action="load", id=sample["id"])
+    tool("manage_experiments", action="delete", id=sample["id"])
+    tool("manage_math", action="delete", name="commandStep", cascade=True)
+
 
 
 def smoke(executable):

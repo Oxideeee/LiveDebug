@@ -4,7 +4,9 @@ mod interval;
 mod inspection;
 mod mipmap;
 mod quality;
+mod response;
 mod scope;
+mod tuning;
 pub(crate) mod spectrum;
 mod xy;
 use crate::ffi::Point;
@@ -219,6 +221,7 @@ const MAX_LOSSLESS_RAW_BYTES: usize = 1536 * 1024 * 1024;
 pub struct Recording {
     pub(crate) cache: crate::sessions::Cache,
     inspection: inspection::Session,
+    tuning: tuning::Session,
     quality: quality::Quality,
     rtt: crate::rtt::Session,
     // [probe plan][AI][RTT]. Only the first range may consume shared_t.
@@ -534,6 +537,7 @@ impl Recording {
             releasing: None,
             cache: Default::default(),
             inspection: Default::default(),
+            tuning: Default::default(),
             quality: Default::default(),
             hex_cache: Default::default(),
             demo_stream: false,
@@ -646,6 +650,7 @@ impl Recording {
     }
 
     pub fn disconnect_from_ui(&mut self) {
+        self.tuning.cancel();
         if self.is_hardware() {
             self.releasing = self.stream.take().map(crate::stream::Stream::release_from_ui);
         }
@@ -657,6 +662,7 @@ impl Recording {
         let _ = self.end_capture();
         self.rtt = Default::default();
         self.inspection = Default::default();
+        self.tuning = Default::default();
         self.quality = Default::default();
         self.ai_count = 0;
         self.ai_epoch = None;
@@ -1783,6 +1789,7 @@ impl Recording {
             releasing: None,
             cache: Default::default(),
             inspection: Default::default(),
+            tuning: Default::default(),
             quality: Default::default(),
             hex_cache: Default::default(),
             demo_stream: false,

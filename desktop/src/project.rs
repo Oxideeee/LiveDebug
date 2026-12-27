@@ -356,6 +356,8 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 ("pose", "newPose", "3D", "3D 姿态")
             } else if entry["newWave"].is_string() {
                 ("wave", "newWave", "波", "波形")
+            } else if entry["newResponse"].is_string() {
+                ("response", "newResponse", "阶", "响应分析")
             } else if entry["newXY"].is_string() {
                 ("xy", "newXY", "XY", "XY 相图")
             } else if entry["newSvd"].is_string() {
@@ -466,6 +468,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     }
                     window["state"][key] = v.clone();
                 }
+            }
+            if window["kind"] == "response" && entry["response"].is_object() {
+                window["state"] = entry["response"].clone();
             }
             if !entry["xy"].is_null() {
                 if window["kind"] != "xy" || !window["state"].is_object() {
@@ -832,6 +837,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
         if let Some(names) = patch.get(key) {
             profile[key] = json!(serde_json::from_value::<Vec<String>>(names.clone())?);
         }
+    }
+    if let Some(groups) = patch.get("tuning") {
+        profile["tuning"] = groups.clone();
     }
     if let Some(groups) = patch.get("capsules") {
         profile["capsules"] = groups.clone();
@@ -1495,6 +1503,24 @@ int main(void) { return g_ptr->val; }
         .iter()
         .any(|s| s["name"] == "g_ptr->val"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn response_and_tuning_round_trip() {
+    let snapshot = load_profile(
+        Path::new("test.livedebug"),
+        json!({"watch":[],"windows":[]}),
+        None,
+    )
+    .unwrap();
+    let state =
+        json!({"config":{"target":"ref","feedback":"y"},"experiments":[{"id":1,"pinned":true}]});
+    let groups = json!([{"number":1,"title":"PID","rows":[]}]);
+    let patch = json!({"watch":[],"tuning":groups,"layout":[{"newResponse":"response-1","response":state,"float_rect":[1,2,800,500],"active":true,"minimized":false}]});
+    let (path, saved) = edited(&snapshot, &patch.to_string()).unwrap();
+    let reopened: Value = serde_json::from_str(&load_profile(&path, saved, None).unwrap()).unwrap();
+    assert_eq!(reopened["profile"]["tuning"], groups);
+    assert_eq!(reopened["profile"]["windows"][0]["state"], state);
 }
 
 #[test]
