@@ -1,5 +1,6 @@
 mod ai_engine;
 mod algorithm;
+use algorithm::editor_trial;
 mod analysis;
 mod config;
 use config::{
@@ -151,6 +152,7 @@ mod ffi {
         fn write_svd_register(&self, addr: u32, value: u32) -> Result<()>;
         fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<()>;
         fn rtt_request(&mut self, client: &str, request: &str) -> String;
+        fn editor_trial(request: &str) -> String;
         fn session_request(request: &str) -> String;
         fn configure_sessions(&mut self, enabled: bool, gb: f64, days: u32, label: &str);
         fn session_warning(&mut self) -> String;

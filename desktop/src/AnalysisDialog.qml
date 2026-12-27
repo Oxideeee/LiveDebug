@@ -7,8 +7,8 @@ Popup {
     id: dlg
     required property var project
     parent: Overlay.overlay
-    width: Math.min(600, (parent?.width || 640) - 24)
-    height: Math.min(610, (parent?.height || 650) - 24)
+    width: Math.min(coding?760:600, (parent?.width || 640) - 24)
+    height: Math.min(coding?810:610, (parent?.height || 650) - 24)
     x: ((parent?.width || width) - width) / 2
     y: ((parent?.height || height) - height) / 2
     padding: 18
@@ -45,7 +45,106 @@ Popup {
     readonly property var sources: (project?.analysisSources || []).concat(
         channels.filter((c,i) => c.name && (triggering || i !== selected)).map(c => c.name))
 
+    readonly property var languages: ["c","cpp","python"]
+    readonly property var languageLabels: ["C","C++","Python"]
+    property string language: ""
+    readonly property bool coding: !triggering && !!language
+    property var snippets: ({})
+    property var original: null
+    property string source: ""
+    property string params: "{}"
+    property string sample: ""
+    property string interval: "0.001"
+    property bool busy: false
+    property int revision: 0
+    readonly property var outputFields: original?.outputs || ["value"]
+    readonly property var inputFields: (channel?.inputs || []).map((n,i) =>
+        original?.inputs[i] || String.fromCharCode(65+i))
+    readonly property var sharedRows: channel?.algorithm ?
+        channels.filter(m=>m.algorithm===channel.algorithm).map(m=>m.name) : []
+    function example(lang) {
+        const field=inputFields[0] || "A"
+        const value=inputFields.length ? (lang==="c" ? "in->" : lang==="cpp" ? "in." : "x.")+field : "t"
+        if (lang==="python")
+            return "def step(x, t, dt):\n    return "+outputFields.map(()=>value).join(", ")
+        const head=lang==="c" ? "void init(void) {}\n\nvoid step(const Input *in, Output *out, double dt)"
+                              : "void init() {}\n\nvoid step(const Input& in, Output& out, double dt)"
+        return head+" {\n"+outputFields.map(n=>"    out"+(lang==="c"?"->":".")+n+" = "+value+";").join("\n")+"\n}"
+    }
+    function choose(i) {
+        if (language) snippets[language]=source
+        const lang=languages[i-templates.length-1] || ""
+        language=lang
+        custom=i>=templates.length
+        if (lang) source=snippets[lang] ?? example(lang)
+        else if (!custom) update("expr",templates[i][1])
+        else if (channel.algorithm && channel.expr.includes(" · ")) update("expr",channel.inputs.length?"A":"t")
+        clearStatus()
+    }
+    function prepareCode() {
+        original=channel?.algorithm ? project.analysisConfig.algorithms?.[channel.algorithm] : null
+        snippets={}
+        language=original?.language || ""
+        source=original?.code || ""
+        params=JSON.stringify(original?.params || {})
+        sample=""
+        interval="0.001"
+    }
+    function trial(config,pending,isPreview) {
+        if (busy) return
+        let parameters
+        try { parameters=JSON.parse(params || "{}") }
+        catch (e) { error="参数请填写 JSON 数值对象"; return }
+        if (!parameters || typeof parameters!=="object" || Array.isArray(parameters) ||
+            Object.values(parameters).some(v=>!Number.isFinite(v))) {
+            error="参数请填写 JSON 数值对象"; return
+        }
+        const values=sample.trim()?sample.trim().split(/[,，\s]+/).map(Number):inputFields.map(()=>0)
+        if (values.length!==inputFields.length || values.some(v=>!Number.isFinite(v))) {
+            error="请按输入顺序填写 "+inputFields.length+" 个数值"; return
+        }
+        const dt=Number(interval)
+        if (!(dt>0) || !Number.isFinite(dt)) { error="测试步长必须为正数"; return }
+        const spec={language,code:source,params:parameters,inputs:inputFields,outputs:outputFields,
+                    bindings:channel.inputs,capsule:groupNumber}
+        const base=project.analysisConfig
+        const ticket=++revision
+        busy=true
+        project.recording.editorTrial(JSON.stringify({spec,sample:values,dt}),raw=>{
+            if (ticket!==revision || !visible) return
+            busy=false
+            if (base!==project.analysisConfig) { error="配置已变化，请重新打开变量设置"; return }
+            const result=JSON.parse(raw)
+            if (result.error) { error=result.error; return }
+            const algorithms=Object.assign({},config.algorithms)
+            let id=channel.algorithm
+            if (!id) {
+                let n=1
+                while (algorithms["fx"+n]) ++n
+                id="fx"+n
+            }
+            algorithms[id]=result.spec
+            config.algorithms=algorithms
+            config.math=config.math.map((m,i)=> i===selected || m.algorithm===id ?
+                Object.assign({},m,{algorithm:id,output:m.output || "value",expr:languageLabels[languages.indexOf(language)]+" · "+id,inputs:channel.inputs}) : m)
+            if (isPreview) {
+                const names=Array.from(new Set(project.analysisSources.concat(pending.map(p=>p.name))))
+                error=project.recording.validateScope(JSON.stringify(config),JSON.stringify(names))
+                if (!error) preview=outputFields.map((n,i)=>n+" = "+Number(result.values[i].toPrecision(8))).join("   ")
+            } else commit(config,pending)
+        })
+    }
+    function commit(config,pending) {
+        error=pending.length ? project.applyWithInputs(config,pending) : project.applyAnalysis(config)
+        if (!error) {
+            if (creating) created()
+            close()
+        }
+    }
+    onAboutToHide: { ++revision; busy=false }
+
     function reset() {
+        language=""
         const config = JSON.parse(JSON.stringify(project.analysisConfig || {}))
         pendingInputs = []
         channels = config.math || []
@@ -59,6 +158,7 @@ Popup {
     function select(index, isTrigger) {
         selected = index
         triggering = isTrigger
+        prepareCode()
         custom = templateIndex < 0
         clearStatus()
         scroll.contentItem.contentY = 0
@@ -93,10 +193,12 @@ Popup {
     }
     function update(key, value) {
         clearStatus()
+        const refreshExample=key==="inputs" && coding && source===example(language)
         const next = Object.assign({}, editor)
         next[key] = value
         if (triggering) trigger = next
         else channels = channels.map((c,i) => i === selected ? next : c)
+        if (refreshExample) source=example(language)
     }
     function renameReferences(before, after) {
         if (!before || !after || before === after || sources.includes(before) || sources.includes(after)) return
@@ -129,6 +231,7 @@ Popup {
     // The HUD delivers positions in stage coordinates, including the release.
     function handleDrag(stage, pos, name, release) {
         if (!visible || !contentItem.contains(contentItem.mapFromItem(stage, pos.x, pos.y))) return false
+        if (busy) return true
         if (release) {
             if (!sources.includes(name)) { error = "请选择可用的同步输入"; return true }
             if (!editor) addChannel([name])
@@ -160,18 +263,22 @@ Popup {
             }
         }
         const pending = triggering ? [] : pendingInputs.filter(p => channel.inputs.includes(p.name))
+        if (coding) { trial(config,pending,isPreview); return }
+        if (!triggering && channel.algorithm) {
+            config.math=channels.map((m,i)=>{
+                if (i!==selected) return m
+                const row=Object.assign({},m)
+                delete row.algorithm
+                delete row.output
+                return row
+            })
+        }
         if (isPreview && pending.length) {
             const names = Array.from(new Set(project.analysisSources.concat(pending.map(p => p.name))))
             error = project.recording.validateScope(JSON.stringify(config),JSON.stringify(names))
             if (!error) preview = "公式有效，应用并采样后可预览"
         } else if (isPreview) preview = project.previewAnalysis(config, channel.name)
-        else {
-            error = pending.length ? project.applyWithInputs(config, pending) : project.applyAnalysis(config)
-            if (!error) {
-                if (creating) created()
-                close()
-            }
-        }
+        else commit(config,pending)
     }
 
     component Caption: Label {
@@ -215,6 +322,7 @@ Popup {
         }
         ScrollView {
             id: scroll
+            enabled: !dlg.busy
             objectName: "scroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -363,7 +471,7 @@ Popup {
                         RowLayout {
                             required property int index
                             required property string modelData
-                            Caption { text: String.fromCharCode(65 + parent.index); color: Theme.primary; font.bold: true }
+                            Caption { text: dlg.coding ? (dlg.inputFields[parent.index] || "") : String.fromCharCode(65 + parent.index); color: Theme.primary; font.bold: true }
                             Caption { text: parent.modelData; Layout.fillWidth: true; color: Theme.fg }
                             PillButton {
                                 text: "移除"; variant: "ghost"; compact: true
@@ -372,19 +480,20 @@ Popup {
                         }
                     }
                     RowLayout {
-                        Caption { text: dlg.triggering ? "触发条件" : "计算方式" }
+                        Caption {
+                            Layout.fillWidth: true
+                            text: dlg.triggering ? "触发条件" : dlg.coding || dlg.width<490 ? "计算方式" : "计算方式 · 表达式 / C / C++ / Python"
+                        }
                         Item { Layout.fillWidth: true }
                         ThemedComboBox {
                             id: method
                             objectName: "template"
                             visible: !dlg.triggering
                             Layout.preferredWidth: 176
-                            model: dlg.templates.map(t => "模板 · " + t[0]).concat(["自定义代码"])
-                            currentIndex: dlg.custom ? dlg.templates.length : dlg.templateIndex
-                            onActivated: i => {
-                                dlg.custom = i === dlg.templates.length
-                                if (!dlg.custom) dlg.update("expr", dlg.templates[i][1])
-                            }
+                            model: dlg.templates.map(t => "模板 · " + t[0]).concat(["自定义表达式"],dlg.languageLabels)
+                            currentIndex: dlg.coding ? dlg.templates.length+1+dlg.languages.indexOf(dlg.language) :
+                                          dlg.custom ? dlg.templates.length : dlg.templateIndex
+                            onActivated: i => dlg.choose(i)
                         }
                     }
                     Field { visible: dlg.triggering; key: "expr"; placeholderText: "abs(A)>5" }
@@ -395,9 +504,92 @@ Popup {
                         font.family: "monospace"
                         color: Theme.primary
                     }
+                    Caption {
+                        visible: dlg.coding
+                        Layout.fillWidth: true
+                        readonly property string access: dlg.language==="c" ? "->" : "."
+                        text: (dlg.inputFields.length ? "输入 "+dlg.inputFields.map(n=>(dlg.language==="python"?"x":"in")+access+n).join(", ")+"   ·   " : "")+
+                              (dlg.language==="python" ? "返回 "+dlg.outputFields.join(", ") : "输出 "+dlg.outputFields.map(n=>"out"+access+n).join(", "))+
+                              "   ·   t、dt 单位为秒" +
+                              (dlg.language==="python" ? "\nstate 字典保存跨帧状态，可使用 math 和 param.参数名" : "\ninit() 初始化状态，可使用 param.参数名，无标准库") +
+                              (dlg.sharedRows.length>1 ? "\n共用代码与输入 · "+dlg.sharedRows.join("、") : "")
+                    }
+                    ScrollView {
+                        visible: dlg.coding
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 200
+                        clip: true
+                        background: Rectangle {
+                            color: Theme.entryBg
+                            radius: 10
+                            border.color: program.activeFocus ? Theme.primary : Theme.glassBorder
+                        }
+                        TextArea {
+                            id: program
+                            objectName: "program"
+                            wrapMode: TextEdit.NoWrap
+                            textFormat: TextEdit.PlainText
+                            font.family: "monospace"
+                            font.pixelSize: 14
+                            color: Theme.fg
+                            selectionColor: Theme.primary
+                            selectedTextColor: Theme.primaryText
+                            padding: 12
+                            text: dlg.source
+                            selectByMouse: true
+                            Keys.onTabPressed: event => { insert(cursorPosition,"    "); event.accepted=true }
+                            Keys.onReturnPressed: event => {
+                                if (selectionStart!==selectionEnd) { event.accepted=false; return }
+                                const before=text.slice(0,cursorPosition)
+                                const line=before.slice(before.lastIndexOf("\n")+1)
+                                const indent=line.match(/^[ \t]*/)[0]
+                                const more=line.trim().endsWith(dlg.language==="python"?":":"{")
+                                insert(cursorPosition,"\n"+indent+(more?"    ":""))
+                                event.accepted=true
+                            }
+                            onTextChanged: if (activeFocus && dlg.coding && text!==dlg.source) {
+                                dlg.source=text
+                                dlg.clearStatus()
+                            }
+                        }
+                    }
+                    RowLayout {
+                        visible: dlg.coding
+                        Caption { text: "参数 JSON" }
+                        ThemedTextField {
+                            objectName: "params"
+                            Layout.fillWidth: true
+                            text: dlg.params
+                            onTextEdited: { dlg.params=text; dlg.clearStatus() }
+                        }
+                    }
+                    RowLayout {
+                        visible: dlg.coding
+                        Caption { text: "测试值" }
+                        ThemedTextField {
+                            objectName: "sample"
+                            Layout.fillWidth: true
+                            enabled: dlg.inputFields.length>0
+                            placeholderText: enabled?"按顺序逗号分隔，留空为 0":"无输入"
+                            text: dlg.sample
+                            onTextEdited: { dlg.sample=text; dlg.clearStatus() }
+                        }
+                        Caption { text: "dt (s)" }
+                        ThemedTextField {
+                            objectName: "dt"
+                            Layout.preferredWidth: 90
+                            text: dlg.interval
+                            onTextEdited: { dlg.interval=text; dlg.clearStatus() }
+                        }
+                    }
+                    Caption {
+                        visible: dlg.coding
+                        Layout.fillWidth: true
+                        text: "测试与应用先用相同输入运行两帧，首帧 dt 为 0，显示第二帧结果。"
+                    }
                     TextArea {
                         objectName: "code"
-                        visible: !dlg.triggering && dlg.custom
+                        visible: !dlg.triggering && dlg.custom && !dlg.coding
                         Layout.fillWidth: true
                         Layout.minimumHeight: 98
                         wrapMode: TextEdit.WrapAnywhere
@@ -418,16 +610,17 @@ Popup {
                     }
                     Caption {
                         Layout.fillWidth: true
-                        visible: !dlg.triggering && dlg.custom
+                        visible: !dlg.triggering && dlg.custom && !dlg.coding
                         text: "可直接写表达式，也可分步计算。例如\nlet err = A - B;\nreturn lowpass(err, 10);"
                     }
                     Caption {
                         Layout.fillWidth: true
+                        visible: !dlg.coding
                         text: "t、dt（秒） · 算术、比较、条件运算 · deg、rad、wrap180、wrap360、unwrap（度）\n滤波截止频率用 Hz，窗口与延迟用秒。"
                     }
                     RowLayout {
                         visible: !dlg.triggering
-                        PillButton { objectName: "preview"; text: "预览"; onClicked: dlg.submit(true) }
+                        PillButton { objectName: "preview"; text: dlg.coding ? "试算" : "预览"; onClicked: dlg.submit(true) }
                         Caption { Layout.fillWidth: true; text: dlg.preview; color: Theme.fg }
                     }
                 }
@@ -444,17 +637,34 @@ Popup {
             }
         }
         Caption {
-            visible: !!dlg.error
+            visible: !!dlg.error && !dlg.coding
             Layout.fillWidth: true
             maximumLineCount: 3
             elide: Text.ElideRight
             color: Theme.danger
             text: dlg.error
         }
+        ScrollView {
+            visible: !!dlg.error && dlg.coding
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(90,diagnostic.implicitHeight+4)
+            clip: true
+            TextArea {
+                id: diagnostic
+                text: dlg.error
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.WrapAnywhere
+                selectByMouse: true
+                readOnly: true
+                color: Theme.danger
+                font.family: "monospace"
+                background: Item {}
+            }
+        }
         RowLayout {
             Item { Layout.fillWidth: true }
             PillButton { objectName: "cancel"; text: "取消"; onClicked: dlg.close() }
-            PillButton { objectName: "apply"; text: "应用"; variant: "primary"; onClicked: dlg.submit(false) }
+            PillButton { objectName: "apply"; enabled: !dlg.busy; text: dlg.busy ? "检查中…" : "应用"; variant: "primary"; onClicked: dlg.submit(false) }
         }
     }
 }

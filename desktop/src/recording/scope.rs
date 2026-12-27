@@ -117,6 +117,9 @@ impl Scope {
         })
     }
 
+    pub(super) fn starting(&self) -> bool {
+        self.math.as_ref().is_some_and(Engine::starting)
+    }
     pub fn step(&mut self, t: f64, raw: &[f64], boundary: bool) {
         if let Some(m) = &mut self.math {
             m.step(t, raw, boundary);

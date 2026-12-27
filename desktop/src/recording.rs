@@ -1593,6 +1593,10 @@ impl Recording {
         }
     }
     pub fn pump(&mut self) -> String {
+        // Keep sampling on the probe thread while an interpreter starts.
+        if self.scope.starting() {
+            return String::new();
+        }
         let Some(mut stream) = self.stream.take() else {
             return String::new();
         };

@@ -113,6 +113,16 @@ public:
         data.configure_sessions(enabled, gb, days, label.toStdString());
     }
     Q_INVOKABLE QString sessionWarning() { return text(data.session_warning()); }
+    Q_INVOKABLE void editorTrial(const QString &request, QJSValue callback) {
+        auto *watcher = new QFutureWatcher<QString>(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [watcher, callback]() mutable {
+            if (callback.isCallable()) callback.call({QJSValue(watcher->result())});
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([request] {
+            return text(editor_trial(request.toStdString()));
+        }));
+    }
     Q_INVOKABLE void sessionRequest(const QString &request, QJSValue callback) {
         auto *watcher = new QFutureWatcher<QString>(this);
         connect(watcher, &QFutureWatcher<QString>::finished, this, [watcher, callback]() mutable {
@@ -1025,6 +1035,27 @@ int run_project(rust::Box<Recording> data, rust::Str json, rust::Str source, boo
     }
     if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_MOCK"))
         window->setProperty("targetProbe", QStringLiteral("mock"));
+    if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_EDITOR")) {
+        const auto editor = [window](const QString &language) {
+            QVariant result;
+            QMetaObject::invokeMethod(window, "exerciseEditor", Q_RETURN_ARG(QVariant, result),
+                                      Q_ARG(QVariant, QVariant(language)));
+            return result.toBool();
+        };
+        QTimer::singleShot(250, window, [editor] {
+            if (!editor(qEnvironmentVariable("LIVEDEBUG_SMOKE_EDITOR"))) QCoreApplication::exit(1);
+        });
+        QTimer::singleShot(2200, window, [editor,window] {
+            const bool ok=editor("check");
+            qInfo() << "Editor" << ok;
+            const auto path=qEnvironmentVariable("LIVEDEBUG_SMOKE_SCREENSHOT");
+            QTimer::singleShot(350,window,[window,path,ok] {
+                if (!path.isEmpty()) window->grabWindow().save(path);
+                QCoreApplication::exit(ok ? 0 : 1);
+            });
+        });
+        return app.exec();
+    }
     if (smoke && qEnvironmentVariableIsSet("LIVEDEBUG_SMOKE_AI")) {
         const auto started = text(gui_bridge_start(*data, 0, false));
         qInfo().noquote() << "AI_SMOKE" << started;

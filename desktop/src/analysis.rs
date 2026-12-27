@@ -287,6 +287,11 @@ impl Engine {
         }
         self.trigger.as_mut()?.step(t, dt, &self.frame)
     }
+    pub fn starting(&self) -> bool {
+        self.plan
+            .iter()
+            .any(|op| matches!(op, Operation::Algorithm(w) if w.starting()))
+    }
     pub fn algorithm_errors(&self) -> Value {
         let mut errors = serde_json::Map::new();
         for op in &self.plan {

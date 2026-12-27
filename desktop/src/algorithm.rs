@@ -405,10 +405,127 @@ impl Machine {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod python;
+
+pub(crate) enum Processor {
+    Wasm(Box<Machine>),
+    #[cfg(target_os = "linux")]
+    Python(python::Python),
+}
+impl Processor {
+    pub fn validate_python(spec: &Value) -> Result<(), String> {
+        names(spec, "inputs")?;
+        names(spec, "outputs")?;
+        parameters(spec)?;
+        if !spec["params"].is_object()
+            || !spec["code"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 65536 && !s.contains('\0'))
+        {
+            return Err("Python 源码为空或超过 64 KiB，或参数无效".into());
+        }
+        Ok(())
+    }
+    pub fn new(spec: &Value) -> Result<Self, String> {
+        if spec["language"] == "python" {
+            Self::validate_python(spec)?;
+            #[cfg(target_os = "linux")]
+            return python::Python::new(spec).map(Self::Python);
+            #[cfg(not(target_os = "linux"))]
+            return Err("Python 隔离执行需要 Linux、Bubblewrap 和系统 Python 3".into());
+        }
+        Machine::new(spec).map(Box::new).map(Self::Wasm)
+    }
+    pub fn step(
+        &mut self,
+        t: f64,
+        dt: f64,
+        inputs: &[f64],
+        reset: bool,
+    ) -> Result<Vec<f64>, String> {
+        match self {
+            Self::Wasm(m) => {
+                if reset {
+                    m.reset()?
+                }
+                m.step(t, dt, inputs)
+            }
+            #[cfg(target_os = "linux")]
+            Self::Python(p) => {
+                if reset {
+                    p.reset()
+                }
+                p.step(t, dt, inputs)
+            }
+        }
+    }
+}
+
+// Called through QtConcurrent. Neither the compiler nor test execution uses
+// the project's live instance or any probe handles.
+pub(crate) fn editor_trial(request: &str) -> String {
+    fn trial(request: &str) -> Result<Value, String> {
+        let input: Value = serde_json::from_str(request).map_err(err)?;
+        let mut spec = input["spec"].clone();
+        let sample = input["sample"]
+            .as_array()
+            .ok_or("需要测试输入")?
+            .iter()
+            .map(|v| v.as_f64().ok_or("测试输入必须为数值"))
+            .collect::<Result<Vec<_>, _>>()?;
+        if sample.len() != names(&spec, "inputs")?.len() {
+            return Err("请为每个输入填写一个测试值".into());
+        }
+        if spec["language"] != "python" {
+            spec["wasm"] = Value::String(compile(&spec)?);
+        }
+        let mut machine = Processor::new(&spec)?;
+        machine.step(0., 0., &sample, false)?;
+        let dt = input["dt"]
+            .as_f64()
+            .filter(|dt| *dt > 0.)
+            .ok_or("测试步长应大于零")?;
+        let values = machine.step(dt, dt, &sample, false)?;
+        Ok(serde_json::json!({"spec":spec,"values":values}))
+    }
+    trial(request)
+        .unwrap_or_else(|e| serde_json::json!({"error":e}))
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn invalid_editor_sample_does_not_compile() {
+        let req = json!({"spec":spec(),"sample":[1.]});
+        assert!(editor_trial(&req.to_string()).contains("测试值"));
+    }
+    #[test]
+    #[ignore = "requires system CPython and bubblewrap"]
+    fn python_editor() {
+        let mut spec = json!({"language":"python","inputs":["A"],"outputs":["value"],"params":{"k":2},
+            "code":"import math\ndef step(x,t,dt):\n    state['sum']=state.get('sum',0)+math.sqrt(x.A)\n    return param.k*state['sum']"});
+        let request = json!({"spec":spec,"sample":[9],"dt":0.001});
+        let result: Value = serde_json::from_str(&editor_trial(&request.to_string())).unwrap();
+        assert_eq!(result["values"][0], 12., "{result}");
+        let mut p = Processor::new(&spec).unwrap();
+        for (reset, want) in [(false, 6.), (false, 12.), (true, 6.)] {
+            assert_eq!(p.step(0., 0., &[9.], reset).unwrap(), [want]);
+        }
+        spec["code"] = json!("def step(:");
+        assert!(Processor::new(&spec).err().unwrap().contains("第 1 行"));
+        spec["code"] = json!("open('/etc/passwd')");
+        assert!(Processor::new(&spec)
+            .err()
+            .unwrap()
+            .contains("FileNotFoundError"));
+        spec["code"] = json!("def step(x,t,dt):\n    while True: pass");
+        let mut p = Processor::new(&spec).unwrap();
+        assert!(p.step(0., 0., &[1.], false).unwrap_err().contains("超时"));
+    }
     fn spec() -> Value {
         json!({"language":"cpp","inputs":["target","actual"],"outputs":["P","I"],"params":{"Kp":2},"code":"static double x; void init(){x=1;} void step(const Input& in,Output& out,double dt){out.P=param.Kp*in.target; x+=dt*in.actual; out.I=x+t;}"})
     }

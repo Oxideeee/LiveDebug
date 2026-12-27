@@ -11,6 +11,15 @@ Item {
         property var analysisSources: ["x","y","z"]
         property var analysisConfig: ({math:[{name:"sum", unit:"V", color:"#abcdef",
             expr:"A+B", inputs:["x","y"], visible:true}], trigger:{source:"x", mode:"auto"}})
+        property bool delay: false
+        property var callback
+        property var recording: backend
+        function editorTrial(request,done) {
+            if (delay) { callback=done; return }
+            const spec=JSON.parse(request).spec
+            done(JSON.stringify({spec,values:spec.outputs.map(()=>4)}))
+        }
+        function validateScope() { return "" }
         property var applied
         property var picked: []
         property bool replay: false
@@ -64,6 +73,67 @@ Item {
             compare(backend.applied.math[0].name,"M3")
             backend.analysisConfig = old
             backend.analysisSources = ["x","y","z"]
+        }
+        function test_codeLanguages() {
+            panel.editMath("",["x"])
+            tryCompare(panel,"opened",true)
+            const selector=control("template")
+            const n=panel.templates.length
+            selector.activated(n+1)
+            verify(control("program").visible)
+            verify(panel.source.includes("in->A"))
+            selector.activated(n+2)
+            verify(panel.source.includes("in.A"))
+            selector.activated(n+3)
+            verify(panel.source.includes("x.A"))
+            const area=control("program")
+            area.forceActiveFocus()
+            area.selectAll()
+            keyClick("z")
+            compare(panel.source,"z")
+            selector.activated(n+1)
+            verify(panel.source.includes("in->A"))
+            selector.activated(n+3)
+            compare(area.text,"z")
+            panel.sample="1,2"
+            panel.submit(true)
+            verify(!!panel.error)
+            panel.sample="2"
+            panel.submit(true)
+            verify(panel.preview.includes("value = 4"))
+            verify(!backend.applied)
+            panel.submit(false)
+            compare(backend.applied.algorithms.fx1.code,"z")
+            compare(backend.applied.math[1].output,"value")
+        }
+        function test_sharedCode() {
+            const previous=backend.analysisConfig
+            backend.analysisConfig={math:["p","i"].map(o=>({name:o,output:o,algorithm:"pid",inputs:["x"],expr:"WASM · pid"})),
+                algorithms:{pid:{language:"cpp",code:"existing",inputs:["angle"],outputs:["p","i"],params:{gain:5}}}}
+            panel.editMath("p",[])
+            tryCompare(panel,"opened",true)
+            compare(panel.source,"existing")
+            compare(panel.inputFields,["angle"])
+            compare(panel.sharedRows,["p","i"])
+            panel.toggleInput("y")
+            panel.submit(false)
+            compare(backend.applied.math[1].inputs,["x","y"])
+            compare(backend.applied.algorithms.pid.params.gain,5)
+            backend.analysisConfig=previous
+        }
+        function test_cancelCode() {
+            panel.editMath("",["x"])
+            tryCompare(panel,"opened",true)
+            panel.choose(panel.templates.length+3)
+            backend.delay=true
+            panel.submit(false)
+            verify(panel.busy)
+            panel.close()
+            tryCompare(panel,"visible",false)
+            backend.callback('{"error":"late"}')
+            verify(!backend.applied)
+            verify(!panel.busy)
+            backend.delay=false
         }
         function test_custom() {
             panel.editMath("", ["x","y"])

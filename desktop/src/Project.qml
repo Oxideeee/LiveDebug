@@ -217,28 +217,9 @@ ApplicationWindow {
     }
     function showMath(name,seeds,owner=mathHud,draftName="") {
         if (analysisDialog.visible || triggerDialog.visible) { notify("请先应用或取消当前设置","warn"); return }
-        const row=mathRows.find(m=>m.name===name)
-        if (row?.algorithm) {
-            algorithmInfo.text=analysisConfig.algorithms[row.algorithm].code
-            algorithmInfoDialog.title="F(x) · "+row.algorithm+" · 只读源码"
-            algorithmInfoDialog.open()
-            return
-        }
         owner.reveal()
         editingCapsule = owner
         analysisDialog.editMath(name,seeds,owner.groupNumber,draftName)
-    }
-    Dialog {
-        id: algorithmInfoDialog
-        modal: true
-        anchors.centerIn: parent
-        width: Math.min(680,root.width-40)
-        height: Math.min(520,root.height-40)
-        background: GlassPanel { underlay: true }
-        contentItem: ScrollView {
-            TextArea { id: algorithmInfo; readOnly:true; color:Theme.fg; font.family:"monospace"; selectByMouse:true }
-        }
-        standardButtons: Dialog.Close
     }
     function showTrigger(source) {
         if (analysisDialog.visible || triggerDialog.visible) { notify("请先应用或取消当前设置","warn"); return }
@@ -362,6 +343,10 @@ ApplicationWindow {
         const state=JSON.parse(recording.scopeState(""))
         const before=triggerState
         triggerState=state
+        for (const id of Object.keys(state.algorithm_errors || {})) {
+            if (state.algorithm_errors[id]!==before.algorithm_errors?.[id])
+                notify("F(x) · "+id+" · "+state.algorithm_errors[id],"warn")
+        }
         if (before.status==="busy" && state.status!=="busy") bumpAllTicks()
         if (state.serial && state.serial!==before.serial) locateTrigger(replay ? state.hits[0] : state.hits[state.hits.length-1])
         if (state.first!==undefined && state.first!==null && triggerZero!==null && state.first>triggerZero+1e-10) {
@@ -372,7 +357,7 @@ ApplicationWindow {
     }
     Timer {
         interval:50; repeat:true
-        running: (root.triggering && root.collecting) || root.triggerState.status==="busy"
+        running: ((root.triggering || root.mathRows.some(m=>!!m.algorithm)) && root.collecting) || root.triggerState.status==="busy"
         onTriggered: root.refreshTrigger()
     }
     AnalysisDialog {
@@ -2608,6 +2593,31 @@ ApplicationWindow {
         if (!row) return ""
         showSource(row)
         return sourceText.text
+    }
+    function exerciseEditor(lang) {
+        if (!smokeMode || !analysisSources.length || isHardware) return false
+        const dlg=analysisDialog
+        if (lang==="check") {
+            const row=mathRows.find(m=>m.name==="editorTest")
+            const i=names.indexOf("editorTest")
+            const src=names.indexOf(analysisSources[0])
+            if (!row || i<0 || src<0 || recording.at(i,1)!==recording.at(src,1)*2) {
+                console.warn("编辑器校验失败",dlg.error,dlg.preview,i,src,JSON.stringify(triggerState.algorithm_errors))
+                return false
+            }
+            showMath(row.name,row.inputs)
+            return dlg.source===analysisConfig.algorithms[row.algorithm].code && dlg.source.includes("gain")
+        }
+        const k=dlg.languages.indexOf(lang)
+        if (k<0) return false
+        showMath("",[analysisSources[0]],mathHud,"editorTest")
+        dlg.choose(dlg.templates.length+1+k)
+        dlg.params='{"gain":2}'
+        dlg.source=lang==="python" ? "def step(x, t, dt):\n    return x.A * param.gain" :
+            dlg.source.replace(" = in"," = param.gain * in")
+        dlg.sample="3"
+        dlg.submit(false)
+        return true
     }
     function exerciseScope() {
         if (!smokeMode || failure || !live || (!replay && !collecting)) return false
