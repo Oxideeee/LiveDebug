@@ -113,6 +113,18 @@ public:
         data.configure_sessions(enabled, gb, days, label.toStdString());
     }
     Q_INVOKABLE QString sessionWarning() { return text(data.session_warning()); }
+    Q_INVOKABLE QString analyzeLab(const QString &request, QJSValue callback) {
+        try {
+            auto job = data.lab_job(request.toStdString());
+            auto *watcher = new QFutureWatcher<QString>(this);
+            connect(watcher, &QFutureWatcher<QString>::finished, this, [watcher, callback]() mutable {
+                if (callback.isCallable()) callback.call({QJSValue(watcher->result())});
+                watcher->deleteLater();
+            });
+            watcher->setFuture(QtConcurrent::run([job=std::move(job)] { return text(job->lab_result()); }));
+            return {};
+        } catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
+    }
     Q_INVOKABLE void editorTrial(const QString &request, QJSValue callback) {
         auto *watcher = new QFutureWatcher<QString>(this);
         connect(watcher, &QFutureWatcher<QString>::finished, this, [watcher, callback]() mutable {
@@ -850,6 +862,8 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AnalysisDialog.qml")), "LiveDebug", 1, 0, "AnalysisDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MathView.qml")), "LiveDebug", 1, 0, "MathView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/LabView.qml")), "LiveDebug", 1, 0, "LabView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/LabPlot.qml")), "LiveDebug", 1, 0, "LabPlot");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ResponseView.qml")), "LiveDebug", 1, 0, "ResponseView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TuningPanel.qml")), "LiveDebug", 1, 0, "TuningPanel");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ExperimentPlot.qml")), "LiveDebug", 1, 0, "ExperimentPlot");

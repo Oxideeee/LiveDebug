@@ -18,6 +18,7 @@ pub(crate) fn signal_function(name: &str) -> bool {
             | "unwrap"
             | "diff"
             | "integral"
+            | "dsp"
             | "lowpass"
             | "highpass"
             | "mean"
@@ -327,6 +328,19 @@ mod tests {
             .map(|(i, e)| json!({"name":format!("M{i}"),"expr":e,"inputs":["raw"]}))
             .collect();
         Engine::new(&json!({"math":math}), &["raw".into()]).unwrap()
+    }
+    #[test]
+    fn designed_filter_matches_formula_and_resets() {
+        let data:Vec<_>=(0..256).map(|i|(i as f64*0.3).sin()).collect();
+        let q=json!({"stages":[{"type":"notch","fc":100,"q":4},{"type":"butter","fc":60,"n":4},{"type":"median","n":5}],"export":true});
+        let preview=crate::filters::preview(&data,1000.,&q).unwrap();
+        let mut e=engine(&[preview["expr"].as_str().unwrap()]);
+        for (i,x) in data.iter().enumerate(){
+            e.step(i as f64/1000.,&[*x],false);
+            assert!((e.values()[0]-preview["points"][i][2].as_f64().unwrap()).abs()<1e-10)
+        }
+        e.step(1.,&[0.],true);
+        assert_eq!(e.values(),&[0.]);
     }
     #[test]
     fn local_values_are_ordered_and_evaluated_once() {

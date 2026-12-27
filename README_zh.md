@@ -116,9 +116,15 @@ Python 在 Linux 上用 Bubblewrap、util-linux 和系统 `/usr/bin/python3` 独
 
 桌面 MCP 增加 `ld_manage_tuning`、`ld_apply_tuning`、`ld_rollback_tuning`、`ld_manage_response`、`ld_analyze_response`、`ld_manage_experiments` 和 `ld_compare_experiments`。写入需要本地和 AI 双重授权。返回 pending 后用调参列表查询异步读回结果。
 
+## 信号分析
+
+点顶部「＋」打开频率响应、延迟分析、时频瀑布图或滤波器设计。把目标和反馈分别拖到输入、输出区域，也可在波形上放置 A/B 标尺，右键选「分析 A/B 区间」。实时采集和历史回放都可用，不会主动激励设备。拟合前先检查相干度，仅实测开环数据适合开启开环裕度计算。
+
+在瀑布图选中频率后可直接设计陷波器。对照滤波前后波形后，可按源采样率生成 F(x) 通道，也可导出 C99、C++17、Python 和测试向量。纯 IIR 级联支持导出 CMSIS DF2T 系数。中值滤波没有线性频响曲线。
+
 ## AI 调试接口与 `1,000 Hz` 闭环控制
 
-- 🤖 **本地 HTTP + MCP 网桥** 只监听 `127.0.0.1`。在桌面「AI 接口」启动后，连接该端口的 `/mcp` 可使用 37 个工具。`--mcp` 是独立进程，可用 `ld_manage_math` 的 `list` 读取启动工程，不能修改桌面窗口。
+- 🤖 **本地 HTTP + MCP 网桥** 只监听 `127.0.0.1`。在桌面「AI 接口」启动后，连接该端口的 `/mcp` 可使用 46 个工具。`--mcp` 是独立进程，可用 `ld_manage_math` 的 `list` 读取启动工程，不能修改桌面窗口。
 - **用 AI 创建主机算法（主线新增）** 先用 `ld_manage_math` 查询同步输入，简单公式用 `ld_preview_math` 预览最近 128 帧，再创建。用 `ld_manage_capsule` 管理分组，用 `ld_manage_trigger` 绑定触发。复杂算法通过 `ld_create_algorithm` 提供 C 或 C++ 源码，依次调用 `ld_compile_algorithm`、`ld_test_algorithm`、`ld_compare_algorithm`、`ld_bind_algorithm`、`ld_run_algorithm`。活动输出可用于波形、快照和分析。右键设置可查看和修改源码。`ld_set_algorithm_params` 修改已声明参数，无需重新编译，会重置计算状态。修改源码请使用 `ld_update_algorithm`，新草稿不影响当前版本。保存工程时保留活动算法，未应用的草稿只在本窗口内保留。
 - **C/C++ 编译环境** 源码编译仅支持启用了用户命名空间的 Linux，需安装 Bubblewrap、util-linux、Clang 和 LLD，工具链放在 `~/.local/opt/ld-wasm/bin` 或 PATH。执行使用内置 wasmi，禁止系统导入、头文件和标准库。首帧和采样断点的 `dt` 为零，后续单位为秒。示例声明 `inputs=["x"]`、`outputs=["y"]`、`params={"gain":2}`，C++ 源码为 `void init(){} void step(const Input& in, Output& out, double dt){out.y=param.gain*in.x;}`。C 使用结构体指针。算法只在主机运行，无需改 MCU 固件。
 - 🎛️ **探针线程直写注入**：实机 `write` 注入器直接运行于 Rust 探针工作线程（默认 **`1,000 Hz`**，上限 **`2,000 Hz`**），零 FIFO 堆积，实时回报 `actual_write_hz / p95_dt_ms / max_dt_ms`；支持 `expr`（22 个数学函数）、`lqr`、`.npz`/`.json` `mlp` 与外部 `/controller/step` 策略。

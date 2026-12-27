@@ -58,8 +58,10 @@ Rectangle {
     readonly property alias menuLimits: waveView.menuLimits
     readonly property alias menuFit: waveView.menuFit
     readonly property alias menuOverlay: waveView.menuOverlay
+    readonly property alias labItem: labLoader.item
     readonly property alias responseItem: responseLoader.item
     function bindingsList() {
+        if (labItem) return labItem.channels()
         if (responseItem) return responseItem.channels()
         if (body.wave || body.spectrum) return body.selected
         if (body.xy) return [xyView.xyConfig.x_var,xyView.xyConfig.y_var].filter(Boolean)
@@ -239,6 +241,7 @@ Rectangle {
     property var saved: modelData.float_rect || [40,30,760,500]
     readonly property rect box: workspaceStage.rect(zone,saved)
     function restore() {
+        if (labItem) labItem.restore()
         if (responseItem) responseItem.restore()
         xyEdits = null
         svdEdits = null
@@ -418,6 +421,17 @@ Rectangle {
             visible: body.wave || body.pose || body.xy || body.spectrum
         }
         Loader {
+            id: labLoader
+            anchors.fill: parent
+            active: !!projectWindow.labKinds?.[panel.modelData.kind] && !workspaceStage.closed.includes(panel.index)
+            sourceComponent: LabView {
+                project: panel.projectWindow
+                kind: panel.modelData.kind
+                initial: body.stateData
+                windowId: panel.modelData.win_id
+            }
+        }
+        Loader {
             id: responseLoader
             anchors.fill: parent
             active: panel.modelData.kind === "response" && !workspaceStage.closed.includes(panel.index)
@@ -514,7 +528,7 @@ Rectangle {
             return q && /^[iu]/.test(w.dtype) ? Math.pow(2,-Number(q[1])) : 1
         }
         Label {
-            visible: !responseLoader.active && !body.wave && !body.pose && !body.spectrum && !body.xy && !body.svd && !body.mem && !body.rtt
+            visible: !labLoader.active && !responseLoader.active && !body.wave && !body.pose && !body.spectrum && !body.xy && !body.svd && !body.mem && !body.rtt
             width: parent.width
             textFormat: Text.PlainText
             text: "布局预览  ·  " + panel.modelData.kind + "\n" + (body.stateData.vars || []).join("\n")

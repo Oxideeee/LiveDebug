@@ -2,6 +2,7 @@ use super::Expr;
 use std::collections::VecDeque;
 
 pub(super) struct Signal {
+    filter: Option<crate::filters::Stage>,
     kind: String,
     param: f64,
     last: Option<f64>,
@@ -15,7 +16,25 @@ pub(super) struct Signal {
 }
 impl Signal {
     pub fn new(kind: &str, args: &[Expr]) -> Result<Self, String> {
+        let filter = if kind == "dsp" {
+            let [_, Expr::Number(id), Expr::Number(fs), Expr::Number(fc), Expr::Number(q), Expr::Number(gain), Expr::Number(n)] =
+                args
+            else {
+                return Err("滤波参数须为常数".into());
+            };
+            Some(crate::filters::Stage::new(
+                *id as usize,
+                *fs,
+                *fc,
+                *q,
+                *gain,
+                *n as usize,
+            )?)
+        } else {
+            None
+        };
         let param = match (kind, args) {
+            ("dsp", _) => 0.,
             ("rad" | "deg" | "wrap180" | "wrap360" | "unwrap" | "diff" | "integral", [_]) => 0.,
             (
                 "lowpass" | "highpass" | "mean" | "rms" | "std" | "peak_to_peak" | "delay",
@@ -24,6 +43,7 @@ impl Signal {
             _ => return Err(format!("{kind} 参数不正确，频率或时长须为正数常量")),
         };
         Ok(Self {
+            filter,
             kind: kind.into(),
             param,
             last: None,
@@ -38,6 +58,9 @@ impl Signal {
     }
     pub fn step(&mut self, t: f64, dt: f64, x: f64) -> f64 {
         if dt <= 0. || !x.is_finite() {
+            if let Some(f) = &mut self.filter {
+                f.reset();
+            }
             self.last = None;
             self.result = 0.;
             self.window.clear();
@@ -49,6 +72,9 @@ impl Signal {
             if !x.is_finite() {
                 return f64::NAN;
             }
+        }
+        if let Some(f) = &mut self.filter {
+            return f.step(x);
         }
         let prev = self.last.replace(x);
         let delta = |v: f64| (v + 180.).rem_euclid(360.) - 180.;

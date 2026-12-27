@@ -240,7 +240,11 @@
             "svd",
             "mem",
             "rtt",
-            "response"
+            "response",
+            "frequency",
+            "delay",
+            "filter",
+            "waterfall"
           ],
           "description": "spawn 时窗口类型"
         },
@@ -1470,6 +1474,663 @@
         },
         "baseline": {
           "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_frequency_response",
+    "aliases": [],
+    "permission": "read",
+    "description": "Welch H1 幅相与相干性，只有确认为开环数据才传 openLoop=true。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "output": {
+          "type": "string"
+        },
+        "coherence": {
+          "type": "number"
+        },
+        "openLoop": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string",
+          "enum": [
+            "first",
+            "first_delay",
+            "second",
+            "second_delay"
+          ]
+        },
+        "display": {
+          "type": "boolean",
+          "description": "同时在工作区显示"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_identify_system",
+    "aliases": [],
+    "permission": "read",
+    "description": "一阶或二阶模型辨识。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "output": {
+          "type": "string"
+        },
+        "coherence": {
+          "type": "number"
+        },
+        "openLoop": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string",
+          "enum": [
+            "first",
+            "first_delay",
+            "second",
+            "second_delay"
+          ]
+        },
+        "display": {
+          "type": "boolean",
+          "description": "同时在工作区显示"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_find_resonance",
+    "aliases": [],
+    "permission": "read",
+    "description": "相干有效段谐振候选。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "output": {
+          "type": "string"
+        },
+        "coherence": {
+          "type": "number"
+        },
+        "openLoop": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string",
+          "enum": [
+            "first",
+            "first_delay",
+            "second",
+            "second_delay"
+          ]
+        },
+        "display": {
+          "type": "boolean",
+          "description": "同时在工作区显示"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_analyze_delay",
+    "aliases": [],
+    "permission": "read",
+    "description": "延迟（正值表示反馈落后）和抖动。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "output": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "correlation",
+            "edge",
+            "phase"
+          ]
+        },
+        "maxLag": {
+          "type": "number"
+        },
+        "display": {
+          "type": "boolean",
+          "description": "同时在工作区显示"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_manage_filter",
+    "aliases": [],
+    "permission": "ui",
+    "description": "设计窗口。preview 后用 publish 和 name 发布 F(x)。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。 preview 后可用 get 查询 ready。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "low1",
+                  "low2",
+                  "high",
+                  "band",
+                  "notch",
+                  "butter",
+                  "mean",
+                  "median",
+                  "ema"
+                ]
+              },
+              "fc": {
+                "type": "number"
+              },
+              "q": {
+                "type": "number"
+              },
+              "gain": {
+                "type": "number"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "configure",
+            "get",
+            "preview",
+            "publish"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_preview_filter",
+    "aliases": [],
+    "permission": "read",
+    "description": "滤波前后波形、频谱与理论响应。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "low1",
+                  "low2",
+                  "high",
+                  "band",
+                  "notch",
+                  "butter",
+                  "mean",
+                  "median",
+                  "ema"
+                ]
+              },
+              "fc": {
+                "type": "number"
+              },
+              "q": {
+                "type": "number"
+              },
+              "gain": {
+                "type": "number"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "display": {
+          "type": "boolean",
+          "description": "同时在工作区显示"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_compare_filter",
+    "aliases": [],
+    "permission": "read",
+    "description": "比较滤波前后 RMS、峰值和频段衰减。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "low1",
+                  "low2",
+                  "high",
+                  "band",
+                  "notch",
+                  "butter",
+                  "mean",
+                  "median",
+                  "ema"
+                ]
+              },
+              "fc": {
+                "type": "number"
+              },
+              "q": {
+                "type": "number"
+              },
+              "gain": {
+                "type": "number"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "display": {
+          "type": "boolean",
+          "description": "同时在工作区显示"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_export_filter",
+    "aliases": [],
+    "permission": "read",
+    "description": "返回代码和测试向量，不写文件。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "low1",
+                  "low2",
+                  "high",
+                  "band",
+                  "notch",
+                  "butter",
+                  "mean",
+                  "median",
+                  "ema"
+                ]
+              },
+              "fc": {
+                "type": "number"
+              },
+              "q": {
+                "type": "number"
+              },
+              "gain": {
+                "type": "number"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "display": {
+          "type": "boolean",
+          "description": "同时在工作区显示"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_analyze_spectrogram",
+    "aliases": [],
+    "permission": "read",
+    "description": "时频矩阵与峰频轨迹。input 输入变量，output 反馈变量，时间单位秒，频率 Hz，overlap 为比例。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "win_id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "nfft": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "fmin": {
+          "type": "number"
+        },
+        "fmax": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        },
+        "overlap": {
+          "type": "number"
+        },
+        "display": {
+          "type": "boolean",
+          "description": "同时在工作区显示"
         }
       }
     }

@@ -48,6 +48,8 @@ use updater::{
 mod symbols;
 mod watch;
 use project::{elf_signature, launch_session, reload_symbols, save_as, save_copy, validate_project};
+mod filters;
+use recording::LabJob;
 use recording::Recording;
 
 fn load_project_json(path: &str) -> Result<String, String> {
@@ -119,6 +121,13 @@ mod ffi {
         fn launch_session(snapshot: &str, edits: &str, mode: &str, smoke: bool) -> Result<()>;
         fn save_as(snapshot: &str, edits: &str, path: &str) -> Result<String>;
         fn save_copy(snapshot: &str, edits: &str) -> Result<String>;
+        fn lab_job(self: &Recording, request: &str) -> Result<Box<LabJob>>;
+    }
+    extern "Rust" {
+        type LabJob;
+        fn lab_result(self: &LabJob) -> String;
+    }
+    extern "Rust" {
         type Recording;
         fn retain_trail(&mut self, seconds: f64);
         fn intersection(&self, channel: usize, t: f64, style: &str) -> f64;

@@ -697,6 +697,18 @@ impl Runtime {
             return Ok(());
         }
         let value = match req.command.as_str() {
+            "ld_manage_filter" => ctx,
+            "ld_frequency_response" | "ld_identify_system" | "ld_find_resonance" | "ld_analyze_delay" | "ld_preview_filter" | "ld_compare_filter" | "ld_export_filter" | "ld_analyze_spectrogram" => {
+                let job=r.lab_job(&ctx.to_string())?;
+                std::thread::spawn(move || {
+                    let mut out=job.evaluate().unwrap_or_else(error);
+                    if matches!(req.command.as_str(),"ld_find_resonance"|"ld_identify_system") {
+                        out.as_object_mut().unwrap().remove("points");
+                    }
+                    queue.finish(id,out);
+                });
+                return Ok(())
+            }
             "ld_get_state" => self.state(r, ctx),
             "ld_manage_capsule"
             | "ld_manage_math"

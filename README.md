@@ -116,9 +116,15 @@ In **＋ → 响应分析**, select target and feedback, optionally an output, s
 
 The desktop MCP tools are `ld_manage_tuning`, `ld_apply_tuning`, `ld_rollback_tuning`, `ld_manage_response`, `ld_analyze_response`, `ld_manage_experiments` and `ld_compare_experiments`. Writes require both local and AI permission. Query the tuning list for asynchronous readback after a pending response.
 
+## Signal analysis
+
+Use **+** to open Frequency Response, Delay Analysis, Spectrogram or Filter Design. Drag the command and feedback channels onto the two input areas, or select an A/B interval on a waveform and choose **分析 A/B 区间**. These views use live or replayed samples and do not excite the target. Check coherence before interpreting a fit. Enable open-loop margins only for an actual open-loop measurement.
+
+Select a spectrogram frequency to design a notch. Compare the original and filtered signal, then publish to F(x) at the source rate or export C99, C++17, Python and test vectors. CMSIS DF2T coefficients require an all-IIR cascade. Median filters have no linear frequency-response curve.
+
 ## AI Debug Bridge & `1,000 Hz` Closed-Loop Control
 
-- 🤖 **Local HTTP + MCP bridge** Start the desktop AI bridge on `127.0.0.1` and connect to `/mcp` for 37 tools. The separate `--mcp` process supports `ld_manage_math` with `list` for its startup project only.
+- 🤖 **Local HTTP + MCP bridge** Start the desktop AI bridge on `127.0.0.1` and connect to `/mcp` for 46 tools. The separate `--mcp` process supports `ld_manage_math` with `list` for its startup project only.
 - **Host algorithms via MCP (main)** Discover synchronous inputs with `ld_manage_math`. Preview formulas over the last 128 frames with `ld_preview_math` before creating them. Use `ld_manage_capsule` for groups and `ld_manage_trigger` for capture. For C or C++, use `ld_create_algorithm`, `ld_compile_algorithm`, `ld_test_algorithm`, `ld_compare_algorithm`, `ld_bind_algorithm`, then `ld_run_algorithm`. Plot, inspect or analyze the resulting channels. Right-click an output to view and edit its source. `ld_set_algorithm_params` changes declared parameters without recompiling and resets calculation state. `ld_update_algorithm` edits a draft while the previous version runs. Saved projects retain active algorithms. Drafts are local to the current window.
 - **C/C++ compiler requirements** Source compilation requires Linux with user namespaces, Bubblewrap, util-linux, Clang and LLD. Put the compiler and linker in `~/.local/opt/ld-wasm/bin` or PATH. The embedded wasmi runtime accepts no host imports. Headers and standard libraries are unavailable. The first sample and discontinuities have zero `dt`, subsequent intervals use seconds. For `inputs=["x"]`, `outputs=["y"]`, `params={"gain":2}`, use `void init(){} void step(const Input& in, Output& out, double dt){out.y=param.gain*in.x;}` in C++. Use pointers in C. No MCU firmware changes are needed.
 - 🎛️ **Probe-Thread Real-Time Injection**: `write` injectors run directly inside the Rust probe worker thread (default **`1,000 Hz`**, max **`2,000 Hz`**) with zero FIFO queuing, live `actual_write_hz / p95_dt_ms / max_dt_ms` telemetry, and full `expr` (22 math functions), `lqr`, `.npz`/`.json` `mlp`, and external `/controller/step` policy support.

@@ -1127,6 +1127,7 @@ ApplicationWindow {
         switch(kind) {
         case "wave": stage.addWave([],1); break
         case "pose": stage.addPose([]); break
+        case "frequency": case "delay": case "filter": case "waterfall": stage.addLab(kind); break
         case "response": stage.addResponse(); break
         case "xy": stage.addXY(); break
         case "fft": stage.addSpectrum(); break
@@ -1222,7 +1223,41 @@ ApplicationWindow {
         hud: hudCapsule
         defaults: analysisDialog.defaults
     }
+    readonly property var labKinds: ({"frequency": "频率响应", "delay": "延迟分析", "filter": "滤波器设计", "waterfall": "时频瀑布图"})
+    readonly property var labCommands: ({"ld_frequency_response": "frequency", "ld_identify_system": "frequency", "ld_find_resonance": "frequency", "ld_analyze_delay": "delay", "ld_manage_filter": "filter", "ld_preview_filter": "filter", "ld_compare_filter": "filter", "ld_export_filter": "filter", "ld_analyze_spectrogram": "waterfall"})
+    function openNotch(input,hz) {
+        const v=stage.addLab("filter")
+        v.configure({input,stages:[{type:"notch",fc:hz,q:5,gain:1,n:4}]})
+        v.run(false)
+    }
+    function publishFilter(input,name,expr) {
+        return analysisTools.math({action:"create",inputs:[input],name,expr},false)
+    }
+    function labCommand(cmd,a) {
+        const kind=labCommands[cmd]
+        const idx=aiFind(kind,a.win_id)
+        const view=idx>=0?panels.itemAt(idx)?.labItem:null
+        if (cmd==="ld_manage_filter") {
+            const dst=a.action==="create"?stage.addLab(kind):view
+            if (!dst) throw Error("请先创建滤波器窗口")
+            if (["create","configure"].includes(a.action)) dst.configure(a)
+            if (a.action==="publish") return dst.publish(a.name)
+            if (a.action==="preview") dst.run(false)
+            return {ok:true,win_id:dst.windowId,config:dst.config,status:dst.status,ready:!!dst.result,busy:dst.busy}
+        }
+        if(a.win_id && !view)throw Error("找不到指定窗口")
+        if(a.display===true){
+            const dst=view||stage.addLab(kind)
+            dst.configure(a)
+            dst.run(false)
+        }
+        const q=Object.assign({},view?.config||{},a,{kind,export:cmd==="ld_export_filter"})
+        q.xi=names.indexOf(q.input)
+        q.yi=names.indexOf(q.output)
+        return q
+    }
     function aiContext(cmd,a) {
+        if (labCommands[cmd]) return labCommand(cmd,a)
         if (cmd.endsWith("_algorithm") || cmd==="ld_set_algorithm_params" || cmd.startsWith("_algorithm_"))
             return analysisTools.algorithm(cmd,a)
         switch(cmd) {
@@ -2953,6 +2988,10 @@ ApplicationWindow {
                         ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave([], 1) } }
                         ThemedMenuItem { text: "🧊 3D 姿态"; onTriggered: { tabs.currentIndex = 2; stage.addPose([]) } }
                         ThemedMenuItem { text: "＋ 变量胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(false) } }
+                        ThemedMenuItem { text: "频率响应"; onTriggered: { tabs.currentIndex = 2; stage.addLab("frequency") } }
+                        ThemedMenuItem { text: "延迟分析"; onTriggered: { tabs.currentIndex = 2; stage.addLab("delay") } }
+                        ThemedMenuItem { text: "滤波器设计"; onTriggered: { tabs.currentIndex = 2; stage.addLab("filter") } }
+                        ThemedMenuItem { text: "时频瀑布图"; onTriggered: { tabs.currentIndex = 2; stage.addLab("waterfall") } }
                         ThemedMenuItem { text: "响应分析"; onTriggered: { tabs.currentIndex = 2; stage.addResponse() } }
                         ThemedMenuItem { text: "＋ 调参胶囊"; onTriggered: { tabs.currentIndex = 2; root.addTuning(); root.markAnalysisDirty() } }
                         ThemedMenuItem { text: "＋ F(x) 胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(true) } }
@@ -3343,6 +3382,25 @@ ApplicationWindow {
                     panelRows.append({slot:i})
                     activate(i)
                 }
+                function addLab(kind) {
+                    const i=root.allWindows.length
+                    let n=1
+                    while (root.allWindows.some((w,j)=>!closed.includes(j) && w.win_id===kind+"-"+n)) ++n
+                    const reuse=closed.find(j=>root.allWindows[j]?.win_id===kind+"-"+n)
+                    if (reuse!==undefined) {
+                        closed=closed.filter(j=>j!==reuse)
+                        activate(reuse)
+                        const item=panels.itemAt(reuse).labItem
+                        item.blank()
+                        return item
+                    }
+                    const title=root.labKinds[kind]
+                    root.extraWindows=root.extraWindows.concat([{kind,win_id:kind+"-"+n,short_tag:title[0]+n,
+                        title:title+" "+n,state:{},float_rect:[45,35,1040,650]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                    return panels.itemAt(i).labItem
+                }
                 function addResponse() {
                     const i=root.allWindows.length
                     let n=1
@@ -3420,6 +3478,8 @@ ApplicationWindow {
                                 newPose:i>=root.profile.windows.length && w.kind==="pose" ? w.win_id : null,
                                 poseObjects:p.poseEdits ?? (i>=root.profile.windows.length && w.kind==="pose" ? w.state.pose_objects : null),
                                 newWave:i>=root.profile.windows.length && w.kind==="wave" ? w.win_id : null,
+                                newLab:i>=root.profile.windows.length && root.labKinds[w.kind] ? w.win_id : null,
+                                lab:p.labItem?.snapshot(),
                                 newResponse:i>=root.profile.windows.length && w.kind==="response" ? w.win_id : null,
                                 response:p.responseItem?.snapshot(),
                                 newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
@@ -3514,6 +3574,29 @@ ApplicationWindow {
                             text: "复制区间统计表"
                             enabled: menuHost.stats.rows.length>0
                             onTriggered: { root.recording.copyTable(menuHost.stats.tableText()); root.notify("已复制区间统计表") }
+                        }
+                        ThemedMenu {
+                            title: "分析 A/B 区间"
+                            enabled: menuHost.timeline.marks.length>=2
+                            Instantiator {
+                                model: Object.keys(root.labKinds)
+                                delegate: ThemedMenuItem {
+                                    required property string modelData
+                                    text: root.labKinds[modelData]
+                                    onTriggered: {
+                                        const marks=menuHost.timeline.marks
+                                        const vars=menuHost.body.groups.filter(n=>root.names.includes(n))
+                                        if (marks[0]===marks[1]) { root.notify("请选择不同的起止点","warn"); return }
+                                        const dst=stage.addLab(modelData)
+                                        dst.configure({start:Math.min(marks[0],marks[1]),end:Math.max(marks[0],marks[1]),
+                                            input:vars[0]||"",output:dst.pair?(vars[1]||""):""})
+                                        if (!dst.filterMode) dst.run(false)
+                                    }
+                                }
+                                onObjectAdded: (i,item)=>rangeLabMenu.insertItem(i,item)
+                                onObjectRemoved: (i,item)=>rangeLabMenu.removeItem(item)
+                            }
+                            id: rangeLabMenu
                         }
                         ThemedMenuItem { text: "交换标尺 A / B"; enabled: menuHost.timeline.marks.length>=2; onTriggered: menuHost.timeline.swap(0,1) }
                         ThemedMenuItem { text: "清除全部标记"; enabled: menuHost.timeline.marks.length>0; onTriggered: menuHost.timeline.marks=[] }
@@ -3636,6 +3719,12 @@ ApplicationWindow {
                     }
                     if (!hit) return null
                     const kind = hit.modelData.kind
+                    if (hit.labItem) {
+                        const item=hit.labItem, origin=item.mapToItem(stage,0,0)
+                        const slot=item.pair && pos.x-origin.x>item.width/2 ? "output" : "input"
+                        return {panel:hit,kind,row:w,slot,hint:slot==="input"?"绑定输入":"绑定反馈",
+                            x:origin.x,y:origin.y,width:item.width,height:item.height}
+                    }
                     if (!["wave","fft","xy","pose"].includes(kind)) return null
                     const canvas = hit.dropCanvas
                     const origin = canvas.mapToItem(stage,0,0)
@@ -3652,7 +3741,8 @@ ApplicationWindow {
                     if (!t?.panel || closed.includes(t.panel.index)) return
                     const n = root.watchName(t.row)
                     root.ensureSampledWatch(t.row,t.row.dtype || "f32")
-                    if (t.kind==="wave") t.panel.assignVarToPane(n,t.pane)
+                    if (t.panel.labItem) t.panel.labItem.change(slot,n)
+                    else if (t.kind==="wave") t.panel.assignVarToPane(n,t.pane)
                     else if (t.kind==="fft") t.panel.autoIncludeVar(n)
                     else if (t.kind==="xy") {
                         const change = {}
@@ -3661,7 +3751,7 @@ ApplicationWindow {
                     } else t.panel.bindPoseSlot(slot,n)
                     activate(t.panel.index)
                     root.notify("拖放 "+n+" → "+t.panel.modelData.title+" · "+
-                        (t.kind==="wave" ? "图"+(t.pane+1) : poseLabels[slot] || xyLabels[slot] || "FFT"))
+                        (t.panel.labItem ? t.hint : t.kind==="wave" ? "图"+(t.pane+1) : poseLabels[slot] || xyLabels[slot] || "FFT"))
                 }
                 function cancelDrop() {
                     dragRow = null
