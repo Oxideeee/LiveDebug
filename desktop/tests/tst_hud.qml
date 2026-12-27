@@ -148,6 +148,16 @@ Item {
             hud.visible=true
             verify(hud.backend.reads.count>hidden)
         }
+        function test_toggleDuringFlick() {
+            list.flick(0,-900)
+            wait(35)
+            verify(list.flicking)
+            const offset=list.contentY-list.originY
+            hud.toggleExpand("sensor52",52)
+            wait(250)
+            verify(!list.flicking)
+            checkAnchor(offset)
+        }
         function test_rapidClicks() {
             const offset=list.contentY-list.originY
             for (let i=0;i<40;i++) {

@@ -185,6 +185,11 @@ Popup {
         return rows
     }
 
+    function moveSelection(step) {
+        if (!treeRows.length) return
+        selectedIndex = Math.max(0, Math.min(treeRows.length - 1, selectedIndex + step))
+        symList.positionViewAtIndex(selectedIndex, ListView.Contain)
+    }
     function toggleExpand(k) {
         const copy = Object.assign({}, expandedMap)
         copy[k] = !copy[k]
@@ -291,6 +296,7 @@ Popup {
     }
     onOpened: {
         selectedIndex = 0
+        symList.positionViewAtBeginning()
         searchField.forceActiveFocus()
         searchField.selectAll()
     }
@@ -338,8 +344,8 @@ Popup {
                 implicitHeight: 34
                 placeholderText: "搜索符号 (Ctrl+K)…"
                 onTextChanged: dlg.selectedIndex = 0
-                Keys.onDownPressed: dlg.selectedIndex = Math.min(dlg.treeRows.length - 1, dlg.selectedIndex + 1)
-                Keys.onUpPressed: dlg.selectedIndex = Math.max(0, dlg.selectedIndex - 1)
+                Keys.onDownPressed: dlg.moveSelection(1)
+                Keys.onUpPressed: dlg.moveSelection(-1)
                 Keys.onRightPressed: {
                     const cur = dlg.treeRows[dlg.selectedIndex]
                     if (cur && cur.expandable && !cur.expanded) dlg.toggleExpand(cur.key)
@@ -400,13 +406,14 @@ Popup {
                         }
                     }
 
-                    ListView {
+                    TreeListView {
                         id: symList
+                        objectName: "symbolTreeList"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        clip: true
-                        model: dlg.treeRows
-                        currentIndex: dlg.selectedIndex
+                        rowHeight: 28
+                        rows: dlg.treeRows
+                        resetKey: searchField.text
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                         delegate: Rectangle {
@@ -419,7 +426,7 @@ Popup {
                             function caretCenter() { return caretBox.mapToItem(null, caretBox.width * 0.5, caretBox.height * 0.5) }
 
                             width: symList.width
-                            height: 28
+                            height: symList.rowHeight
                             radius: 6
                             color: selected ? Theme.selBg
                                  : rowMa.containsMouse ? Theme.withAlpha(Theme.hover, 0.55)

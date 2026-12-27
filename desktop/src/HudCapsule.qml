@@ -693,39 +693,17 @@ Rectangle {
                 }
             }
 
-            ListView {
+            TreeListView {
                 id: treeList
                 objectName: "hudTreeList"
                 anchors.fill: parent
                 anchors.leftMargin: 6
                 anchors.rightMargin: 6
                 visible: hud.flatRows.length > 0
-                clip: true
                 spacing: 2
-                // Replacing a JS array resets ListView to the beginning. Capture
-                // the viewport before installing the new rows, in the same event.
-                property int anchorIndex: -1
-                function replaceRows(rows) {
-                    const anchor = anchorIndex >= 0 ? model[anchorIndex] : null
-                    let offset = contentY - originY
-                    if (anchor) {
-                        // The same member may also be watched above its parent.
-                        const next = rows.findIndex(r => r.rootIdx === anchor.rootIdx
-                            && r.key === anchor.key && r.depth === anchor.depth)
-                        if (next >= 0) offset += (next - anchorIndex) * (rowHeight + spacing)
-                    }
-                    model = rows
-                    if (offset > 0 && rows.length) {
-                        const extent = rows.length * (rowHeight + spacing) - spacing
-                        contentY = originY + Math.min(offset, Math.max(0, extent - height))
-                    }
-                }
-                Component.onCompleted: model = hud.flatRows
-                Connections {
-                    target: hud
-                    function onFlatRowsChanged() { treeList.replaceRows(hud.flatRows) }
-                }
-                readonly property int rowHeight: 28
+                rowHeight: 28
+                rows: hud.flatRows
+                sameRow: (a, b) => a.rootIdx === b.rootIdx && a.key === b.key && a.depth === b.depth
                 property int dragFrom: -1
                 property int dragTo: -1
                 property real insertY: 0

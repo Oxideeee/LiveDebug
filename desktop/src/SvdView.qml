@@ -453,12 +453,14 @@ ColumnLayout {
                         Label { visible: regList.width >= 620; Layout.preferredWidth: 78; text: "复位值"; color: Theme.muted; font.pixelSize: 12; font.bold: true }
                     }
                 }
-                ListView {
+                TreeListView {
                     id: regList
+                    objectName: "registerTreeList"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
-                    model: view.registerRows
+                    rows: view.registerRows
+                    rowHeight: 26
+                    resetKey: JSON.stringify([view.svdPath, view.currentPeripheral?.name, view.searchText])
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                     delegate: Rectangle {
                         id: regRow
@@ -476,7 +478,7 @@ ColumnLayout {
                         property bool editing: false
 
                         width: regList.width
-                        height: 26
+                        height: regList.rowHeight
                         color: isReg ? (index % 2 ? Theme.withAlpha(Theme.headBg, 0.45) : "transparent") : Theme.withAlpha(Theme.winBg, 0.4)
 
                         MouseArea {

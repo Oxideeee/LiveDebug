@@ -48,6 +48,7 @@ fn main() {
         "src/TopSnapBar.qml",
         "src/SettingsDialog.qml",
         "src/UpdateDialog.qml",
+        "src/TreeListView.qml",
         "src/HudCapsule.qml",
         "src/SymbolPaletteDialog.qml",
         "src/OpenProject.qml",
