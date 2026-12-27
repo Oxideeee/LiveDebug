@@ -52,10 +52,42 @@ Item {
     function fraction(px) {
         return Math.max(0, Math.min(1, pan + (px - 62) / pw / zoom));
     }
+    // Include one neighbour on each side so lines cross the viewport boundary.
+    function lowerBound(rows, value) {
+        let a = 0, b = rows.length;
+        while (a < b) {
+            const m = (a + b) >> 1;
+            if (rows[m][0] < value)
+                a = m + 1;
+            else
+                b = m;
+        }
+        return a;
+    }
+    // The full-data scale stays fixed as the viewport moves.
+    readonly property var ranges: graphs.map(g => {
+        let lo = g.bars ? 0 : Infinity, hi = -Infinity;
+        const rows = g.rows || [], cols = g.cols;
+        for (let j = 0; j < rows.length; ++j) {
+            const row = rows[j];
+            for (let c = 0; c < cols.length; ++c) {
+                const value = row[cols[c]];
+                if (Number.isFinite(value)) {
+                    lo = Math.min(lo, value);
+                    hi = Math.max(hi, value);
+                }
+            }
+        }
+        if (!Number.isFinite(hi))
+            return {lo: 0, hi: 1};
+        return hi === lo ? {lo: lo - 0.5, hi: hi + 0.5} : {lo, hi};
+    })
     Canvas {
         id: canvas
+        renderStrategy: Canvas.Threaded
         anchors.fill: parent
-        antialiasing: true
+        // A one-pixel aliased pen uses Qt's fast raster path for dense traces.
+        antialiasing: !heat && graphs.every(g => (g.rows?.length || 0) < 512)
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
         onPaint: {
@@ -127,23 +159,7 @@ Item {
                     ctx.fillText(fmt(max - 100) + " … " + fmt(max) + " dB", width - 18, top - 7);
                     return;
                 }
-                let lo = Infinity, hi = -Infinity;
-                for (const p of rows)
-                    for (const k of g.cols)
-                        if (Number.isFinite(p[k])) {
-                            lo = Math.min(lo, p[k]);
-                            hi = Math.max(hi, p[k]);
-                        }
-                if (g.bars)
-                    lo = 0;
-                if (!Number.isFinite(hi)) {
-                    lo = 0;
-                    hi = 1;
-                }
-                if (hi === lo) {
-                    hi += 0.5;
-                    lo -= 0.5;
-                }
+                const {lo, hi} = ranges[i];
                 const Y = y => top + h * (hi - y) / (hi - lo);
                 for (let j = 0; j <= 2; j++) {
                     const yy = top + h * j / 2;
@@ -154,25 +170,39 @@ Item {
                 ctx.beginPath();
                 ctx.rect(62, top, pw, h);
                 ctx.clip();
+                const first = Math.max(0, lowerBound(rows, ax.v(pan)) - 1);
+                const end = Math.min(rows.length, lowerBound(rows, ax.v(pan + 1 / zoom)) + 1);
+                const xs = [];
+                for (let j = first; j < end; ++j)
+                    xs.push(X(rows[j][0]));
                 if (g.valid) {
                     ctx.fillStyle = Theme.withAlpha(Theme.muted, 0.19);
-                    rows.forEach((r, j) => {
-                        if (!r[4])
-                            ctx.fillRect(X(r[0]), top, Math.max(1, X(rows[j + 1]?.[0] ?? r[0]) - X(r[0])), h);
-                    });
+                    for (let j = first; j < end;) {
+                        if (rows[j][4]) {
+                            ++j;
+                            continue;
+                        }
+                        const left = xs[j - first];
+                        while (j < end && !rows[j][4])
+                            ++j;
+                        const right = xs[Math.min(j, end - 1) - first];
+                        ctx.fillRect(left, top, Math.max(1, right - left), h);
+                    }
                 }
                 g.cols.forEach((k, j) => {
                     ctx.strokeStyle = [Theme.primary, Theme.warn, Theme.ok][j];
                     ctx.fillStyle = Theme.primary;
-                    ctx.lineWidth = 1.4;
+                    ctx.lineWidth = canvas.antialiasing ? 1.4 : 1;
                     ctx.beginPath();
                     let active = false;
-                    for (const r of rows) {
+                    let segments = 0;
+                    for (let i = first; i < end; ++i) {
+                        const r = rows[i];
                         if (!Number.isFinite(r[k])) {
                             active = false;
                             continue;
                         }
-                        const x = X(r[0]), y = Y(r[k]);
+                        const x = xs[i - first], y = Y(r[k]);
                         if (g.bars) {
                             ctx.fillRect(x, y, Math.max(2, pw / rows.length - 1), top + h - y);
                             continue;
@@ -182,6 +212,13 @@ Item {
                         else
                             ctx.moveTo(x, y);
                         active = true;
+                        // Bound the rasterizer's work on dense, self-overlapping strokes.
+                        if (++segments === 128) {
+                            ctx.stroke();
+                            ctx.beginPath();
+                            ctx.moveTo(x, y);
+                            segments = 0;
+                        }
                     }
                     ctx.stroke();
                 });
@@ -190,14 +227,14 @@ Item {
         }
     }
     Repeater {
-        model: [chart.hover, chart.markA, chart.markB]
+        model: 3
         Rectangle {
-            required property real modelData
+            readonly property real position: index === 0 ? chart.hover : index === 1 ? chart.markA : chart.markB
             required property int index
-            x: chart.pixel(modelData)
+            x: chart.pixel(position)
             width: 1
             height: chart.height
-            visible: modelData >= chart.pan && modelData <= chart.pan + 1 / chart.zoom
+            visible: position >= chart.pan && position <= chart.pan + 1 / chart.zoom
             color: index === 0 ? Theme.muted : index === 1 ? Theme.warn : Theme.ok
         }
     }
@@ -222,14 +259,7 @@ Item {
                 const rows = layer.rows;
                 if (!rows?.length || layer.unit !== g.unit)
                     continue;
-                let a = 0, b = rows.length - 1;
-                while (a < b) {
-                    const m = (a + b) >> 1;
-                    if (rows[m][0] < v)
-                        a = m + 1;
-                    else
-                        b = m;
-                }
+                const a = Math.min(rows.length - 1, lowerBound(rows, v));
                 if (heat) {
                     const j = Math.max(0, Math.min(result.times.length - 1, Math.floor((1 - (y - 21) / (height - 43)) * result.times.length)));
                     labels.push(fmt(result.times[j]) + "s", fmt(result.power[j][a]) + " dB");
@@ -268,9 +298,13 @@ Item {
             }
         }
         onWheel: w => {
+            const delta = w.angleDelta.y || w.pixelDelta.y;
+            if (!delta || pw <= 0)
+                return;
             const u = chart.fraction(w.x);
-            zoom = Math.max(1, Math.min(64, zoom * (w.angleDelta.y > 0 ? 1.35 : 1 / 1.35)));
+            zoom = Math.max(1, Math.min(64, zoom * Math.pow(1.35, delta / 120)));
             pan = Math.max(0, Math.min(1 - 1 / zoom, u - (w.x - 62) / pw / zoom));
+            inspect(w.x, w.y);
         }
     }
 }

@@ -20,9 +20,39 @@ Item {
         function analyzeLab(q,callback){cb=callback;return ""}
     }
     LabView { id:lab; anchors.fill:parent; project:mock; kind:"filter"; windowId:"filter-1";initial:({}) }
+    LabPlot {
+        id: chart
+        width: 730; height: 510
+        visible: false
+        result: ({})
+        graphs: []
+        heat: false
+        logAxis: false
+    }
     TestCase {
         name:"Lab"
         when:windowShown
+        function test_dense_navigation(){
+            const rows = Array.from({length: 3600}, (_, i) => [i, i === 10 ? 9 : Math.sin(i), null])
+            chart.graphs = [{title:"signal", rows, cols:[1,2], unit:"s"}]
+            chart.visible = true
+            wait(50)
+            compare(chart.lowerBound(rows, -1), 0)
+            compare(chart.lowerBound(rows, 32.5), 33)
+            compare(chart.lowerBound(rows, 3600), rows.length)
+            const anchor = chart.fraction(380)
+            mouseWheel(chart, 380, 220, 0, 30)
+            verify(chart.zoom > 1 && chart.zoom < 1.35)
+            fuzzyCompare(chart.fraction(380), anchor, 0.0001)
+            verify(chart.readout.length > 0)
+            mouseDrag(chart, 380, 220, -50, 0)
+            verify(chart.fraction(380) > anchor)
+            compare(chart.ranges[0].hi, 9)
+            mouseClick(chart, 380, 220, Qt.RightButton)
+            compare(chart.zoom, 1)
+            compare(chart.pan, 0)
+            chart.visible = false
+        }
         function test_chain(){
             lab.blank()
             lab.configure({input:"x"})
