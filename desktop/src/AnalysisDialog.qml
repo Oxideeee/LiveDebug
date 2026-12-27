@@ -64,7 +64,9 @@ Popup {
             expr:"A", inputs:(seeds || []).slice(), visible:true}])
         select(channels.length - 1, false)
     }
-    function editMath(name, seeds) {
+    property bool standalone: false
+    function editMath(name, seeds, independent=false) {
+        standalone = independent
         open()
         if (!name) addChannel(seeds)
         else {
@@ -73,6 +75,7 @@ Popup {
         }
     }
     function editTrigger(source) {
+        standalone = false
         open()
         select(selected, true)
         if (source) {
@@ -120,7 +123,7 @@ Popup {
         const config = {math:channels, trigger:t}
         if (isPreview) preview = project.previewAnalysis(config, channel.name)
         else {
-            error = project.applyAnalysis(config)
+            error = project.applyAnalysis(config, false, !standalone)
             if (!error) close()
         }
     }

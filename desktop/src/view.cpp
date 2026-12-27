@@ -825,6 +825,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TargetPopover.qml")), "LiveDebug", 1, 0, "TargetPopover");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AnalysisDialog.qml")), "LiveDebug", 1, 0, "AnalysisDialog");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MathView.qml")), "LiveDebug", 1, 0, "MathView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TopSnapBar.qml")), "LiveDebug", 1, 0, "TopSnapBar");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/SettingsDialog.qml")), "LiveDebug", 1, 0, "SettingsDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/UpdateDialog.qml")), "LiveDebug", 1, 0, "UpdateDialog");

@@ -414,6 +414,15 @@ Rectangle {
         readonly property bool wave: panel.modelData.kind === "wave"
         readonly property bool xy: panel.modelData.kind === "xy"
         readonly property bool svd: panel.modelData.kind === "svd"
+        readonly property bool mathPanel: panel.modelData.kind === "math"
+        Loader {
+            anchors.fill: parent
+            active: body.mathPanel
+            sourceComponent: MathView {
+                project: panel.projectWindow
+                onPlot: name => panel.workspaceStage.addWave([name], 1)
+            }
+        }
         readonly property bool mem: panel.modelData.kind === "mem"
         readonly property bool rtt: panel.modelData.kind === "rtt"
         readonly property bool isDemoMode: projectWindow.inPlaceConnected
@@ -513,7 +522,7 @@ Rectangle {
             return q && /^[iu]/.test(w.dtype) ? Math.pow(2,-Number(q[1])) : 1
         }
         Label {
-            visible: !body.wave && !body.pose && !body.spectrum && !body.xy && !body.svd && !body.mem && !body.rtt
+            visible: !body.wave && !body.pose && !body.spectrum && !body.xy && !body.svd && !body.mem && !body.rtt && !body.mathPanel
             width: parent.width
             textFormat: Text.PlainText
             text: "布局预览  ·  " + panel.modelData.kind + "\n" + (body.stateData.vars || []).join("\n")

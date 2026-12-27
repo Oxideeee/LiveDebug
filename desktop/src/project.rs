@@ -349,6 +349,8 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 ("pose", "newPose", "3D", "3D 姿态")
             } else if entry["newWave"].is_string() {
                 ("wave", "newWave", "波", "波形")
+            } else if entry["newMath"].is_string() {
+                ("math", "newMath", "ƒx", "虚拟数学通道")
             } else if entry["newXY"].is_string() {
                 ("xy", "newXY", "XY", "XY 相图")
             } else if entry["newSvd"].is_string() {
@@ -1508,9 +1510,12 @@ fn scope_settings_round_trip_without_creating_a_probe_watch() {
     let snapshot = load_profile(Path::new("scope.livedebug"), project, None).unwrap();
     let analysis = json!({"version":1, "math":[{"name":"d","inputs":["sensor"],"expr":"diff(A)"}],
                           "trigger":{"mode":"single","kind":"fall","source":"d","level":-1.25}});
-    let patch = json!({"watch":[[0,""]],"analysis":analysis});
+    let patch = json!({"watch":[[0,""]],"analysis":analysis,"layout":[
+        {"newMath":"math-1","float_rect":[64,48,460,410],"active":true,"minimized":false}
+    ]});
     let (path, saved) = edited(&snapshot, &patch.to_string()).unwrap();
     let reopened: Value = serde_json::from_str(&load_profile(&path, saved, None).unwrap()).unwrap();
     assert_eq!(reopened["profile"]["analysis"], analysis);
+    assert_eq!(reopened["profile"]["windows"][0]["kind"], "math");
     assert_eq!(reopened["profile"]["watch"].as_array().unwrap().len(), 1);
 }

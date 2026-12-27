@@ -13,7 +13,8 @@ Item {
             expr:"A+B", inputs:["x","y"], visible:true}], trigger:{source:"x", mode:"auto"}})
         property var applied
         property string failure
-        function applyAnalysis(config) { applied = config; return failure }
+        property bool autoPlot: true
+        function applyAnalysis(config, restore, plot) { autoPlot = plot; applied = config; return failure }
         function previewAnalysis(config, name) { return name + " = " + config.math[1].expr }
     }
     AnalysisDialog { id: panel; project: backend }
@@ -38,6 +39,17 @@ Item {
             tryCompare(panel, "visible", false)
             backend.failure = ""
             backend.applied = null
+        }
+        function test_standalone() {
+            panel.editMath("", ["x"], true)
+            tryCompare(panel, "opened", true)
+            mouseClick(control("apply"))
+            tryCompare(panel, "visible", false)
+            compare(backend.autoPlot, false)
+            panel.editMath("sum", [])
+            tryCompare(panel, "opened", true)
+            mouseClick(control("apply"))
+            compare(backend.autoPlot, true)
         }
         function test_math() {
             panel.editMath("", ["x","y"])

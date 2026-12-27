@@ -195,7 +195,9 @@ ApplicationWindow {
     readonly property bool triggering: analysisReady && trigger.mode !== "free"
     readonly property string triggerLabel: !analysisReady ? "触发" :
         ({busy:"重算中",free:"触发",armed:replay?(triggerState.serial?"已捕获":"未命中"):"等待触发",post:"采集后窗",auto:"自动",held:"已捕获",error:"重算失败"})[triggerState.status] || "触发"
-    function showMath(name,seeds) { analysisDialog.editMath(name,seeds) }
+    function showMath(name,seeds,standalone=false) {
+        analysisDialog.editMath(name,seeds,standalone)
+    }
     function showTrigger(source) {
         analysisDialog.editTrigger(source)
         if (source && analysisDialog.trigger.mode==="free") analysisDialog.update("mode","single")
@@ -207,7 +209,7 @@ ApplicationWindow {
     function previewAnalysis(config,name) {
         return connected || replay ? recording.previewScope(JSON.stringify(config),name) : "连接后预览"
     }
-    function applyAnalysis(config,restore=false) {
+    function applyAnalysis(config,restore=false,autoPlot=true) {
         const next=Object.assign({},config,{version:1})
         const err=recording.configureScope(JSON.stringify(next),JSON.stringify(analysisSources))
         if (err) return err
@@ -219,7 +221,7 @@ ApplicationWindow {
         if (!restore) {
             stage.dirty=true
             const added=mathRows.filter(m=>!previous.includes(m.name)).map(m=>m.name)
-            if (added.length) {
+            if (autoPlot && added.length) {
                 const i=stage.focused>=0 && allWindows[stage.focused]?.kind==="wave" && !stage.closed.includes(stage.focused)
                     ? stage.focused : allWindows.findIndex((w,j)=>w.kind==="wave"&&!stage.closed.includes(j))
                 if (i<0) stage.addWave(added,1)
@@ -2439,7 +2441,15 @@ ApplicationWindow {
         if (!mathRows.length) return recording.rate()>0
         const i=names.indexOf(mathRows[0].name)
         const panel=panels.itemAt(0)
-        if (i<0 || !isFinite(recording.at(i,1)) || !panel?.dropCanvas.bound.includes(i)) return false
+        if (i<0 || !isFinite(recording.at(i,1)) || !panel) return false
+        if (panel.dropCanvas.mathPanel) {
+            const count = panels.count
+            stage.closeWindow(0)
+            stage.addMath()
+            return panels.count === count && panel.visible && stage.focused === 0
+                && analysisReady && (!triggering || triggerZero !== null)
+        }
+        if (!panel.dropCanvas.bound.includes(i)) return false
         if (triggering) {
             if (triggerZero===null || !triggerState.hits?.length) return false
             const tm=panel.timeline
@@ -2705,6 +2715,7 @@ ApplicationWindow {
                         id: newWinMenu
                         ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave([], 1) } }
                         ThemedMenuItem { text: "🧊 3D 姿态"; onTriggered: { tabs.currentIndex = 2; stage.addPose([]) } }
+                        ThemedMenuItem { text: "ƒx 虚拟数学通道"; onTriggered: { tabs.currentIndex = 2; stage.addMath() } }
                         ThemedMenuItem { text: "🎯 XY 相图"; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
                         ThemedMenuItem { text: "📊 FFT 频谱"; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
                         ThemedMenuSeparator {}
@@ -3092,6 +3103,19 @@ ApplicationWindow {
                     panelRows.append({slot:i})
                     activate(i)
                 }
+                function addMath() {
+                    const existing = root.allWindows.findIndex(w => w.kind === "math")
+                    if (existing >= 0) {
+                        closed = closed.filter(i => i !== existing)
+                        activate(existing)
+                        return
+                    }
+                    const i = root.allWindows.length
+                    root.extraWindows = root.extraWindows.concat([{kind:"math",win_id:"math-1",
+                        short_tag:"ƒx1",title:"虚拟数学通道 1",state:{},float_rect:[Math.max(12, Math.round((stage.width-460)/2)),48,460,410]}])
+                    panelRows.append({slot:i})
+                    activate(i)
+                }
                 function addXY() {
                     const i=root.allWindows.length
                     let n=1
@@ -3159,6 +3183,7 @@ ApplicationWindow {
                                 newPose:i>=root.profile.windows.length && w.kind==="pose" ? w.win_id : null,
                                 poseObjects:p.poseEdits ?? (i>=root.profile.windows.length && w.kind==="pose" ? w.state.pose_objects : null),
                                 newWave:i>=root.profile.windows.length && w.kind==="wave" ? w.win_id : null,
+                                newMath:i>=root.profile.windows.length && w.kind==="math" ? w.win_id : null,
                                 newXY:i>=root.profile.windows.length && w.kind==="xy" ? w.win_id : null,
                                 xy:i>=root.profile.windows.length && w.kind==="xy" ? Object.assign({},w.state,p.xyEdits || {}) : p.xyEdits,
                                 newSvd:i>=root.profile.windows.length && w.kind==="svd" ? w.win_id : null,
@@ -3373,14 +3398,14 @@ ApplicationWindow {
                     }
                     if (!hit) return null
                     const kind = hit.modelData.kind
-                    if (!["wave","fft","xy","pose"].includes(kind)) return null
+                    if (!["wave","fft","xy","pose","math"].includes(kind)) return null
                     const canvas = hit.dropCanvas
                     const origin = canvas.mapToItem(stage,0,0)
                     const height = kind==="wave" ? canvas.paneHeight : canvas.height
                     const pane = kind==="wave" ? Math.max(0,Math.min(canvas.panes-1,Math.floor((pos.y-origin.y)/height))) : 0
                     const slot = kind==="pose" ? poseSlotFor(w) : kind==="xy" ?
                         (!canvas.xyConfig.x_var ? "x_var" : !canvas.xyConfig.y_var ? "y_var" : "") : ""
-                    const hint = kind==="wave" ? "松手添加到 图"+(pane+1) : kind==="fft" ? "松手添加到 FFT 频谱" :
+                    const hint = kind==="math" ? "松手新建数学通道" : kind==="wave" ? "松手添加到 图"+(pane+1) : kind==="fft" ? "松手添加到 FFT 频谱" :
                         kind==="xy" ? "松手绑定到 XY 相图" : slot ? "松手绑定："+poseLabels[slot] : "松手选择 3D 绑定槽位…"
                     return {panel:hit,kind:kind,row:w,pane:pane,slot:slot,hint:hint,
                             x:origin.x,y:origin.y+pane*height,width:canvas.width,height:height}
@@ -3388,6 +3413,12 @@ ApplicationWindow {
                 function commitDrop(t,slot) {
                     if (!t?.panel || closed.includes(t.panel.index)) return
                     const n = root.watchName(t.row)
+                    if (t.kind==="math") {
+                        activate(t.panel.index)
+                        if (root.analysisSources.includes(n) || t.row.math) root.showMath("",[n],true)
+                        else root.notify("请选择同步采样的标量或数学通道","warn")
+                        return
+                    }
                     root.ensureSampledWatch(t.row,t.row.dtype || "f32")
                     if (t.kind==="wave") t.panel.assignVarToPane(n,t.pane)
                     else if (t.kind==="fft") t.panel.autoIncludeVar(n)

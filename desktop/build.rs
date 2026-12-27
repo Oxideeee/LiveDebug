@@ -34,6 +34,7 @@ fn main() {
         "src/TargetPopover.qml",
         "src/HistoryDialog.qml",
         "src/AnalysisDialog.qml",
+        "src/MathView.qml",
         "src/TopSnapBar.qml",
         "src/SettingsDialog.qml",
         "src/UpdateDialog.qml",

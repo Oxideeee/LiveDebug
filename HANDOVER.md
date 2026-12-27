@@ -102,7 +102,7 @@
 | #6 | 波形 | 多子图与归一化 | 已实现 | 支持 1–4 个联动子图、纵轴量程和逐通道归一化。 |
 | #7 | 波形 | A/B 测量与拟合 | 已实现 | 输出时间差、频率、幅值差、均值、RMS 和峰峰值，支持区间拟合与频谱。 |
 | #8 | 触发 | 示波器触发与前后窗 | 已实现 | 同帧原始量或数学量触发，支持迟滞、持续、抑制、前后窗与历史重搜。主机逐帧判断，单次捕获只锁视窗。 |
-| #9 | 分析 | 虚拟数学通道 | 已实现 | 用受限表达式对多变量计算误差、功率、微积分和滤波，结果可绘图、做 XY、FFT、A/B 统计、拟合并录制。 |
+| #9 | 分析 | 虚拟数学通道 | 已实现 | 通过「＋」独立打开数学窗口，查看读数、公式及输入，可绘图或用作触发源。公式支持误差、功率、微积分和滤波，结果可做 XY、FFT、A/B 统计、拟合并录制。 |
 | #10 | 分析 | FFT 与 XY 相图 | 已实现 | 支持窗函数、频段选择、频谱峰值与双通道时间对齐。 |
 | #11 | 符号 | 多级指针与结构体 | 已实现 | 按成员路径解引用，支持数组和同名静态变量定位。容器扩展见 #72。 |
 | #12 | 符号 | 位域与枚举 | 已实现 | 按 DWARF 的位偏移、宽度和符号解码，展示枚举名。 |
@@ -259,7 +259,7 @@
 
 | 从哪里接手 | 主线入口 | 实现与验证过程 |
 | --- | --- | --- |
-| 数学与触发 | [analysis.rs](desktop/src/analysis.rs)、[scope.rs](desktop/src/recording/scope.rs)、[AnalysisDialog.qml](desktop/src/AnalysisDialog.qml) | [12 月 27 日 · #8、#9](开发日志/2026-12-27.md#scope) |
+| 数学与触发 | [analysis.rs](desktop/src/analysis.rs)、[scope.rs](desktop/src/recording/scope.rs)、[AnalysisDialog.qml](desktop/src/AnalysisDialog.qml)、[MathView.qml](desktop/src/MathView.qml) | [12 月 27 日 · #8、#9](开发日志/2026-12-27.md#scope) |
 | 采样质量 | [stream.rs](desktop/src/stream.rs)、[quality.rs](desktop/src/recording/quality.rs)、[HistoryDialog.qml](desktop/src/HistoryDialog.qml) | [12 月 27 日 · 采样质量](开发日志/2026-12-27.md#quality) |
 | 目标检查 | [firmware.rs](desktop/src/firmware.rs)、[inspection.rs](desktop/src/recording/inspection.rs)、[TargetPopover.qml](desktop/src/TargetPopover.qml) | [12 月 27 日 · 只读抽查](开发日志/2026-12-27.md#inspection) |
 | 入口、Qt 宿主与工程 | [main.rs](desktop/src/main.rs)、[view.cpp](desktop/src/view.cpp)、[Project.qml](desktop/src/Project.qml)、[project.rs](desktop/src/project.rs) | [12 月 23 日 · 独立工作区](开发日志/2026-12-23.md) |
@@ -282,7 +282,7 @@
 
 ## 6. 验证基线与待补项
 
-- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#52、#65、#66、#69 和 #98、#99 首批能力，Rust 默认测试 165 项通过、11 项忽略。Qt Quick 39 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
+- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#52、#65、#66、#69 和 #98、#99 首批能力，Rust 默认测试 165 项通过、11 项忽略。Qt Quick 43 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
 - [发布实测](开发日志/2026-12-26.md#release)覆盖 STM32F407IG 与 J-Link、Horco CMSIS-DAP、ST-LINK/V2 的读写、注入、急停、停核、恢复和复位。历史操作记录不授予后续真机写入权限。
 - **待补测**。高性能 J-Link HSS、ST-LINK/V3、probe-rs 直连和 pyOCD 高速长采。既有 Gimbal 固件缺少 RTT 控制块，扫描未找到的处理已验证，真实双向 RTT 数据流仍缺验证。
 - **分发**。Linux x86_64 发行包已验证。Windows、macOS 实体机打包与安装、托管 CI 仍待验证。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。
