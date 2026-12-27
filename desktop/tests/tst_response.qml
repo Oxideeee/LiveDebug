@@ -43,6 +43,37 @@ Item {
             tune.editRow(mock.watches[0],"f32")
             wait(80)
         }
+        function test_spectrum() {
+            const make=(id,g)=>({id,shown:false,params:{},label:"E"+id,trigger:id*100,offset:id,metrics:{rise:id,error:0},points:Array.from({length:64},(_,i)=>{
+                const v=Math.sin(2*Math.PI*i/8)
+                return [(i-16)/64,v,g*v]
+            })})
+            const a=make(2,2), b=make(1,1)
+            view.experiments=[a,b]
+            const r=view.command("ld_compare_experiments",{baseline:1,ids:[2]}).experiments[0].comparison
+            compare(r.delta.rise,1)
+            const summary=view.command("ld_compare_experiments",{baseline:1}).experiments[0].comparison
+            compare(summary.delta.rise,1)
+            verify(!!summary.missing.curves)
+            view.chosen=2
+            view.baseId=1
+            const popup=findChild(view,"experimentComparison")
+            popup.open()
+            wait(100)
+            verify(!!view.report)
+            popup.close()
+            wait(200)
+            verify(!!r.missing.error)
+            compare(r.waveform[16][0],0)
+            fuzzyCompare(r.fft[7][3],1,0.00001)
+            fuzzyCompare(r.gain[7][3],6.0206,0.0001)
+            fuzzyCompare(r.phase[7][3],0,0.0001)
+            a.gaps=1
+            verify(!!view.reportFor(a,b).missing.spectrum)
+            a.points=[]
+            verify(!!view.reportFor(a,b).missing.waveform)
+            view.experiments=[]
+        }
         function test_comparison() {
             view.configure({target:"target",feedback:"feedback"})
             view.experiments=[1,2].map(n=>({id:n,label:"E"+n,shown:true,pinned:false,offset:0,from:0,to:10,config:view.config,params:{},metrics:{rise:n},points:[[-1,0,0],[0,10,0],[1,10,10]]}))

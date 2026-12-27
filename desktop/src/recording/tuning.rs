@@ -113,13 +113,15 @@ fn execute(
             }
             let old = decode(&c.dtype, &read(c.addr, c.bytes.len())?)?;
             let new = decode(&c.dtype, &c.bytes)?;
+            item["previous"] = json!(old);
+            item["requested"] = json!(new);
+            item["addr"] = json!(c.addr);
             if (new - old).abs() > c.max_delta {
                 return Err("超过单次变化限制".into());
             }
             if cancel.load(Ordering::Acquire) {
                 return Err("已取消".into());
             }
-            item["previous"] = json!(old);
             write(c.addr, c.bytes.clone())?;
             let back = read(c.addr, c.bytes.len())?;
             item["actual"] = json!(decode(&c.dtype, &back)?);
@@ -142,9 +144,18 @@ impl Recording {
         self.tuning.cancel();
     }
     pub fn tune(&mut self, request: &str) -> String {
-        self.tuning_request(request)
-            .unwrap_or_else(|e| json!({"ok":false,"error":e}))
-            .to_string()
+        let reply = self
+            .tuning_request(request)
+            .unwrap_or_else(|e| json!({"ok":false,"error":e}));
+        if reply["ok"] == false || request.contains("\"action\":\"cancel\"") {
+            let q: Value = serde_json::from_str(request).unwrap_or_default();
+            crate::audit::record(
+                q["actor"].as_str().unwrap_or("桌面"),
+                "调参请求",
+                json!({"request":q,"ok":reply["ok"],"error":reply["error"]}),
+            );
+        }
+        reply.to_string()
     }
     fn tuning_request(&mut self, request: &str) -> Result<Value, String> {
         let q: Value = serde_json::from_str(request).map_err(|_| "请求无效")?;
@@ -207,6 +218,7 @@ impl Recording {
                     |a, n| port.read_mem(a, n),
                     |a, v| port.write_mem(a, v),
                 );
+                crate::audit::record(q["actor"].as_str().unwrap_or("桌面"), if q["rollback"] == true {"回滚"} else {"调参"}, json!({"group":group,"scope":q["rows"],"ok":result["ok"],"items":result["items"]}));
                 let _ = tx.send(result);
             })
             .map_err(|e| e.to_string())?;

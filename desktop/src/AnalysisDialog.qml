@@ -21,7 +21,7 @@ Popup {
     readonly property var defaults: ({mode:"free", kind:"rise", source:"", level:5, low:-5,
         expr:"abs(A)>5", inputs:[], hysteresis:0, dwell:0, holdoff:0.1, pre:0.5, post:1.5})
     readonly property var modes: ["free","auto","normal","single"]
-    readonly property var kinds: ["rise","fall","either","enter","exit","above","below","rate","expr"]
+    readonly property var kinds: ["rise","fall","either","enter","exit","above","below","rate","expr","invalid"]
     readonly property var templates: [
         ["角度误差","wrap180(A-B)"], ["差值","A-B"], ["功率","A*B"],
         ["三轴合量","sqrt(A*A+B*B+C*C)"], ["角度展开","unwrap(A)"],
@@ -410,7 +410,7 @@ Popup {
                         ThemedComboBox {
                             objectName: "kind"
                             Layout.fillWidth: true
-                            model: ["上升沿","下降沿","双边沿","进入窗口","离开窗口","高于","低于","绝对斜率","表达式"]
+                            model: ["上升沿","下降沿","双边沿","进入窗口","离开窗口","高于","低于","绝对斜率","表达式","非有限值 NaN / Inf"]
                             currentIndex: dlg.kinds.indexOf(dlg.trigger.kind)
                             onActivated: i => dlg.update("kind", dlg.kinds[i])
                         }
@@ -428,7 +428,7 @@ Popup {
                         }
                     }
                     RowLayout {
-                        visible: dlg.triggering && !dlg.formula
+                        visible: dlg.triggering && !dlg.formula && dlg.trigger.kind !== "invalid"
                         readonly property bool windowed: ["enter","exit"].includes(dlg.trigger.kind)
                         Parameter { visible: parent.windowed; title: "下限"; key: "low" }
                         Parameter {

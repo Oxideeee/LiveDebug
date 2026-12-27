@@ -41,6 +41,15 @@ Item {
             iae: "IAE",
             saturation: "饱和 %"
         })
+    ExperimentDiff { id: diffEngine }
+    function reportFor(e,b,summaryOnly) {
+        return Object.assign(diffEngine.comparePair(e,b,labels,summaryOnly), {
+            currentLabel:e.label, baselineLabel:b.label, currentMetrics:e.metrics,
+            baselineMetrics:b.metrics, deltaPercent:delta(e,b),
+            columns:["seconds_or_Hz","current","baseline","difference"]
+        });
+    }
+    readonly property var report: comparison.visible && selected && reference ? reportFor(selected,reference) : null
     function restore() {
         armed = false;
         config = Object.assign({}, defaults, initial.config);
@@ -68,7 +77,7 @@ Item {
     function delta(e, b) {
         const diff = {};
         for (const k of Object.keys(labels)) {
-            const x = e.metrics[k], y = b?.metrics[k];
+            const x = e.metrics?.[k], y = b?.metrics?.[k];
             diff[k] = Number.isFinite(x) && Number.isFinite(y) && y !== 0 ? 100 * (x - y) / Math.abs(y) : null;
         }
         return diff;
@@ -207,7 +216,8 @@ Item {
             ok: true,
             experiments: experiments.filter(e => !a.ids || a.ids.includes(e.id)).map(e => Object.assign({}, e, {
                     points: undefined,
-                    deltaPercent: delta(e, b)
+                    deltaPercent: delta(e, b),
+                    comparison: cmd === "ld_compare_experiments" ? reportFor(e,b,a.ids?.length !== 1) : undefined
                 }))
         };
     }
@@ -408,6 +418,11 @@ Item {
                 }
             }
             Btn {
+                text: "差分报告"
+                enabled: !!view.selected && !!view.reference && view.chosen !== view.baseId
+                onClicked: comparison.open()
+            }
+            Btn {
                 text: "编辑"
                 enabled: !!view.selected
                 onClicked: editor.open()
@@ -501,6 +516,81 @@ Item {
         exit: PopupMotion {
             closing: true
         }
+    }
+    Sheet {
+        id: comparison
+        objectName: "experimentComparison"
+        width: Math.min(view.width,1000)
+        height: Math.min(view.height,740)
+        contentItem: ColumnLayout {
+            RowLayout {
+                Caption {
+                    Layout.fillWidth: true
+                    text: (view.selected?.label || "") + " − 基准 " + (view.reference?.label || "") + " · 触发对齐，忽略显示偏移"
+                }
+                Btn {
+                    text: "导出报告"
+                    enabled: !!view.report
+                    onClicked: reportSave.open()
+                }
+                Btn { text: "关闭"; onClicked: comparison.close() }
+            }
+            RowLayout {
+                Repeater {
+                    model: ["反馈波形","FFT 幅值","频响 dB","相位 °"]
+                    Btn {
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        variant: chart.mode === index ? "tonal" : "ghost"
+                        onClicked: chart.mode=index
+                    }
+                }
+            }
+            LabPlot {
+                id: chart
+                property int mode: 0
+                readonly property var samples: view.report?.[["waveform","fft","gain","phase"][mode]] || []
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                result: view.report
+                heat: false
+                logAxis: false
+                graphs: samples.length ? [{rows:samples,cols:[1,2,3],unit:mode ? "Hz":"s",
+                    title:"当前 / 基准 / 差值 · " + (mode ? "Hz":"s")}] : []
+                onSamplesChanged: reset()
+            }
+            Caption { Layout.fillWidth: true; text: chart.readout || "历史曲线重采样 · 频响为反馈与目标 FFT 比值估算" }
+            Caption {
+                Layout.fillWidth: true
+                color: Theme.warn
+                text: view.report ? ["waveform","spectrum","response"].map(k=>view.report.missing[k]).filter(Boolean).filter((x,i,a)=>a.indexOf(x)===i).join(" · ") : ""
+                visible: !!text
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(185,comparison.height*0.32)
+                clip: true
+                model: view.report ? Object.keys(view.labels) : []
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Caption {
+                    required property string modelData
+                    readonly property var r: view.report
+                    width: ListView.view.width
+                    height: 20
+                    text: r ? view.labels[modelData]+"    "+view.fmt(r.currentMetrics?.[modelData])+" − "+view.fmt(r.baselineMetrics?.[modelData])+"    Δ "+view.fmt(r.delta[modelData])+"    "+(r.missing[modelData] || view.fmt(r.deltaPercent[modelData])+"%") : ""
+                }
+            }
+        }
+    }
+    ThemedFileDialog {
+        id: reportSave
+        backend: view.backend
+        title: "导出基准差分报告"
+        saveMode: true
+        defaultSuffix: "json"
+        filterItems: [{label:"差分报告 (*.json)",exts:"json"}]
+        onFileAccepted: p => view.status = view.backend.saveTextFile(p,JSON.stringify(view.report,null,2))
     }
     Sheet {
         id: editor

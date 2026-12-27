@@ -699,6 +699,18 @@ ApplicationWindow {
     function initialHud(doc) {
         return doc.hud_vars ?? doc.watch.map(w => watchName(w)).filter(n => !virtualName(n))
     }
+    BlackBox { id: boxPanel; recording:root.recording }
+    ExperimentDesk { id:desk; project:root }
+    function openVersions(group) { desk.openGroup(group) }
+    function experimentFor(group) {
+        for(let i=0;i<allWindows.length;++i) {
+            if(allWindows[i].kind!=="response" || stage.closed.includes(i))continue
+            const view=panels.itemAt(i)?.responseItem, e=view?.selected
+            if(e && e.config?.group===group)
+                return {window:view.windowId,id:e.id,label:e.label,metrics:e.metrics,config:e.config,trigger:e.trigger}
+        }
+        return null
+    }
     property var tuningGroups: []
     Component {
         id:tuningFactory
@@ -725,7 +737,7 @@ ApplicationWindow {
         let g=tuningGroups.find(x=>x.number===a.group)
         if (cmd!=="ld_manage_tuning") {
             if (!g || !JSON.parse(recording.guiBridgeStatus()).allow_write) throw Error("write_locked")
-            return g.submit(a.values,cmd==="ld_rollback_tuning")
+            return g.submit(a.values,cmd==="ld_rollback_tuning","MCP")
         }
         if (action==="create" || action==="configure") {
             if (action==="create") {
@@ -760,6 +772,7 @@ ApplicationWindow {
         if (item) extraCapsules = extraCapsules.concat([item])
     }
     function restoreCapsules(doc) {
+        desk.reset(doc.versions)
         for (const g of tuningGroups) { g.lock(); g.destroy() }
         tuningGroups=[]
         for (const cfg of (doc.tuning||[])) addTuning(cfg)
@@ -1264,6 +1277,15 @@ ApplicationWindow {
         case "ld_manage_capsule": return analysisTools.capsule(a)
         case "ld_manage_math": return analysisTools.math(a,false)
         case "ld_preview_math": return analysisTools.math(a,true)
+        case "ld_manage_versions":
+            if (a.action==="rollback") throw Error("请使用 ld_restore_version")
+            return desk.command(a)
+        case "ld_restore_version": return desk.command({action:"rollback",group:a.group,id:a.id})
+        case "ld_compare_shadow": return desk.shadow(a)
+        case "ld_list_operations": return JSON.parse(recording.operations(Math.max(1,Math.min(500,a.limit||100))))
+        case "ld_blackbox":
+            if (!["get","list"].includes(a.action||"list")) throw Error("仅支持查询黑匣子")
+            return JSON.parse(recording.blackboxCommand(JSON.stringify({action:a.action||"list",id:a.id})))
         case "ld_manage_tuning":
         case "ld_apply_tuning":
         case "ld_rollback_tuning": return tuningCommand(cmd,a)
@@ -2227,6 +2249,10 @@ ApplicationWindow {
     FaultDialog {
         onActivity: (message, level) => root.appendLog(message, level)
         id: faultDialog
+        onReportChanged: if (report && root.connected && root.isHardware) {
+            const out=JSON.parse(root.recording.blackboxCommand(JSON.stringify({action:"fault",fault:{time:Date.now(),report}})))
+            if (!out.ok) root.notify(out.error,"warn")
+        }
         parent: Overlay.overlay
         anchors.centerIn: parent
         backend: root.recording
@@ -2506,7 +2532,7 @@ ApplicationWindow {
         })
     }
     function currentEdits() {
-        return JSON.stringify({analysis:analysisConfig,math_hud:mathHud.snapshot(),tuning:tuningGroups.map(g=>g.snapshot()),capsules:capsuleSnapshot(),hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+        return JSON.stringify({analysis:analysisConfig,versions:desk.versions,math_hud:mathHud.snapshot(),tuning:tuningGroups.map(g=>g.snapshot()),capsules:capsuleSnapshot(),hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
     }
     function saveCopy(url) {
         const edits = currentEdits()
@@ -2993,6 +3019,10 @@ ApplicationWindow {
                         ThemedMenuItem { text: "滤波器设计"; onTriggered: { tabs.currentIndex = 2; stage.addLab("filter") } }
                         ThemedMenuItem { text: "时频瀑布图"; onTriggered: { tabs.currentIndex = 2; stage.addLab("waterfall") } }
                         ThemedMenuItem { text: "响应分析"; onTriggered: { tabs.currentIndex = 2; stage.addResponse() } }
+                        ThemedMenuItem { text: "参数版本…"; onTriggered: desk.show(0) }
+                        ThemedMenuItem { text: "影子验证…"; onTriggered: desk.show(1) }
+                        ThemedMenuItem { text: "操作记录…"; onTriggered: desk.show(2) }
+                        ThemedMenuItem { text: "触发黑匣子…"; onTriggered: boxPanel.open() }
                         ThemedMenuItem { text: "＋ 调参胶囊"; onTriggered: { tabs.currentIndex = 2; root.addTuning(); root.markAnalysisDirty() } }
                         ThemedMenuItem { text: "＋ F(x) 胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(true) } }
                         ThemedMenuItem { text: "🎯 XY 相图"; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }

@@ -21,6 +21,8 @@ pub(super) struct Worker {
     pub id: String,
     ready: Arc<OnceLock<Result<(), String>>>,
     pub error: Option<String>,
+    pub elapsed_ns: u128,
+    pub calls: u64,
 }
 
 impl Worker {
@@ -82,6 +84,8 @@ impl Worker {
             outputs: vec![],
             id: id.into(),
             error: None,
+            elapsed_ns: 0,
+            calls: 0,
         })
     }
 
@@ -104,6 +108,7 @@ impl Worker {
         // The live pump defers draining its queue until startup has completed.
         // A replay worker may already be processing its first frame.
         let timeout = if self.starting() { 600 } else { 10 };
+        let begin = std::time::Instant::now();
         let result = self
             .send
             .try_send(Frame { t, dt, inputs })
@@ -116,6 +121,8 @@ impl Worker {
             .and_then(|v| v);
         match result {
             Ok(values) => {
+                self.elapsed_ns += begin.elapsed().as_nanos();
+                self.calls += 1;
                 for &(index, output) in &self.outputs {
                     frame[index] = values
                         .get(output)

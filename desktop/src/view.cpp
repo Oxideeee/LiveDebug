@@ -548,6 +548,8 @@ public:
         try { data.validate_scope(config.toStdString(),sources.toStdString()); return {}; }
         catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
     }
+    Q_INVOKABLE QString operations(uint limit) { return text(data.operations(limit)); }
+    Q_INVOKABLE QString blackboxCommand(const QString &s) { return text(data.blackbox_command(s.toStdString())); }
     Q_INVOKABLE QString tune(const QString &request) { return text(data.tune(request.toStdString())); }
     Q_INVOKABLE QString response(const QString &request) const { return text(data.response(request.toStdString())); }
     Q_INVOKABLE QString configureScope(const QString &config, const QString &sources) {
@@ -961,6 +963,9 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/HistoryDialog.qml")), "LiveDebug", 1, 0, "HistoryDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/AnalysisDialog.qml")), "LiveDebug", 1, 0, "AnalysisDialog");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/MathView.qml")), "LiveDebug", 1, 0, "MathView");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/BlackBox.qml")), "LiveDebug", 1, 0, "BlackBox");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ExperimentDesk.qml")), "LiveDebug", 1, 0, "ExperimentDesk");
+    qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ExperimentDiff.qml")), "LiveDebug", 1, 0, "ExperimentDiff");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/LabView.qml")), "LiveDebug", 1, 0, "LabView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/LabPlot.qml")), "LiveDebug", 1, 0, "LabPlot");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ResponseView.qml")), "LiveDebug", 1, 0, "ResponseView");

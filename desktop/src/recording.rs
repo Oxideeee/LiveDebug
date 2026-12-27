@@ -10,6 +10,13 @@ mod lab;
 pub use lab::LabJob;
 mod response;
 mod scope;
+mod blackbox;
+mod shadow;
+impl Recording {
+    pub fn operations(&self, limit: u32) -> String {
+        crate::audit::recent(limit as usize).to_string()
+    }
+}
 mod tuning;
 pub(crate) mod spectrum;
 mod xy;
@@ -237,6 +244,7 @@ pub struct Recording {
     pub archive_compress: bool,
     pub exact_cache_secs: f64,
     scope: scope::Scope,
+    blackbox: blackbox::Session,
     breaks: std::collections::VecDeque<(f64, u64)>,
     magnitudes: Vec<Magnitude>,
     capture: Option<Capture>,
@@ -522,6 +530,7 @@ impl Recording {
                 .map(|name| Channel::new_synced(name, 0, 0))
                 .collect(),
             scope: Default::default(),
+            blackbox: Default::default(),
             breaks: Default::default(),
             magnitudes: vec![],
             keep_history: false,
@@ -857,26 +866,32 @@ impl Recording {
         out
     }
     pub fn write_svd_register(&self, addr: u32, value: u32) -> Result<(), String> {
-        let Some(stream) = self.stream.as_ref() else {
-            return Err("未连接探针".into());
-        };
-        if !stream.hardware {
-            return Err("模拟模式不支持写入硬件外设寄存器".into());
-        }
-        stream.write_mem(addr, value.to_le_bytes().to_vec())
+        let result = (|| {
+            let Some(stream) = self.stream.as_ref() else {
+                return Err("未连接探针".into());
+            };
+            if !stream.hardware {
+                return Err("模拟模式不支持写入硬件外设寄存器".into());
+            }
+            stream.write_mem(addr, value.to_le_bytes().to_vec())
+        })();
+        crate::audit::manual("write_svd_register", serde_json::json!({"addr":addr,"value":value}), result)
     }
     pub fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<(), String> {
-        let Some(stream) = self.stream.as_ref() else {
-            return Err("未连接探针".into());
-        };
-        if !stream.hardware {
-            return Err("模拟模式不支持写入目标内存".into());
-        }
-        let bytes = crate::memory::parse_hex_bytes(hex_bytes);
-        if bytes.is_empty() {
-            return Err("请输入有效的十六进制字节".into());
-        }
-        stream.write_mem(addr, bytes)
+        let result = (|| {
+            let Some(stream) = self.stream.as_ref() else {
+                return Err("未连接探针".into());
+            };
+            if !stream.hardware {
+                return Err("模拟模式不支持写入目标内存".into());
+            }
+            let bytes = crate::memory::parse_hex_bytes(hex_bytes);
+            if bytes.is_empty() {
+                return Err("请输入有效的十六进制字节".into());
+            }
+            stream.write_mem(addr, bytes)
+        })();
+        crate::audit::manual("write_memory_bytes", serde_json::json!({"addr":addr,"hex_bytes":hex_bytes}), result)
     }
     pub fn history_summary(&self) -> String {
         let exportable = self.channels.iter().any(|c| {
@@ -1206,19 +1221,25 @@ impl Recording {
         self.stream.as_ref().is_some_and(|s| s.paused)
     }
     pub fn set_paused(&mut self, paused: bool) -> Result<(), String> {
-        let Some(stream) = self.stream.as_mut() else {
-            return Err("未在实时采集中".into());
-        };
-        stream.set_paused(paused)
+        let result = (|| {
+            let Some(stream) = self.stream.as_mut() else {
+                return Err("未在实时采集中".into());
+            };
+            stream.set_paused(paused)
+        })();
+        crate::audit::manual("set_paused", serde_json::json!({"paused":paused}), result)
     }
     pub fn reset_target(&mut self, halt: bool) -> Result<(), String> {
-        let Some(stream) = self.stream.as_mut() else {
-            return Err("未连接真机探针".into());
-        };
-        if !stream.hardware {
-            return Err("仅真机探针支持硬件复位".into());
-        }
-        stream.reset(halt)
+        let result = (|| {
+            let Some(stream) = self.stream.as_mut() else {
+                return Err("未连接真机探针".into());
+            };
+            if !stream.hardware {
+                return Err("仅真机探针支持硬件复位".into());
+            }
+            stream.reset(halt)
+        })();
+        crate::audit::manual("reset_target", serde_json::json!({"halt":halt}), result)
     }
     pub fn read_svd_registers(&self, addrs_json: &str) -> String {
         if !self.is_hardware() {
@@ -1292,21 +1313,24 @@ impl Recording {
         bit_size: u8,
         value_text: &str,
     ) -> Result<(), String> {
-        let Some(stream) = self.stream.as_ref() else {
-            return Err("离线模式无法写入变量".into());
-        };
-        if !stream.hardware {
-            return Err("模拟模式暂不支持写入目标内存".into());
-        }
-        if bit_size > 0 {
-            let width = dtype_width(dtype)?;
-            let mut raw = stream.read_mem(addr, width)?;
-            let patched = encode_bitfield_write(&raw, bit_offset, bit_size, value_text)?;
-            raw.copy_from_slice(&patched);
-            return stream.write_mem(addr, raw);
-        }
-        let bytes = encode_scalar_write(dtype, value_text)?;
-        stream.write_mem(addr, bytes)
+        let result = (|| {
+            let Some(stream) = self.stream.as_ref() else {
+                return Err("离线模式无法写入变量".into());
+            };
+            if !stream.hardware {
+                return Err("模拟模式暂不支持写入目标内存".into());
+            }
+            if bit_size > 0 {
+                let width = dtype_width(dtype)?;
+                let mut raw = stream.read_mem(addr, width)?;
+                let patched = encode_bitfield_write(&raw, bit_offset, bit_size, value_text)?;
+                raw.copy_from_slice(&patched);
+                return stream.write_mem(addr, raw);
+            }
+            let bytes = encode_scalar_write(dtype, value_text)?;
+            stream.write_mem(addr, bytes)
+        })();
+        crate::audit::manual("write_variable", serde_json::json!({"addr":addr,"dtype":dtype,"bit_offset":bit_offset,"bit_size":bit_size,"value_text":value_text}), result)
     }
     pub fn diagnose_live_fault(
         &self,
@@ -1664,6 +1688,7 @@ impl Recording {
                         for (channel, value) in self.channels[..count].iter_mut().zip(y) {
                             channel.push_at(t, value, &self.shared_t, shared_origin, shared_idx);
                         }
+                        self.blackbox_tick();
                     }
                 }
                 Err(e) => {
@@ -1774,6 +1799,7 @@ impl Recording {
             .collect();
         Self {
             scope: Default::default(),
+            blackbox: Default::default(),
             breaks: Default::default(),
             magnitudes: vec![],
             keep_history: false,

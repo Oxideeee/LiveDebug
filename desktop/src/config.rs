@@ -366,7 +366,7 @@ pub fn reset_ui_config() -> Result<String, String> {
     save_ui_config(&defaults)
 }
 
-fn config_path() -> PathBuf {
+pub(crate) fn config_path() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg).join("LiveDebug").join("quick_config.json");
     }

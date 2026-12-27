@@ -3,6 +3,7 @@ mod algorithm;
 use algorithm::editor_trial;
 mod analysis;
 mod config;
+mod audit;
 use config::{
     create_directory, cwd_dir, home_dir, import_theme, list_directory_json, load_ui_config, reset_ui_config,
     save_text_file, save_ui_config,
@@ -212,6 +213,8 @@ mod ffi {
         fn inspect_target(&mut self, source: &str, elf: &str) -> Result<()>;
         fn take_inspection(&mut self) -> String;
         fn validate_scope(&self, request: &str, sources: &str) -> Result<()>;
+        fn blackbox_command(self: &mut Recording, request: &str) -> String;
+        fn operations(self: &Recording, limit: u32) -> String;
         fn tune(&mut self, request: &str) -> String;
         fn response(&self, request: &str) -> String;
         fn configure_scope(&mut self, request: &str, sources: &str) -> Result<()>;

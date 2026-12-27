@@ -146,12 +146,12 @@ GlassPanel {
         folded = false;
         message = "已载入草稿，请核对后应用";
     }
-    function submit(values, rollback) {
+    function submit(values, rollback, actor = "桌面", version = false) {
         if (!unlocked || !project.connected || !project.isHardware || project.browsing)
             throw Error("请在实时调参胶囊内解锁");
         if (pending)
             throw Error("正在读回");
-        const data = rollback ? previous : values;
+        const data = rollback && !version ? previous : values;
         if (!data || !Object.keys(data).length)
             throw Error("没有待提交的参数");
         const changes = Object.keys(data).map(name => {
@@ -167,6 +167,7 @@ GlassPanel {
         const reply = JSON.parse(project.recording.tune(JSON.stringify({
             group: number,
             rows: changes,
+            actor,
             rollback
         })));
         if (!reply.ok)
@@ -292,6 +293,11 @@ GlassPanel {
                         namePopup.open();
                     }
                 }
+            }
+            Btn {
+                text: "版本"
+                visible: !panel.folded
+                onClicked: project.openVersions(panel)
             }
             Btn {
                 text: "＋"

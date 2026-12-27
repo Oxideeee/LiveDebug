@@ -293,6 +293,16 @@ impl Engine {
             .iter()
             .any(|op| matches!(op, Operation::Algorithm(w) if w.starting()))
     }
+    pub fn latency(&self, id: &str) -> Value {
+        for op in &self.plan {
+            if let Operation::Algorithm(w) = op {
+                if w.id == id && w.calls > 0 {
+                    return serde_json::json!({"calls":w.calls,"meanUs":w.elapsed_ns as f64 / (1000. * w.calls as f64)});
+                }
+            }
+        }
+        Value::Null
+    }
     pub fn algorithm_errors(&self) -> Value {
         let mut errors = serde_json::Map::new();
         for op in &self.plan {
@@ -427,6 +437,11 @@ mod tests {
             .enumerate()
             .filter_map(|(i, &y)| e.step(i as f64, &[y], false))
             .collect()
+    }
+    #[test]
+    fn invalid_trigger_captures_nonfinite_once() {
+        let q = json!({"source":"v","mode":"normal","kind":"invalid","post":0,"holdoff":0});
+        assert_eq!(trace(q,&[1., f64::NAN, f64::NAN, 0., f64::INFINITY]),vec![1.,4.]);
     }
     #[test]
     fn trigger_modes_edges_window_and_slope() {

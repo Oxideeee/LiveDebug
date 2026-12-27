@@ -3,7 +3,7 @@
 use super::{frequency, timing, Recording};
 use serde_json::{json, Value};
 
-type Trace = Vec<(f64, f64)>;
+pub(super) type Trace = Vec<(f64, f64)>;
 pub struct LabJob {
     q: Value,
     traces: Vec<Trace>,
@@ -59,6 +59,10 @@ impl Recording {
                     .collect(),
             );
         }
+        if q["kind"] == "shadow" {
+            let id = q["algorithm"].as_str().unwrap_or_default();
+            q["timing"] = self.scope.math.as_ref().map(|m| m.latency(id)).unwrap_or_default();
+        }
         Ok(Box::new(LabJob { q, traces }))
     }
 }
@@ -100,6 +104,9 @@ impl LabJob {
     }
     pub(crate) fn evaluate(&self) -> Result<Value, String> {
         let q = &self.q;
+        if q["kind"] == "shadow" {
+            return super::shadow::compare(&self.traces[0], &self.traces[1], &q["timing"]);
+        }
         let start = self
             .traces
             .iter()

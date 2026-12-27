@@ -697,8 +697,8 @@ impl Runtime {
             return Ok(());
         }
         let value = match req.command.as_str() {
-            "ld_manage_filter" => ctx,
-            "ld_frequency_response" | "ld_identify_system" | "ld_find_resonance" | "ld_analyze_delay" | "ld_preview_filter" | "ld_compare_filter" | "ld_export_filter" | "ld_analyze_spectrogram" => {
+            "ld_manage_filter" | "ld_restore_version" | "ld_manage_versions" | "ld_list_operations" | "ld_blackbox" => ctx,
+            "ld_compare_shadow" | "ld_frequency_response" | "ld_identify_system" | "ld_find_resonance" | "ld_analyze_delay" | "ld_preview_filter" | "ld_compare_filter" | "ld_export_filter" | "ld_analyze_spectrogram" => {
                 let job=r.lab_job(&ctx.to_string())?;
                 std::thread::spawn(move || {
                     let mut out=job.evaluate().unwrap_or_else(error);

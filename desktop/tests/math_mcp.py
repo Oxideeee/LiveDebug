@@ -52,6 +52,8 @@ void step(const Input& in,Output& out,double dt){
     assert len(tool("get_state")["math"]) == 2
     v = tool("read_snapshot", names=["pid.p", "uwTick"], fresh=False)["values"]
     assert v["pid.p"]["value"] == 3 * v["uwTick"]["value"], v
+    shadow = tool("compare_shadow", input="uwTick", output="pid.p", seconds=.1)
+    assert shadow["samples"] >= 16 and shadow["timing"]["calls"] > 0, shadow.get("timing")
     tool("analyze_wave", names=["pid.total"])
     tool("update_algorithm", id="pid", code="bad source")
     tool("compile_algorithm", False, id="pid")
@@ -79,6 +81,17 @@ void step(const Input& in,Output& out,double dt){
     assert sample["points"] and sample["params"]["uwTick"]["state"] == "采样"
     tool("manage_experiments", action="edit", id=sample["id"], pinned=True, offset=0.1)
     assert len(tool("compare_experiments", baseline=sample["id"])["experiments"]) >= 2
+    report = tool("compare_experiments", baseline=history[0]["id"], ids=[sample["id"]])
+    assert report["experiments"][0]["comparison"]["waveform"]
+    v = tool("manage_versions", action="save", group=1, label="sample")["version"]
+    assert v["experiment"] and v["rows"][0]["dtype"] == "u32"
+    assert tool("manage_versions", action="compare", id=v["id"], baseline=v["id"])["rows"][0]["delta"] == 0
+    tool("manage_versions", action="load", group=1, id=v["id"])
+    tool("manage_versions", False, action="rollback", group=1, id=v["id"])
+    tool("restore_version", False, group=1, id=v["id"])
+    assert any(not e["detail"]["ok"] for e in tool("list_operations")["items"])
+    assert not tool("blackbox")["enabled"]
+    tool("blackbox", False, action="enable")
     tool("manage_experiments", action="load", id=sample["id"])
     tool("manage_experiments", action="delete", id=sample["id"])
     tool("manage_math", action="delete", name="commandStep", cascade=True)

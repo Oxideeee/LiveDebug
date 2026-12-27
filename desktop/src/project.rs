@@ -849,6 +849,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
             profile[key] = json!(serde_json::from_value::<Vec<String>>(names.clone())?);
         }
     }
+    if let Some(versions) = patch.get("versions") {
+        profile["versions"] = versions.clone();
+    }
     if let Some(groups) = patch.get("tuning") {
         profile["tuning"] = groups.clone();
     }
@@ -1539,9 +1542,10 @@ fn response_and_tuning_round_trip() {
     let state =
         json!({"config":{"target":"ref","feedback":"y"},"experiments":[{"id":1,"pinned":true}]});
     let groups = json!([{"number":1,"title":"PID","rows":[]}]);
-    let patch = json!({"watch":[],"tuning":groups,"layout":[{"newResponse":"response-1","response":state,"float_rect":[1,2,800,500],"active":true,"minimized":false}]});
+    let patch = json!({"watch":[],"versions":[{"id":3}],"tuning":groups,"layout":[{"newResponse":"response-1","response":state,"float_rect":[1,2,800,500],"active":true,"minimized":false}]});
     let (path, saved) = edited(&snapshot, &patch.to_string()).unwrap();
     let reopened: Value = serde_json::from_str(&load_profile(&path, saved, None).unwrap()).unwrap();
+    assert_eq!(reopened["profile"]["versions"][0]["id"], 3);
     assert_eq!(reopened["profile"]["tuning"], groups);
     assert_eq!(reopened["profile"]["windows"][0]["state"], state);
 }

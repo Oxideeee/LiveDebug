@@ -142,6 +142,9 @@ impl Dispatcher {
             .collect::<Vec<_>>()
             .join(", ");
         let ok = result["ok"] == true;
+        if matches!(name, "ld_write_vars" | "ld_probe_control" | "ld_apply_tuning" | "ld_rollback_tuning" | "ld_inject_signal" | "ld_emergency_stop" | "ld_bind_external_policy" | "ld_manage_versions" | "ld_restore_version") {
+            crate::audit::record("MCP", name, json!({"scope":summary,"writes":args["writes"],"ok":ok,"error":result["error"],"items":result["items"],"pending":result["pending"]}));
+        }
         let status = if ok {
             "成功".to_owned()
         } else {

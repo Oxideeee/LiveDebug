@@ -15,10 +15,10 @@ use std::{
 pub(super) struct Scope {
     pub config: Value,
     pub columns: Vec<Channel>,
-    math: Option<Engine>,
+    pub(super) math: Option<Engine>,
     trigger: Option<Engine>,
     frame: Vec<f64>,
-    hits: VecDeque<f64>,
+    pub(super) hits: VecDeque<f64>,
     serial: u64,
     scan: Option<Scan>,
     pub span: f64,
@@ -340,17 +340,19 @@ impl Recording {
     }
     pub fn trigger_snapshot(&self, zero: f64) -> Result<Box<Self>, String> {
         let tr = &self.scope.config["trigger"];
-        let lo = zero - number(tr, "pre", 0.5);
-        let hi = zero + number(tr, "post", 1.5);
+        let valid = self.scope.hits.iter().any(|hit| (hit - zero).abs() <= 1e-10);
+        if !valid {
+            return Err("捕获已过期".into());
+        }
+        self.interval_snapshot(zero, number(tr, "pre", 0.5), number(tr, "post", 1.5))
+    }
+    pub(super) fn interval_snapshot(&self, zero: f64, pre: f64, post: f64) -> Result<Box<Self>, String> {
+        let lo = zero - pre;
+        let hi = zero + post;
         let ts = &self.shared_t;
         let a = ts.partition_point(|&t| t < lo);
         let b = ts.partition_point(|&t| t <= hi);
-        let valid = self
-            .scope
-            .hits
-            .iter()
-            .any(|hit| (hit - zero).abs() <= 1e-10);
-        if a >= b || !valid || ts[a] > zero + 1e-10 {
+        if a >= b || ts[a] > zero + 1e-10 {
             return Err("捕获已过期".into());
         }
         let mut out = Self {

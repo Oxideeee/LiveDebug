@@ -30,7 +30,16 @@ impl Trigger {
         if !matches!(mode, "single" | "normal" | "auto")
             || !matches!(
                 kind,
-                "rise" | "fall" | "either" | "enter" | "exit" | "above" | "below" | "rate" | "expr"
+                "rise"
+                    | "fall"
+                    | "either"
+                    | "enter"
+                    | "exit"
+                    | "above"
+                    | "below"
+                    | "rate"
+                    | "expr"
+                    | "invalid"
             )
         {
             return Err("无效触发模式或条件".into());
@@ -92,7 +101,7 @@ impl Trigger {
         let inside = old == Some(true);
         let h = if inside { self.hyst } else { 0. };
         let value = match self.kind.as_str() {
-            "expr" => v != 0.,
+            "expr" | "invalid" => v != 0.,
             "enter" | "exit" => v >= self.low - h && v <= self.level + h,
             "fall" | "below" => v <= self.level + h,
             "either" if !inside => v >= self.level + self.hyst,
@@ -105,7 +114,7 @@ impl Trigger {
         let start = match self.kind.as_str() {
             "exit" => old == Some(true) && !value,
             "either" => old.is_some_and(|o| o != value),
-            "above" | "below" | "expr" | "rate" => value && !inside,
+            "above" | "below" | "expr" | "rate" | "invalid" => value && !inside,
             _ => value && old == Some(false),
         };
         if start && t >= self.ready_at && self.confirmed.is_none() {
@@ -130,7 +139,9 @@ impl Trigger {
         } else {
             let x = frame[self.source];
             let prev = self.last.replace(x);
-            if self.kind == "rate" {
+            if self.kind == "invalid" {
+                f64::from(!x.is_finite())
+            } else if self.kind == "rate" {
                 prev.map_or(f64::NAN, |p| ((x - p) / dt).abs())
             } else {
                 x

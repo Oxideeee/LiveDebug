@@ -962,6 +962,7 @@
             "above",
             "below",
             "rate",
+            "invalid",
             "expr"
           ]
         },
@@ -2131,6 +2132,114 @@
         "display": {
           "type": "boolean",
           "description": "同时在工作区显示"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_manage_versions",
+    "aliases": [],
+    "permission": "ui",
+    "description": "参数快照按组保存，compare 指定 id 与可选 baseline。load 仅载入草稿。写入使用 ld_restore_version。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "baseline": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "save",
+            "compare",
+            "favorite",
+            "load"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_restore_version",
+    "aliases": [],
+    "permission": "write",
+    "description": "将指定版本写入同组参数，需明确授权、AI 写权限及胶囊解锁。pending 仅表示已提交，须查询调参组逐项读回结果。",
+    "inputSchema": {
+      "type": "object",
+      "required": ["group", "id"],
+      "properties": {"group": {"type": "integer"}, "id": {"type": "integer"}}
+    }
+  },
+  {
+    "name": "ld_compare_shadow",
+    "aliases": [],
+    "permission": "read",
+    "description": "板端 input 与 F(x) output 同帧对拍，默认最近 12 秒，单位秒，仅读取。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_list_operations",
+    "aliases": [],
+    "permission": "read",
+    "description": "本进程调试操作记录，最多 500 条。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_blackbox",
+    "aliases": [],
+    "permission": "read",
+    "description": "列出黑匣子或按 id 获取捕获，不能更改设置。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "get"
+          ]
         }
       }
     }
