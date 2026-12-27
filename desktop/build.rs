@@ -39,6 +39,7 @@ fn main() {
         "src/ExperimentDesk.qml",
         "src/ExperimentDiff.qml",
         "src/LabView.qml",
+        "src/IdentifyView.qml",
         "src/LabPlot.qml",
         "src/ResponseView.qml",
         "src/TuningPanel.qml",

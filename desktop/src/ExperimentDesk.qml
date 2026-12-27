@@ -31,6 +31,14 @@ Popup {
         viewed = null
         versions = Array.isArray(list) ? list.filter(v => v && Array.isArray(v.rows)).slice(0,128) : []
     }
+    function openShadow(input,output) {
+        const i=source.model.indexOf(input), j=estimated.model.indexOf(output)
+        if(i<0||j<0)throw Error("请确认板端输出在采样列表中，并已生成 F(x)")
+        source.currentIndex=i
+        estimated.currentIndex=j
+        show(1)
+        attempt(()=>analyze())
+    }
     function openGroup(g) {
         groups.currentIndex = project.tuningGroups.indexOf(g)
         show(0)

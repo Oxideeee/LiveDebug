@@ -244,7 +244,8 @@
             "frequency",
             "delay",
             "filter",
-            "waterfall"
+            "waterfall",
+            "identify"
           ],
           "description": "spawn 时窗口类型"
         },
@@ -2240,6 +2241,259 @@
             "list",
             "get"
           ]
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_fit_model",
+    "aliases": [],
+    "permission": "read",
+    "description": "通用辨识。inputs、states、disturbances 顺序为 x1…，outputs 逐路估计。时间单位秒。trainRatio 默认 0.8。params 元素为 name,initial,min,max,fixed,log。grey 填 dy/dt 右端。datasets 可传 [{rows:[[t,x1,…,y1,…,weight?,mask?]],validation:false}]，多实验仅静态。代码模型按 F(x) 接口，参数作为附加输入，输出 y。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "trainRatio": {
+          "type": "number"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "degree": {
+          "type": "integer"
+        },
+        "delay": {
+          "type": "integer"
+        },
+        "stride": {
+          "type": "integer"
+        },
+        "auto": {
+          "type": "boolean"
+        },
+        "robust": {
+          "type": "boolean"
+        },
+        "display": {
+          "type": "boolean"
+        },
+        "input": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "weight": {
+          "type": "string"
+        },
+        "mask": {
+          "type": "string"
+        },
+        "expr": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "win_id": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disturbances": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "condition": {"type":"string","description":"样本筛选表达式，例如 abs(x1)>0.1 and y<60"},
+        "solver": {"type": "string", "enum":["lm","rls","de","pso"]},
+        "captureIds": { "type": "array", "items": {"type": "string"} },
+        "datasets": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "model": {
+          "type": "string",
+          "enum": [
+            "linear",
+            "polynomial",
+            "trig",
+            "custom",
+            "grey",
+            "arx",
+            "cpp",
+            "python"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "ld_manage_identification",
+    "aliases": [],
+    "permission": "ui",
+    "description": "管理系统辨识窗口。preview 后 get 查询 ready，publish 将已拟合的静态公式发布至 F(x)。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "fs": {
+          "type": "number"
+        },
+        "trainRatio": {
+          "type": "number"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "degree": {
+          "type": "integer"
+        },
+        "delay": {
+          "type": "integer"
+        },
+        "stride": {
+          "type": "integer"
+        },
+        "auto": {
+          "type": "boolean"
+        },
+        "robust": {
+          "type": "boolean"
+        },
+        "display": {
+          "type": "boolean"
+        },
+        "input": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "weight": {
+          "type": "string"
+        },
+        "mask": {
+          "type": "string"
+        },
+        "expr": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "win_id": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disturbances": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "condition": {"type":"string","description":"样本筛选表达式，例如 abs(x1)>0.1 and y<60"},
+        "solver": {"type": "string", "enum":["lm","rls","de","pso"]},
+        "captureIds": { "type": "array", "items": {"type": "string"} },
+        "datasets": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "model": {
+          "type": "string",
+          "enum": [
+            "linear",
+            "polynomial",
+            "trig",
+            "custom",
+            "grey",
+            "arx",
+            "cpp",
+            "python"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "create",
+            "configure",
+            "preview",
+            "publish"
+          ]
+        },
+        "name": {
+          "type": "string"
         }
       }
     }

@@ -132,7 +132,9 @@ Python 在 Linux 上用 Bubblewrap、util-linux 和系统 `/usr/bin/python3` 独
 
 ## AI 调试接口与 `1,000 Hz` 闭环控制
 
-- 🤖 **本地 HTTP + MCP 网桥** 只监听 `127.0.0.1`。在桌面「AI 接口」启动后，连接该端口的 `/mcp` 可使用 51 个工具。`--mcp` 是独立进程，可用 `ld_manage_math` 的 `list` 读取启动工程，不能修改桌面窗口。
+- **系统辨识** 在工作区「＋」打开，或从波形 A/B 区间进入。拖到图表左边添加输入，右边添加输出。支持已测状态、扰动、权重、条件筛选、回放和黑匣子实验。选择线性、多项式、谐波、自定义函数、ARX、单状态灰箱、C++ 或 Python。默认将最后 20% 留作验证。静态模型可生成 F(x) 并进入影子验证。桌面 MCP 使用 `ld_fit_model` 计算，`ld_manage_identification` 管理窗口。
+- **激励实验** 支持扫频、正弦、方波、三角波与阶跃。预览后可启动影子信号 `ai.identify.ref`。真机实验需要独立的 AI 写入解锁、确认目标全名和安全值。关闭面板不会停止实验。急停会停止所有注入并重新锁定写入。软件限幅无法代替设备自身保护。
+- 🤖 **本地 HTTP + MCP 网桥** 只监听 `127.0.0.1`。在桌面「AI 接口」启动后，连接该端口的 `/mcp` 可使用 53 个工具。`--mcp` 是独立进程，可用 `ld_manage_math` 的 `list` 读取启动工程，不能修改桌面窗口。
 - **用 AI 创建主机算法（主线新增）** 先用 `ld_manage_math` 查询同步输入，简单公式用 `ld_preview_math` 预览最近 128 帧，再创建。用 `ld_manage_capsule` 管理分组，用 `ld_manage_trigger` 绑定触发。复杂算法通过 `ld_create_algorithm` 提供 C 或 C++ 源码，依次调用 `ld_compile_algorithm`、`ld_test_algorithm`、`ld_compare_algorithm`、`ld_bind_algorithm`、`ld_run_algorithm`。活动输出可用于波形、快照和分析。右键设置可查看和修改源码。`ld_set_algorithm_params` 修改已声明参数，无需重新编译，会重置计算状态。修改源码请使用 `ld_update_algorithm`，新草稿不影响当前版本。保存工程时保留活动算法，未应用的草稿只在本窗口内保留。
 - **C/C++ 编译环境** 源码编译仅支持启用了用户命名空间的 Linux，需安装 Bubblewrap、util-linux、Clang 和 LLD，工具链放在 `~/.local/opt/ld-wasm/bin` 或 PATH。执行使用内置 wasmi，禁止系统导入、头文件和标准库。首帧和采样断点的 `dt` 为零，后续单位为秒。示例声明 `inputs=["x"]`、`outputs=["y"]`、`params={"gain":2}`，C++ 源码为 `void init(){} void step(const Input& in, Output& out, double dt){out.y=param.gain*in.x;}`。C 使用结构体指针。算法只在主机运行，无需改 MCU 固件。
 - 🎛️ **探针线程直写注入**：实机 `write` 注入器直接运行于 Rust 探针工作线程（默认 **`1,000 Hz`**，上限 **`2,000 Hz`**），零 FIFO 堆积，实时回报 `actual_write_hz / p95_dt_ms / max_dt_ms`；支持 `expr`（22 个数学函数）、`lqr`、`.npz`/`.json` `mlp` 与外部 `/controller/step` 策略。

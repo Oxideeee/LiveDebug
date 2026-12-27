@@ -424,11 +424,23 @@ Rectangle {
             id: labLoader
             anchors.fill: parent
             active: !!projectWindow.labKinds?.[panel.modelData.kind] && !workspaceStage.closed.includes(panel.index)
-            sourceComponent: LabView {
-                project: panel.projectWindow
-                kind: panel.modelData.kind
-                initial: body.stateData
-                windowId: panel.modelData.win_id
+            sourceComponent: panel.modelData.kind === "identify" ? identification : standardLab
+            Component {
+                id: identification
+                IdentifyView {
+                    project: panel.projectWindow
+                    initial: body.stateData
+                    windowId: panel.modelData.win_id
+                }
+            }
+            Component {
+                id: standardLab
+                LabView {
+                    project: panel.projectWindow
+                    kind: panel.modelData.kind
+                    initial: body.stateData
+                    windowId: panel.modelData.win_id
+                }
             }
         }
         Loader {

@@ -14,8 +14,9 @@ mod fault;
 mod firmware;
 use fault::diagnose_demo;
 mod http_bridge;
+mod identify;
 use http_bridge::{
-    gui_bridge_emergency_stop, gui_bridge_inject_shadow, gui_bridge_interval, gui_bridge_poll,
+    gui_bridge_experiment, gui_bridge_emergency_stop, gui_bridge_inject_shadow, gui_bridge_interval, gui_bridge_poll,
     gui_bridge_reply, gui_bridge_set_write, gui_bridge_start, gui_bridge_status, gui_bridge_stop,
 };
 mod jlink;
@@ -109,6 +110,7 @@ mod ffi {
         fn gui_bridge_stop(r: &mut Recording) -> String;
         fn gui_bridge_status() -> String;
         fn gui_bridge_set_write(r: &mut Recording, allow_write: bool) -> String;
+        fn gui_bridge_experiment(r: &mut Recording, request: &str) -> String;
         fn gui_bridge_inject_shadow(r: &mut Recording) -> String;
         fn gui_bridge_emergency_stop(r: &mut Recording) -> String;
         fn home_dir() -> String;

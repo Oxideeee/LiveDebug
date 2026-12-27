@@ -329,6 +329,7 @@ public:
     Q_INVOKABLE QString guiBridgeStop() const { return text(gui_bridge_stop(data)); }
     Q_INVOKABLE QString guiBridgeStatus() const { return text(gui_bridge_status()); }
     Q_INVOKABLE QString guiBridgeSetWrite(bool allowWrite) const { return text(gui_bridge_set_write(data, allowWrite)); }
+    Q_INVOKABLE QString guiBridgeExperiment(const QString &request) { return text(gui_bridge_experiment(data, request.toStdString())); }
     Q_INVOKABLE QString guiBridgeInjectShadow() const { return text(gui_bridge_inject_shadow(data)); }
     Q_INVOKABLE QString guiBridgeEmergencyStop() const { return text(gui_bridge_emergency_stop(data)); }
     Q_INVOKABLE QString loadProjectInPlace(const QString &path) const {
@@ -967,6 +968,7 @@ static void registerComponents() {
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ExperimentDesk.qml")), "LiveDebug", 1, 0, "ExperimentDesk");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ExperimentDiff.qml")), "LiveDebug", 1, 0, "ExperimentDiff");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/LabView.qml")), "LiveDebug", 1, 0, "LabView");
+     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/IdentifyView.qml")), "LiveDebug", 1, 0, "IdentifyView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/LabPlot.qml")), "LiveDebug", 1, 0, "LabPlot");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/ResponseView.qml")), "LiveDebug", 1, 0, "ResponseView");
     qmlRegisterType(QUrl(QStringLiteral("qrc:/desktop/TuningPanel.qml")), "LiveDebug", 1, 0, "TuningPanel");

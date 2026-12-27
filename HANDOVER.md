@@ -138,7 +138,7 @@
 
 | 编号 | 方向 | 功能 | 状态 | 已有能力或验收目标 |
 | --- | --- | --- | --- | --- |
-| #31 ★ | 波形分析 | 波特图与系统辨识 | 已实现 | 从已有扫频输入和反馈估算幅频、相频与谐振峰，标明无效频段。主动激励另需 #81 和 #92。 |
+| #31 ★ | 波形分析 | 波特图与系统辨识 | 已实现 | 从已有扫频输入和反馈估算幅频、相频与谐振峰，标明无效频段。独立系统辨识窗口支持静态拟合、ARX、单状态灰箱和代码模型。限时激励复用现有写锁，#81、#92 仍待完善。 |
 | #32 | 波形分析 | 时频瀑布图 | 已实现 | 展示频谱随时间的变化，定位机械振动。 |
 | #33 ★ | 波形分析 | 信号延迟分析 | 已实现 | 估算目标与反馈的时延和相关性。 |
 | #34 | 波形分析 | 在线数字滤波器设计 | 已实现 | 配置低通、高通和陷波器，对照滤波前后的波形。 |
@@ -257,6 +257,10 @@
 
 ## 4. 现行模块与开发记录
 
+- **通用辨识 #31**。`IdentifyView.qml` 和 `recording/lab.rs` 走不可变采样快照与异步任务。实时、CSV 与历史回放对齐到共同时间轴。黑匣子按编号在工作线程读取，最多八份、合计 32 MiB，多份时最后一份留作验证。MCP `ld_fit_model` 的 datasets 每项为 rows 与可选 validation，每行依次为秒、输入、实测状态、扰动、输出、可选权重与掩码。每路输出独立拟合。多段仅可做静态模型，跨实验横轴按样本编号。
+- **求解与导出**。`identify/static_fit.rs` 处理加权、鲁棒 LM，支持 DE 或 PSO 有界初值搜索，线性系数可用 RLS 顺序处理快照。自定义函数示例 `k*sin(x1)+b`。灰箱填写 `(k*x1-y)/tau`，RK4 使用实测首值和零阶保持。ARX 等间隔采样，BIC 只在训练段选择阶次与延迟。代码复用 F(x) 隔离执行，参数作为额外输入，输出 y，Python 限 4096 点、C++ 限 65536 点。另跑 `cargo test --locked calibrated_code -- --ignored`。导出的 model.json 包含参数、设置和指标，load_model.m 负责读取，ARX 含离散传递函数与状态空间。
+- **激励边界**。`http_bridge/experiment.rs` 为本地面板构造限时信号，预览与实际绑定复用既有生成器。真机要求在观目标、确认名称、写锁已解、其他注入为空及上下界与安全值可编码。时长 0.1–60 秒，上限 1000 Hz。关闭弹窗不停止，急停走既有全局急停路径。尚无独立设备联锁或自动连续实机实验。
+
 - **实验复盘**。ExperimentDesk.qml 处理版本、影子对拍与操作记录。工程 versions 最多 128 项，恢复时核对组、名称、地址和类型，复用 tuning.rs。recording/shadow.rs 核对逐帧时间戳，WASM 统计实例平均往返。ExperimentDiff.qml 以触发时间对齐，FFT 比值不含相干度。BlackBox.qml 与 recording/blackbox.rs 负责锁存、后台 FFT 与 JSON 落盘。audit.rs 以有界队列异步写日志，记录桌面和 MCP 来源。#42 尚无独立 ONNX/Rust 运行器，#56 仅调参链路有完整前后值，#88 尚无 DTW 和栈水位差分。
 
 - **信号分析 #31–#34**。LabView.qml 与 LabPlot.qml 共用实时、回放及波形 A/B 入口。LabPlot 缓存纵轴范围。硬件加速下 LabCurve 在新数据到达时构造归一化线段和无效区间遮罩，平移缩放只更新场景图变换与刻度。软件渲染、直方图页与瀑布图保留线程化 Canvas。recording/lab.rs 截取最多 524288 点的快照，按统一时间轴重采样，超过中位间隔五倍的缺口拒绝分析。frequency.rs 计算 Welch H1、相干度、群延迟和模型拟合，timing.rs 处理互相关、边沿、相位及短时频谱。filters.rs 负责预览和代码导出，F(x) 复用级联计算。九个新工具只在桌面网桥可用，导出返回文件内容。离线回归运行 `python3 tests/lab_mcp.py target/release/livedebug-quick`，需要 C/C++ 编译器。
@@ -283,7 +287,7 @@
 - **实时采样**。采集线程持有驱动，UI 读取缓存。断开时不得在界面线程等待 USB 或线程退出。旧回调只能写旧缓存，UI 和 AI 网桥都要遵守重连保护。
 - **精度与速率**。绘制抽稀、历史压缩、CSV 重采样与原始帧需分开验证。区分 SWD 只读吞吐、端到端采样率、注入频率与界面 FPS。
 - **触发与数学通道**。通道索引依次为原始、AI、RTT、数学、数组模长。仅同步原始列和计算结果参与触发。旧 math 子窗口加载时转为 math_hud 胶囊，隐藏不停止计算。附加胶囊的布局与变量归属存入 capsules，数学定义的 capsule 默认为 1。应用前先校验公式和待加入的输入，多个胶囊共用采样计划。自定义代码沿用受限表达式，支持最多 12 个 let 中间值和 12 个信号运算。公式使用采样时间，跨确认缺口重置状态。重新等待或拖阈值只重置触发器。触发时间保持绝对秒值，显示时才减零点。
-- **数学输出与 AI**。`MathView.qml` 统一处理草稿、级联删除和图表解绑。`AnalysisTools.qml` 负责胶囊、数学量、触发和算法草稿，GUI 网桥 51 个工具，独立 stdio 只列启动工程数学定义。`http_bridge/algorithms.rs` 在请求线程编译与测试。`algorithm.rs` 用 Linux Bubblewrap 只读映射编译工具及动态库，生成无导入 WASM，wasmi 限制内存 1 MiB、每步 20 万 fuel。参数按名称排序写入模块内存。`analysis/wasm.rs` 按算法实例开工作线程，同一帧共享输出，采样路径按序等待结果，单次等待上限 10 ms，超时后停用该实例。最多四个活动算法，32 个数学列，配置上限 512 KiB。项目与历史分析段保存活动源码，C/C++ 同时保存 WASM，载入不自动调用外部编译器。触发器重新等待复用计算状态，参数变更重建计算状态。启用工具链后另跑 `cargo test --locked algorithm::tests::toolchain -- --ignored` 和 `python3 tests/math_mcp.py target/release/livedebug-quick`。
+- **数学输出与 AI**。`MathView.qml` 统一处理草稿、级联删除和图表解绑。`AnalysisTools.qml` 负责胶囊、数学量、触发和算法草稿，GUI 网桥 53 个工具，独立 stdio 只列启动工程数学定义。`http_bridge/algorithms.rs` 在请求线程编译与测试。`algorithm.rs` 用 Linux Bubblewrap 只读映射编译工具及动态库，生成无导入 WASM，wasmi 限制内存 1 MiB、每步 20 万 fuel。参数按名称排序写入模块内存。`analysis/wasm.rs` 按算法实例开工作线程，同一帧共享输出，采样路径按序等待结果，单次等待上限 10 ms，超时后停用该实例。最多四个活动算法，32 个数学列，配置上限 512 KiB。项目与历史分析段保存活动源码，C/C++ 同时保存 WASM，载入不自动调用外部编译器。触发器重新等待复用计算状态，参数变更重建计算状态。启用工具链后另跑 `cargo test --locked algorithm::tests::toolchain -- --ignored` 和 `python3 tests/math_mcp.py target/release/livedebug-quick`。
 - **F(x) 手写代码**。`AnalysisDialog.qml` 为 C、C++、Python 分别缓存当前编辑草稿。代码模式下设置列表与编辑器独立滚动，宽度低于 850 时单栏切换。用 test_manyInputsCodePane 覆盖 12 路输入和专注模式。QtConcurrent 调用 `editor_trial` 运行两帧独立样本，校验成功才应用。关闭后丢弃过期回调。多输出共享源码和输入。Python 通过 `algorithm/python.rs` 启动 Bubblewrap 下的系统解释器，`runner.py` 嵌入二进制，隔离进程内存上限 128 MiB，启动握手 500 ms，实时计算按帧等待最多 10 ms。启动时探针线程继续采样，主线程延后取队列。断点重建脚本命名空间。工程和回放含脚本时会隔离执行，不受 MCP 写入权限控制。专项测试用 `cargo test --locked algorithm::tests::python_editor -- --ignored`。模拟工程以 `LIVEDEBUG_SMOKE_EDITOR=python`、`cpp` 或 `c` 启动 `--workspace --monitor=demo --smoke` 验证编辑、应用、输出与回读，需有同步输入。
 - **调试控制**。将写入、停核与单纯的观测分开。断链后区分已请求恢复和已确认恢复。旧版技术决策与测试背景见 [Python 归档](开发日志/python.md#decisions)。
 
@@ -291,7 +295,7 @@
 
 ## 6. 验证基线与待补项
 
-- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#31–#34、#36、#52、#65、#66、#69 和 #98、#99 首批能力，Rust 默认测试 199 项通过、13 项忽略。Qt Quick 71 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
+- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#31–#34、#36、#52、#65、#66、#69 和 #98、#99 首批能力，Rust 默认测试 214 项通过、14 项忽略。Qt Quick 74 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
 - [发布实测](开发日志/2026-12-26.md#release)覆盖 STM32F407IG 与 J-Link、Horco CMSIS-DAP、ST-LINK/V2 的读写、注入、急停、停核、恢复和复位。历史操作记录不授予后续真机写入权限。
 - **待补测**。高性能 J-Link HSS、ST-LINK/V3、probe-rs 直连和 pyOCD 高速长采。既有 Gimbal 固件缺少 RTT 控制块，扫描未找到的处理已验证，真实双向 RTT 数据流仍缺验证。
 - **分发**。Linux x86_64 发行包已验证。Windows、macOS 实体机打包与安装、托管 CI 仍待验证。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。

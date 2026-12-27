@@ -163,6 +163,7 @@ pub fn serve_http(port: u16, state: BridgeState) -> std::io::Result<()> {
 mod algorithms;
 mod dispatch;
 pub(crate) mod io;
+mod experiment;
 mod runtime;
 use dispatch::{error, Dispatcher};
 pub use runtime::*;
@@ -355,6 +356,17 @@ mod tests {
             "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
         assert!(health.starts_with("HTTP/1.1 200 OK"));
+        let mut plan=json!({"kind":"chirp","f0_hz":1,"f1_hz":10,"duration_s":1,"amp":0.1,
+            "offset":0,"min":-1,"max":1,"safe_value":0,"rate_hz":1000,"preview":true});
+        let mut send=|q:&Value|serde_json::from_str::<Value>(&gui_bridge_experiment(&mut rec,&q.to_string())).unwrap();
+        assert_eq!(send(&plan)["points"].as_array().unwrap().len(),1000);
+        plan["preview"]=json!(false);
+        plan["target"]=json!("u");
+        plan["confirm"]=json!("u");
+        plan["write"]=json!(true);
+        assert_eq!(send(&plan)["ok"],false);
+        plan["write"]=json!(false);
+        assert_eq!(send(&plan)["injector"]["mode"],"shadow");
         let inj: Value = serde_json::from_str(&gui_bridge_inject_shadow(&mut rec)).unwrap();
         assert!(inj["injection_count"].as_u64().unwrap() >= 1);
         let estop: Value = serde_json::from_str(&gui_bridge_emergency_stop(&mut rec)).unwrap();
@@ -389,7 +401,7 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .len(),
-                51
+                53
             );
             let initial = state();
             assert_eq!(initial["watch_count"], 0);

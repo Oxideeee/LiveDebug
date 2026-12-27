@@ -356,6 +356,8 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                 ("pose", "newPose", "3D", "3D 姿态")
             } else if entry["newWave"].is_string() {
                 ("wave", "newWave", "波", "波形")
+            } else if entry["newLab"].as_str().is_some_and(|s| s.starts_with("identify-")) {
+                ("identify", "newLab", "辨", "系统辨识")
             } else if entry["newLab"].as_str().is_some_and(|s| s.starts_with("frequency-")) {
                 ("frequency", "newLab", "频", "频率响应")
             } else if entry["newLab"].as_str().is_some_and(|s| s.starts_with("delay-")) {
@@ -477,7 +479,7 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     window["state"][key] = v.clone();
                 }
             }
-            if matches!(window["kind"].as_str(),Some("frequency"|"delay"|"filter"|"waterfall")) && entry["lab"].is_object() {
+            if matches!(window["kind"].as_str(),Some("identify"|"frequency"|"delay"|"filter"|"waterfall")) && entry["lab"].is_object() {
                 window["state"] = entry["lab"].clone();
             }
             if window["kind"] == "response" && entry["response"].is_object() {
@@ -1522,7 +1524,7 @@ int main(void) { return g_ptr->val; }
 #[test]
 fn analysis_windows_round_trip() {
     let snap=load_profile(Path::new("test.livedebug"),json!({"watch":[],"windows":[]}),None).unwrap();
-    for kind in ["frequency","delay","filter","waterfall"] {
+    for kind in ["identify","frequency","delay","filter","waterfall"] {
         let cfg=json!({"config":{"input":"a","nfft":1024},"trials":[]});
         let patch=json!({"watch":[],"layout":[{"newLab":format!("{kind}-1"),"lab":cfg,"float_rect":[1,2,800,500],"active":true,"minimized":false}]});
         let (_,p)=edited(&snap,&patch.to_string()).unwrap();

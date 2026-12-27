@@ -21,6 +21,12 @@ impl Recording {
         if q["nfft"].as_u64().is_none() {
             return Err("FFT 点数须为整数".into());
         }
+        if q["kind"] == "identify"
+            && (q["datasets"].is_array()
+                || q["captureIds"].as_array().is_some_and(|a| !a.is_empty()))
+        {
+            return Ok(Box::new(LabJob { q, traces: vec![] }));
+        }
         let end = q["end"].as_f64().unwrap_or(self.end).min(self.end);
         let start = q["start"]
             .as_f64()
@@ -30,26 +36,33 @@ impl Recording {
             return Err("分析时间范围无效".into());
         }
         let mut traces = Vec::new();
-        for key in ["xi", "yi"] {
-            if key == "yi" && matches!(q["kind"].as_str(), Some("filter" | "waterfall")) {
-                break;
-            }
-            let c = q[key]
+        let indices = match q["kind"].as_str() {
+            Some("identify") => q["indices"]
+                .as_array()
+                .filter(|v| (2..=24).contains(&v.len()))
+                .ok_or("请检查辨识通道数")?
+                .clone(),
+            Some("filter" | "waterfall") => vec![q["xi"].clone()],
+            _ => vec![q["xi"].clone(), q["yi"].clone()],
+        };
+        let limit = 524288.min(4_000_000 / indices.len());
+        for index in indices {
+            let c = index
                 .as_u64()
                 .and_then(|i| self.channel(i as usize))
                 .ok_or("请选择有效采样通道")?;
             let ts = c.times(&self.shared_t);
             let a = ts.partition_point(|&t| t < start);
             let b = ts.partition_point(|&t| t <= end);
-            if b - a < 16 || b - a > 524288 {
-                return Err("每路需要 16 至 524288 个原始点，请调整区间".into());
+            if b - a < 16 || b - a > limit {
+                return Err(format!("每路需要 16 至 {limit} 个原始点，请调整区间"));
             }
             if c.archive
                 .range(start, end)
                 .iter()
                 .any(|v| v.last.0 >= start)
             {
-                return Err("压缩历史不能用于频域分析，请打开原始会话".into());
+                return Err("压缩历史不能用于精确分析，请打开原始会话".into());
             }
             traces.push(
                 ts[a..b]
@@ -61,7 +74,12 @@ impl Recording {
         }
         if q["kind"] == "shadow" {
             let id = q["algorithm"].as_str().unwrap_or_default();
-            q["timing"] = self.scope.math.as_ref().map(|m| m.latency(id)).unwrap_or_default();
+            q["timing"] = self
+                .scope
+                .math
+                .as_ref()
+                .map(|m| m.latency(id))
+                .unwrap_or_default();
         }
         Ok(Box::new(LabJob { q, traces }))
     }
@@ -104,6 +122,12 @@ impl LabJob {
     }
     pub(crate) fn evaluate(&self) -> Result<Value, String> {
         let q = &self.q;
+        if q["kind"] == "identify" && self.traces.is_empty() {
+            if q["captureIds"].as_array().is_some_and(|a| !a.is_empty()) {
+                return crate::identify::captures(q, super::blackbox::directory()?);
+            }
+            return crate::identify::datasets(q);
+        }
         if q["kind"] == "shadow" {
             return super::shadow::compare(&self.traces[0], &self.traces[1], &q["timing"]);
         }
@@ -132,6 +156,21 @@ impl LabJob {
         let count = ((end - start) * fs + 1.000001).floor() as usize;
         if !(16..=524288).contains(&count) {
             return Err("通道没有足够的重叠样本".into());
+        }
+        if q["kind"] == "identify" {
+            let columns: Vec<_> = self
+                .traces
+                .iter()
+                .map(|v| align(v, start, fs, count))
+                .collect();
+            let rows = (0..count)
+                .map(|i| {
+                    std::iter::once(start + i as f64 / fs)
+                        .chain(columns.iter().map(|v| v[i]))
+                        .collect()
+                })
+                .collect();
+            return crate::identify::fit(q, rows, None);
         }
         let lo = q["fmin"].as_f64().unwrap_or(0.);
         let hi = q["fmax"].as_f64().unwrap_or(fs / 2.);

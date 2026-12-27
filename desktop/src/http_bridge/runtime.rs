@@ -72,7 +72,7 @@ fn latest(r: &Recording, name: &str) -> Option<f64> {
         .copied()
         .filter(|v| v.is_finite())
 }
-fn virtual_name(n: &str) -> bool {
+pub(super) fn virtual_name(n: &str) -> bool {
     ["ai.", "nn.", "shadow."].iter().any(|p| n.starts_with(p))
 }
 fn names(r: &Recording, a: &Value) -> Vec<String> {
@@ -697,8 +697,8 @@ impl Runtime {
             return Ok(());
         }
         let value = match req.command.as_str() {
-            "ld_manage_filter" | "ld_restore_version" | "ld_manage_versions" | "ld_list_operations" | "ld_blackbox" => ctx,
-            "ld_compare_shadow" | "ld_frequency_response" | "ld_identify_system" | "ld_find_resonance" | "ld_analyze_delay" | "ld_preview_filter" | "ld_compare_filter" | "ld_export_filter" | "ld_analyze_spectrogram" => {
+            "ld_manage_identification" | "ld_manage_filter" | "ld_restore_version" | "ld_manage_versions" | "ld_list_operations" | "ld_blackbox" => ctx,
+            "ld_fit_model" | "ld_compare_shadow" | "ld_frequency_response" | "ld_identify_system" | "ld_find_resonance" | "ld_analyze_delay" | "ld_preview_filter" | "ld_compare_filter" | "ld_export_filter" | "ld_analyze_spectrogram" => {
                 let job=r.lab_job(&ctx.to_string())?;
                 std::thread::spawn(move || {
                     let mut out=job.evaluate().unwrap_or_else(error);
@@ -1024,4 +1024,39 @@ pub fn gui_bridge_inject_shadow(r: &mut Recording) -> String {
 #[cfg(test)]
 pub(super) fn test_dispatcher() -> Arc<Dispatcher> {
     RT.with_borrow(|rt| rt.dispatcher.clone())
+}
+
+pub fn gui_bridge_experiment(r: &mut Recording, request: &str) -> String {
+    let mut run = || -> Result<Value, String> {
+        let q: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let mut a = super::experiment::plan(&q)?;
+        if q["preview"] == true {
+            a["mode"] = json!("signal");
+            let count = (a["duration_s"].as_f64().unwrap() * a["rate_hz"].as_f64().unwrap()).ceil() as usize;
+            let mut points = vec![];
+            for i in (0..count).step_by(count.div_ceil(1500)) {
+                let t = i as f64 / a["rate_hz"].as_f64().unwrap();
+                a["t"] = json!(t);
+                let value = ai_engine::eval_shadow(&a);
+                if value["ok"] != true { return Err("信号计算失败".into()); }
+                points.push(json!([t, value["output"][0]]));
+            }
+            return Ok(json!({"ok":true,"points":points}));
+        }
+        RT.with_borrow_mut(|rt| {
+            if rt.stop.is_none() || r.paused() { return Err("请开启 AI 网桥并恢复采集".into()); }
+            if rt.hub.injectors.contains_key("identify_excitation") { return Err("已有实验运行中".into()); }
+            if a["mode"] == "write" {
+                let target = a["target"].as_str().unwrap();
+                if !rt.allow || !r.is_hardware() || r.probe_index(target).is_none() || r.ai_channel(target)
+                    || !rt.hub.injectors.is_empty() || !rt.hub.policies.is_empty() {
+                    return Err("请检查真机连接、写入解锁、在观目标及其他注入任务".into());
+                }
+                let address = Target::resolve(&q["context"], target)?;
+                for key in ["min","max","safe_value"] { address.encode(&a[key])?; }
+            }
+            rt.bind(r, &a, &q["context"], false, None)
+        })
+    };
+    run().unwrap_or_else(error).to_string()
 }

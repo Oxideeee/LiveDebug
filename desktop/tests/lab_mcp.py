@@ -71,6 +71,20 @@ def smoke(executable):
                 return obj
 
             try:
+                data=[[[i/100, i, 2*i+1] for i in range(40)]]
+                model=tool("fit_model",inputs=["x"],outputs=["y"],model="linear",
+                           datasets=[dict(rows=data[0])])["models"][0]
+                assert model["validation"]["rmse"]<1e-6,model
+                tool("manage_identification",action="create",inputs=["x"],outputs=["y"],model="linear")
+                tool("manage_identification",action="preview")
+                import time
+                for _ in range(30):
+                    if tool("manage_identification",action="get")["ready"]:
+                        break
+                    time.sleep(.03)
+                tool("manage_identification",action="publish",name="identified")
+                dyn=tool("fit_model",inputs=["x"],outputs=["y"],model="arx",order=1,delay=8)
+                assert dyn["models"][0]["validation"]["rmse"]<1e-5,dyn["models"][0]["validation"]
                 for kind in ["frequency","delay","waterfall"]:
                     tool("manage_window",action="spawn",kind=kind)
                 pair=dict(input="x",output="y",nfft=1024,display=True)
@@ -99,7 +113,7 @@ def smoke(executable):
                 print(log[:800])
             assert p.returncode==0 and "qrc:/" not in log and "Error:" not in log,log
         parity(root,files)
-        print("9 tools, 4 ms delay, 125 Hz ridge and C99/C++17/Python parity passed")
+        print("11 tools, 4 ms delay, 125 Hz ridge and C99/C++17/Python parity passed")
 
 
 if __name__=="__main__":
