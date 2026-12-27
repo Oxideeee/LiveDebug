@@ -219,6 +219,34 @@ Item {
             mouseClick(control("apply"))
             compare(backend.applied.math[1].inputs, ["total"])
         }
+        function test_manyInputsCodePane() {
+            const oldWidth=panel.width, oldHeight=panel.height
+            const inputs=Array.from({length:12},(_,i)=>"imu.sensor_"+i)
+            panel.width=1050
+            panel.height=650
+            panel.editMath("",inputs)
+            tryCompare(panel,"opened",true)
+            panel.choose(panel.templates.length+2)
+            const pane=control("sourcePane")
+            const settings=control("scroll")
+            tryVerify(()=>pane.visible && pane.height>320 && settings.visible)
+            const h=pane.height, w=pane.width
+            tryVerify(()=>settings.contentHeight>settings.height)
+            settings.contentItem.contentY=settings.contentHeight-settings.height
+            compare(pane.height,h)
+            control("toggleSettings").clicked()
+            tryVerify(()=>!settings.visible && pane.width>w)
+            panel.width=620
+            tryVerify(()=>pane.visible && !settings.visible)
+            control("toggleSettings").clicked()
+            tryVerify(()=>settings.visible && !pane.visible)
+            control("toggleSettings").clicked()
+            tryVerify(()=>pane.visible && control("apply").visible)
+            panel.close()
+            tryCompare(panel,"visible",false)
+            panel.width=oldWidth
+            panel.height=oldHeight
+        }
         function test_smallWindow() {
             panel.height = 320
             panel.width = 360

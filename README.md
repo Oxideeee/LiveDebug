@@ -85,7 +85,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 
 ### Editing F(x) code (main)
 
-Right-click an F(x) variable, open **变量设置**, add inputs and choose C, C++ or Python under **计算方式**. The editor provides a starter function. New inputs use A, B and so on in selection order. Existing algorithms retain their field names. A single C output uses `out->value`, C++ uses `out.value`, and Python returns a number. For example, bind target and measured angles in degrees and use Python to compute the signed tracking error.
+Right-click an F(x) variable, open **变量设置**, add inputs and choose C, C++ or Python under **计算方式**. The editor provides a starter function. Inputs scroll independently on the left. Use **专注代码** to hide the sidebar, or **变量与输入** and **返回代码** to switch panes on narrow screens. **接口说明** shows field names and shared outputs. New inputs use A, B and so on in selection order. Existing algorithms retain their field names. A single C output uses `out->value`, C++ uses `out.value`, and Python returns a number. For example, bind target and measured angles in degrees and use Python to compute the signed tracking error.
 
 ```python
 def step(x, t, dt):
