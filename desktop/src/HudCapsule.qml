@@ -18,6 +18,7 @@ Rectangle {
     property var windowBadgesFor: null // function(name) -> ["波1", "3D1", ...]
 
     property bool mathMode: false
+    property bool closable: mathMode
     property bool aiMode: false
     property string titleText: aiMode ? "AI 变量" : "变量"
     signal dragVariable(var row, point pos, bool release)
@@ -576,7 +577,7 @@ Rectangle {
                     }
                 }
                 PillButton {
-                    visible: hud.mathMode && !hud.collapsed
+                    visible: hud.closable && !hud.collapsed
                     compact: true; variant: "ghost"; text: "×"
                     implicitWidth: 24; implicitHeight: 24
                     leftPadding: 0; rightPadding: 0

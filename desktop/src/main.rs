@@ -199,6 +199,7 @@ mod ffi {
         fn capture_rows(&self) -> u64;
         fn inspect_target(&mut self, source: &str, elf: &str) -> Result<()>;
         fn take_inspection(&mut self) -> String;
+        fn validate_scope(&self, request: &str, sources: &str) -> Result<()>;
         fn configure_scope(&mut self, request: &str, sources: &str) -> Result<()>;
         fn scope_sources(&self) -> Vec<String>;
         fn scope_state(&mut self, command: &str) -> String;

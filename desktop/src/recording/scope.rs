@@ -177,15 +177,16 @@ impl Recording {
         }
         Ok(scope)
     }
+    pub fn validate_scope(&self, request: &str, sources: &str) -> Result<(), String> {
+        let cfg = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let names = serde_json::from_str::<Vec<String>>(sources).map_err(|e| e.to_string())?;
+        Scope::compile(cfg, &names).map(|_| ())
+    }
     pub fn configure_scope(&mut self, request: &str, sources: &str) -> Result<(), String> {
-        let cfg: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
         if self.stream.is_none() && self.shared_t.is_empty() {
-            Scope::compile(
-                cfg,
-                &serde_json::from_str::<Vec<String>>(sources).map_err(|e| e.to_string())?,
-            )?;
-            return Ok(());
+            return self.validate_scope(request, sources);
         }
+        let cfg: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
         let mut next = self.scope_compile(cfg)?;
         if self.stream.is_none() && !self.shared_t.is_empty() && self.probe_count() == 0 {
             return Err("缺少同步采样源".into());
@@ -392,6 +393,9 @@ mod tests {
             vec!["[模拟] ref".into(), "[模拟] yaw".into()],
             Stream::spawn(|t| Ok(vec![if t < 0.04 { 179. } else { -170. }, 179.])),
         );
+        assert!(r.validate_scope(&config().to_string(), r#"["ref"]"#).is_err());
+        r.validate_scope(&config().to_string(), r#"["ref","yaw"]"#).unwrap();
+        assert!(r.scope.columns.is_empty());
         r.configure_scope(&config().to_string(), "[]").unwrap();
         let path = std::env::temp_dir().join(format!("scope-{}.csv", std::process::id()));
         r.record(path.to_str().unwrap()).unwrap();

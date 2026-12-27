@@ -833,6 +833,9 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
             profile[key] = json!(serde_json::from_value::<Vec<String>>(names.clone())?);
         }
     }
+    if let Some(groups) = patch.get("capsules") {
+        profile["capsules"] = groups.clone();
+    }
     if let Some(hud) = patch.get("math_hud") {
         profile["math_hud"] = hud.clone();
     }
@@ -1519,11 +1522,14 @@ fn scope_settings_round_trip_without_creating_a_probe_watch() {
     let analysis = json!({"version":1, "math":[{"name":"d","inputs":["sensor"],"expr":"diff(A)"}],
                           "trigger":{"mode":"single","kind":"fall","source":"d","level":-1.25}});
     let hud = json!({"shown":true,"x":320,"y":80,"collapsed":true});
-    let patch = json!({"watch":[[0,""]],"analysis":analysis,"math_hud":hud});
+    let groups = json!([{"number":2,"math":false,"members":["sensor"]},
+                        {"number":2,"math":true,"members":[]}]);
+    let patch = json!({"watch":[[0,""]],"analysis":analysis,"math_hud":hud,"capsules":groups});
     let (path, saved) = edited(&snapshot, &patch.to_string()).unwrap();
     let reopened: Value = serde_json::from_str(&load_profile(&path, saved, None).unwrap()).unwrap();
     assert_eq!(reopened["profile"]["analysis"], analysis);
     assert_eq!(reopened["profile"]["windows"], json!([]));
     assert_eq!(reopened["profile"]["math_hud"], hud);
+    assert_eq!(reopened["profile"]["capsules"], groups);
     assert_eq!(reopened["profile"]["watch"].as_array().unwrap().len(), 1);
 }

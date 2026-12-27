@@ -31,6 +31,8 @@ Popup {
     ]
     property bool custom: true
     readonly property int templateIndex: templates.findIndex(t => t[1] === channel?.expr)
+    property int groupNumber: 1
+    property var pendingInputs: []
     property var channels: []
     property var trigger: defaults
     property int selected: -1
@@ -45,6 +47,7 @@ Popup {
 
     function reset() {
         const config = JSON.parse(JSON.stringify(project.analysisConfig || {}))
+        pendingInputs = []
         channels = config.math || []
         trigger = Object.assign({}, defaults, config.trigger)
         selected = channels.length ? 0 : -1
@@ -60,19 +63,20 @@ Popup {
         clearStatus()
         scroll.contentItem.contentY = 0
     }
-    function addChannel(seeds) {
+    function addChannel(seeds, draftName) {
         let n = 1
-        while (channels.some(c => c.name === "M" + n) || project.analysisSources.includes("M" + n)) ++n
-        channels = channels.concat([{name:"M" + n, unit:"", color:Theme.primary.toString(),
+        while (channels.some(c => c.name === "M" + n) || project.analysisSources.includes("M" + n) || project.mathDrafts?.includes("M" + n)) ++n
+        channels = channels.concat([{name:draftName && !channels.some(c => c.name === draftName) ? draftName : "M" + n, capsule:groupNumber, unit:"", color:Theme.primary.toString(),
             expr:"A", inputs:(seeds || []).slice(), visible:true}])
         select(channels.length - 1, false)
     }
     signal created()
     property bool creating: false
-    function editMath(name, seeds) {
+    function editMath(name, seeds, group=1, draftName="") {
+        groupNumber = group
         creating = !name
         open()
-        if (!name) addChannel(seeds)
+        if (!name) addChannel(seeds,draftName)
         else {
             select(channels.findIndex(c => c.name === name), false)
             if (!channel) error = "找不到数学通道 " + name
@@ -99,6 +103,24 @@ Popup {
         const rename = name => name === before ? after : name
         channels = channels.map(c => Object.assign({}, c, {inputs:c.inputs.map(rename)}))
         trigger = Object.assign({}, trigger, {source:rename(trigger.source), inputs:trigger.inputs.map(rename)})
+    }
+    function pickInput() {
+        project.pickMathInput((row, dtype) => {
+            if (!visible || !channel) return
+            const name = row.watch_name || row.name
+            if (row.is_struct || ["struct","union","array"].includes(row.dtype)
+                || Number(row.count || 1) > 1 || (!row.is_ptr && !row.bit_size && Number(row.size) > Number(dtype.slice(1))/8)) {
+                error = "请选择标量、结构体成员或单个数组元素"
+                return
+            }
+            if (channels.some(c => c.name === name)) {
+                error = "输入与数学变量重名 · " + name
+                return
+            }
+            if (!project.analysisSources.includes(name) && !pendingInputs.some(p => p.name === name))
+                pendingInputs = pendingInputs.concat([{name,row,dtype}])
+            if (!channel.inputs.includes(name)) toggleInput(name)
+        })
     }
     function toggleInput(name) {
         const inputs = editor.inputs
@@ -136,9 +158,14 @@ Popup {
                 config.trigger.inputs = config.trigger.inputs.map(rename)
             }
         }
-        if (isPreview) preview = project.previewAnalysis(config, channel.name)
+        const pending = triggering ? [] : pendingInputs.filter(p => channel.inputs.includes(p.name))
+        if (isPreview && pending.length) {
+            const names = Array.from(new Set(project.analysisSources.concat(pending.map(p => p.name))))
+            error = project.recording.validateScope(JSON.stringify(config),JSON.stringify(names))
+            if (!error) preview = "公式有效，应用并采样后可预览"
+        } else if (isPreview) preview = project.previewAnalysis(config, channel.name)
         else {
-            error = project.applyAnalysis(config)
+            error = pending.length ? project.applyWithInputs(config, pending) : project.applyAnalysis(config)
             if (!error) {
                 if (creating) created()
                 close()
@@ -282,7 +309,10 @@ Popup {
                         PillButton {
                             objectName: "inputs"
                             text: "＋ 添加输入"; compact: true
-                            onClicked: choices.open()
+                            onClicked: {
+                                if (!dlg.triggering && !dlg.project.replay && !dlg.sources.length) dlg.pickInput()
+                                else choices.open()
+                            }
                             Popup {
                                 id: choices
                                 objectName: "choices"
@@ -299,6 +329,13 @@ Popup {
                                     clip: true
                                     implicitHeight: Math.min(220, Math.max(32, contentHeight))
                                     model: dlg.sources
+                                    header: PillButton {
+                                        visible: !dlg.triggering && !dlg.project.replay
+                                        height: visible ? 34 : 0
+                                        width: parent.width
+                                        text: "＋ 从 ELF 或地址添加…"
+                                        onClicked: { choices.close(); dlg.pickInput() }
+                                    }
                                     ScrollIndicator.vertical: ScrollIndicator {}
                                     Caption { visible: !dlg.sources.length; text: "无可用变量" }
                                     delegate: ItemDelegate {

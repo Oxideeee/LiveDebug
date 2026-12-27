@@ -421,6 +421,10 @@ public:
             return QStringLiteral("写入失败 · ") + QString::fromUtf8(e.what());
         }
     }
+    Q_INVOKABLE QString validateScope(const QString &config, const QString &sources) const {
+        try { data.validate_scope(config.toStdString(),sources.toStdString()); return {}; }
+        catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
+    }
     Q_INVOKABLE QString configureScope(const QString &config, const QString &sources) {
         try { data.configure_scope(config.toStdString(),sources.toStdString()); return {}; }
         catch (const std::exception &e) { return QString::fromUtf8(e.what()); }

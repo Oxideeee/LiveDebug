@@ -12,6 +12,10 @@ Item {
         property var analysisConfig: ({math:[{name:"sum", unit:"V", color:"#abcdef",
             expr:"A+B", inputs:["x","y"], visible:true}], trigger:{source:"x", mode:"auto"}})
         property var applied
+        property var picked: []
+        property bool replay: false
+        function pickMathInput(cb) { cb({name:"motor.speed",size:4,dtype:"f32"}, "f32") }
+        function applyWithInputs(config,pending) { picked = pending; applied = config; return "" }
         property string failure
         function applyAnalysis(config) { applied = config; return failure }
         function previewAnalysis(config, name) { return name + " = " + config.math[1].expr }
@@ -38,6 +42,28 @@ Item {
             tryCompare(panel, "visible", false)
             backend.failure = ""
             backend.applied = null
+        }
+        function test_independentInput() {
+            const old = backend.analysisConfig
+            backend.analysisSources = []
+            backend.analysisConfig = {}
+            panel.editMath("", [], 2, "M3")
+            tryCompare(panel,"opened",true)
+            mouseClick(control("inputs"))
+            compare(panel.channel.inputs, ["motor.speed"])
+            compare(backend.picked.length,0)
+            mouseClick(control("cancel"))
+            tryCompare(panel,"visible",false)
+            compare(backend.picked.length,0)
+            panel.editMath("", [], 2, "M3")
+            tryCompare(panel,"opened",true)
+            mouseClick(control("inputs"))
+            mouseClick(control("apply"))
+            compare(backend.picked[0].dtype,"f32")
+            compare(backend.applied.math[0].capsule,2)
+            compare(backend.applied.math[0].name,"M3")
+            backend.analysisConfig = old
+            backend.analysisSources = ["x","y","z"]
         }
         function test_custom() {
             panel.editMath("", ["x","y"])

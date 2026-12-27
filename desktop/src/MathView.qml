@@ -4,15 +4,17 @@ import LiveDebug 1.0
 HudCapsule {
     id: capsule
     required property var project
+    property int groupNumber: 1
     property bool shown: false
+    readonly property var members: project.mathRows.filter(m => (m.capsule || 1) === groupNumber)
     property var draft: null
     mathMode: true
-    titleText: "F(x)"
+    titleText: groupNumber === 1 ? "F(x)" : "F(x) " + groupNumber
     visible: shown
     collapsed: false
     z: 52
     backend: project.recording
-    watches: draft ? project.mathRows.concat([draft]) : project.mathRows
+    watches: draft ? members.concat([draft]) : members
     symbols: []
     live: project.analysisReady
     hardwareConnected: false
@@ -28,7 +30,7 @@ HudCapsule {
     function restore(profile) {
         draft = null
         const cfg = profile.math_hud || {}
-        shown = cfg.shown ?? !!project.mathRows.length
+        shown = cfg.shown ?? !!members.length
         collapsed = !!cfg.collapsed
         savedX = cfg.x ?? 348
         savedY = cfg.y ?? 44
@@ -43,16 +45,16 @@ HudCapsule {
     function create(inputs) {
         reveal()
         if (draft) {
-            project.showMath("", draft.inputs)
+            project.showMath("", draft.inputs, capsule, draft.name)
             return
         }
         let n = 1
-        while (project.mathRows.some(m => m.name === "M"+n) || project.analysisSources.includes("M"+n)) ++n
+        while (project.mathRows.some(m => m.name === "M"+n) || project.analysisSources.includes("M"+n) || project.mathDrafts?.includes("M"+n)) ++n
         draft = {name:"M"+n, inputs, draft:true, math:true, virtual:true, dtype:"f64", count:1}
     }
     onHideRequested: shown = false
     onOpenSymbolPalette: create([])
-    onMathRequested: w => project.showMath(w.draft ? "" : w.name, w.inputs)
+    onMathRequested: w => project.showMath(w.draft ? "" : w.name, w.inputs, capsule, w.draft ? w.name : "")
     onSetTrigger: w => project.showTrigger(w.name)
     onWatchColorPicked: (w, color) => project.editMathStyle(w, {color})
     onVisibilityToggled: w => project.editMathStyle(w, {visible:w.visible === false})

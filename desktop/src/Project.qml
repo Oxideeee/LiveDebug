@@ -195,10 +195,31 @@ ApplicationWindow {
     readonly property bool triggering: analysisReady && trigger.mode !== "free"
     readonly property string triggerLabel: !analysisReady ? "触发" :
         ({busy:"重算中",free:"触发",armed:replay?(triggerState.serial?"已捕获":"未命中"):"等待触发",post:"采集后窗",auto:"自动",held:"已捕获",error:"重算失败"})[triggerState.status] || "触发"
-    function showMath(name,seeds) {
+    property var editingCapsule: null
+    function pickMathInput(callback) {
+        symbolPalette.openForPick("添加数学输入 · 选择标量或输入地址", callback)
+    }
+    function applyWithInputs(config, pending) {
+        if (replay) return "回放只能使用已录制的变量"
+        if (recording.capturePath()) return "请先结束 CSV 录制"
+        const names = Array.from(new Set(analysisSources.concat(pending.map(p => p.name))))
+        const invalid = recording.validateScope(JSON.stringify(config),JSON.stringify(names))
+        if (invalid) return invalid
+        const previous = watches
+        for (const p of pending) ensureSampledWatch(p.row,p.dtype,false)
+        const failed = syncLiveWatches()
+        const err = failed || applyAnalysis(config)
+        if (err) {
+            watches = previous
+            if (!failed) syncLiveWatches()
+        }
+        return err
+    }
+    function showMath(name,seeds,owner=mathHud,draftName="") {
         if (analysisDialog.visible || triggerDialog.visible) { notify("请先应用或取消当前设置","warn"); return }
-        mathHud.reveal()
-        analysisDialog.editMath(name,seeds)
+        owner.reveal()
+        editingCapsule = owner
+        analysisDialog.editMath(name,seeds,owner.groupNumber,draftName)
     }
     function showTrigger(source) {
         if (analysisDialog.visible || triggerDialog.visible) { notify("请先应用或取消当前设置","warn"); return }
@@ -269,7 +290,7 @@ ApplicationWindow {
     AnalysisDialog {
         id: analysisDialog
         project: root
-        onCreated: mathHud.draft = null
+        onCreated: if (root.editingCapsule) root.editingCapsule.draft = null
     }
     AnalysisDialog { id: triggerDialog; project: root }
     ThemedMenu {
@@ -347,6 +368,7 @@ ApplicationWindow {
             root.bumpAllTicks()
         } else if (res.error) {
             root.notify("更新监视列表失败 · " + res.error)
+            return res.error
         }
     }
     function targetMode() {
@@ -477,7 +499,7 @@ ApplicationWindow {
         if (nextElf !== root.targetElf) {
             analysisDialog.close(); triggerDialog.close()
             analysisConfig={}
-            mathHud.restore({})
+            restoreCapsules({})
             analysisReady=false
             clearTrigger()
             recording.configureScope("{}","[]")
@@ -523,7 +545,7 @@ ApplicationWindow {
         root.docOverride = parsed
         analysisDialog.close(); triggerDialog.close()
         analysisConfig=readAnalysis(parsed.profile.analysis)
-        mathHud.restore(parsed.profile)
+        restoreCapsules(parsed.profile)
         analysisReady=false
         clearTrigger()
         root.liveSymbols = parsed.symbols || []
@@ -604,6 +626,45 @@ ApplicationWindow {
     function initialHud(doc) {
         return doc.hud_vars ?? doc.watch.map(w => watchName(w)).filter(n => !virtualName(n))
     }
+    property var extraCapsules: []
+    readonly property var mathCapsules: [mathHud].concat(extraCapsules.filter(c => c.mathMode))
+    readonly property var mathDrafts: mathCapsules.filter(c => c.draft).map(c => c.draft.name)
+    function addCapsule(math, cfg=null) {
+        if (!cfg && math && !mathHud.shown) { mathHud.reveal(); return }
+        const old = !cfg && extraCapsules.find(c => c.mathMode === math && !(math ? c.shown : c.visible))
+        if (old) {
+            if (math) old.reveal()
+            else { old.visible = true; old.collapsed = false }
+            return
+        }
+        let n = cfg?.number || 2
+        while (extraCapsules.some(c => c.mathMode === math && c.groupNumber === n)) ++n
+        const offset = extraCapsules.length + 1
+        const props = {groupNumber:n, savedX:cfg?.x ?? (math ? 348 : 16) + 24*(offset%6),
+                       savedY:cfg?.y ?? 100 + 62*(offset%7), collapsed:!!cfg?.collapsed}
+        if (math) props.shown = cfg?.shown !== false
+        else { props.members = cfg?.members || []; props.visible = cfg?.shown !== false }
+        const item = (math ? extraMath : extraWatch).createObject(stage,props)
+        if (item) extraCapsules = extraCapsules.concat([item])
+    }
+    function restoreCapsules(doc) {
+        const old = extraCapsules
+        extraCapsules = []
+        for (const c of old) c.destroy()
+        mathHud.restore(doc)
+        for (const cfg of (Array.isArray(doc.capsules) ? doc.capsules : [])) {
+            if (!Number.isSafeInteger(cfg?.number) || cfg.number < 2 || !Array.isArray(cfg.members)
+                || cfg.members.some(name => typeof name !== "string")) continue
+            addCapsule(!!cfg.math,cfg)
+        }
+        for (const m of mathRows)
+            if (m.capsule > 1 && !mathCapsules.some(c => c.groupNumber === m.capsule))
+                addCapsule(true,{number:m.capsule})
+    }
+    function capsuleSnapshot() {
+        return extraCapsules.map(c => ({math:c.mathMode,number:c.groupNumber,x:c.savedX,y:c.savedY,
+            collapsed:c.collapsed,shown:c.mathMode ? c.shown : c.visible,members:c.mathMode ? [] : c.members}))
+    }
     property var hudVarNames: initialHud(profile)
     property var aiVarNames: profile.ai_vars || []
     readonly property var virtualRows: names.filter(n => virtualName(n)).map((n,i) =>
@@ -627,6 +688,7 @@ ApplicationWindow {
     readonly property var poseKeys: ["q","qw","qx","qy","qz","e","roll","yaw","pitch","r9","m4","px","py","pz"]
     function pruneWatches(sync = true, restore = false) {
         const used = new Set(hudVarNames.concat(aiVarNames))
+        for (const c of extraCapsules) if (!c.mathMode) for (const name of c.members) used.add(name)
         for (const m of mathRows) for (const input of m.inputs) used.add(input)
         if (trigger.mode!=="free") {
             if (trigger.kind==="expr") for (const input of (trigger.inputs||[])) used.add(input)
@@ -742,7 +804,7 @@ ApplicationWindow {
         hudCapsule.collapsed = false
         root.notify("已添加到变量胶囊 " + wname)
     }
-    function ensureSampledWatch(row, type) {
+    function ensureSampledWatch(row, type, sync=true) {
         const wname = watchName(row)
         if (row.virtual || arrayOwner(wname) || watches.some(w => watchName(w) === wname)) return
         const isStruct = !!row.is_struct || row.dtype === "struct" || row.dtype === "union" || row.dtype === "array"
@@ -775,8 +837,10 @@ ApplicationWindow {
         watches = watches.concat([entry])
         if (cnt > 1 && !isStruct)
             watches = watches.filter(w => !arrayOwner(watchName(w)))
-        syncLiveWatches()
-        appendLog("已加入采样 " + wname)
+        if (sync) {
+            syncLiveWatches()
+            appendLog("已加入采样 " + wname)
+        }
     }
     function addManualWatch(addrVal, type, countVal) {
         const width = Number(type.slice(1)) / 8
@@ -814,7 +878,7 @@ ApplicationWindow {
     onFailureChanged: if (failure) appendLog(failure, "error")
     Component.onCompleted: {
         analysisConfig=readAnalysis(profile.analysis)
-        mathHud.restore(profile)
+        restoreCapsules(profile)
         if (connected || replay) Qt.callLater(root.restoreAnalysis)
         appendLog("LiveDebug 就绪", "ok")
         appendLog("工程 · " + (projectSource || "空白工程"))
@@ -2260,7 +2324,7 @@ ApplicationWindow {
         })
     }
     function currentEdits() {
-        return JSON.stringify({analysis:analysisConfig,math_hud:mathHud.snapshot(),hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
+        return JSON.stringify({analysis:analysisConfig,math_hud:mathHud.snapshot(),capsules:capsuleSnapshot(),hud_vars:hudVarNames,ai_vars:aiVarNames,watch:watches.map(w => w.ref), formats:watches.map(w => w.editedDisplayFormat || null), layout:stage.snapshot()})
     }
     function saveCopy(url) {
         const edits = currentEdits()
@@ -2445,7 +2509,11 @@ ApplicationWindow {
         const i=names.indexOf(mathRows[0].name)
         const panel=panels.itemAt(0)
         if (i<0 || !isFinite(recording.at(i,1))) return false
-        if (!panel) return mathHud.visible && mathHud.hasVisibleKey(mathRows[0].name)
+        for (const row of mathRows) {
+            const owners = mathCapsules.filter(c => c.hasVisibleKey(row.name))
+            if (owners.length !== 1 || owners[0].groupNumber !== (row.capsule || 1)) return false
+        }
+        if (!panel) return mathCapsules.some(c => c.visible)
         if (!panel.dropCanvas.bound.includes(i)) return false
         if (triggering) {
             if (triggerZero===null || !triggerState.hits?.length) return false
@@ -2712,7 +2780,8 @@ ApplicationWindow {
                         id: newWinMenu
                         ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave([], 1) } }
                         ThemedMenuItem { text: "🧊 3D 姿态"; onTriggered: { tabs.currentIndex = 2; stage.addPose([]) } }
-                        ThemedMenuItem { text: "F(x) 数学通道"; onTriggered: { tabs.currentIndex = 2; mathHud.reveal() } }
+                        ThemedMenuItem { text: "＋ 变量胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(false) } }
+                        ThemedMenuItem { text: "＋ F(x) 胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(true) } }
                         ThemedMenuItem { text: "🎯 XY 相图"; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
                         ThemedMenuItem { text: "📊 FFT 频谱"; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
                         ThemedMenuSeparator {}
@@ -3372,7 +3441,7 @@ ApplicationWindow {
                 property var dropTarget: null
                 property var pendingDrop: null
                 function targetAt(pos,w) {
-                    for (const hud of [hudCapsule,aiHudCapsule])
+                    for (const hud of [hudCapsule,aiHudCapsule].concat(root.extraCapsules))
                         if (hud.visible && hud.contains(hud.mapFromItem(stage,pos.x,pos.y))) return null
                     let hit = null
                     for (let i=0; i<panels.count; ++i) {
@@ -3418,9 +3487,10 @@ ApplicationWindow {
                         cancelDrop()
                         return
                     }
-                    if (mathHud.visible && mathHud.contains(mathHud.mapFromItem(stage,pos.x,pos.y))) {
+                    const targetHud = root.mathCapsules.slice().reverse().find(h => h.visible && h.contains(h.mapFromItem(stage,pos.x,pos.y)))
+                    if (targetHud) {
                         if (release && !w.math) {
-                            if (root.analysisSources.includes(name)) root.showMath("",[name])
+                            if (root.analysisSources.includes(name)) root.showMath("",[name],targetHud)
                             else root.notify("请选择同步采样的标量","warn")
                         }
                         cancelDrop()
@@ -3527,6 +3597,74 @@ ApplicationWindow {
                     onClearPlotsRequested: {
                         root.stopAiControl()
                         root.aiWatch({action:"clear"})
+                    }
+                }
+                Component {
+                    id: extraWatch
+                    HudCapsule {
+                        id: group
+                        required property int groupNumber
+                        property var members: []
+                        titleText: "变量 " + groupNumber
+                        z: 51
+                        closable: true
+                        backend: root.recording
+                        watches: root.rowsFor(members)
+                        symbols: root.liveSymbols
+                        live: root.live
+                        hardwareConnected: hudCapsule.hardwareConnected
+                        tick: root.slowTick
+                        formats: root.formats
+                        typeFormatter: hudCapsule.typeFormatter
+                        valueFormatter: hudCapsule.valueFormatter
+                        windowBadgesFor: hudCapsule.windowBadgesFor
+                        function add(row, dtype) {
+                            const name = root.watchName(row)
+                            root.ensureSampledWatch(row,dtype)
+                            if (!members.includes(name)) members = members.concat([name])
+                            collapsed = false
+                        }
+                        function remove(name) {
+                            members = members.filter(n => n !== name)
+                            root.pruneWatches()
+                        }
+                        onHideRequested: visible = false
+                        onOpenSymbolPalette: symbolPalette.openForPick(titleText,(row,dt) => group.add(row,dt))
+                        onChildWatchAdded: row => add(row,row.dtype || "u32")
+                        onChildWatchRemoved: name => remove(name)
+                        onRemoveRequested: row => remove(root.watchName(row))
+                        onWatchReordered: (from,to) => {
+                            const copy = members.slice()
+                            copy.splice(to,0,copy.splice(from,1)[0])
+                            members = copy
+                        }
+                        onDragVariable: (w,pos,release) => stage.variableDrag(w,pos,release)
+                        onCancelVariable: stage.cancelDrop()
+                        onSetTrigger: w => hudCapsule.setTrigger(w)
+                        onMathRequested: w => hudCapsule.mathRequested(w)
+                        onWriteRequested: (w,v) => hudCapsule.writeRequested(w,v)
+                        onWatchColorPicked: (w,v) => hudCapsule.watchColorPicked(w,v)
+                        onVisibilityToggled: w => hudCapsule.visibilityToggled(w)
+                        onFormatChanged: (w,v) => hudCapsule.formatChanged(w,v)
+                        onSubplotAssigned: (w,v) => hudCapsule.subplotAssigned(w,v)
+                        onNormalizeToggled: w => hudCapsule.normalizeToggled(w)
+                        onBindPoseRequested: (slot,w) => hudCapsule.bindPoseRequested(slot,w)
+                        onJumpMemoryRequested: w => hudCapsule.jumpMemoryRequested(w)
+                        onSourceRequested: w => hudCapsule.sourceRequested(w)
+                        onOpenHistoryRequested: hudCapsule.openHistoryRequested()
+                        onClearPlotsRequested: hudCapsule.clearPlotsRequested()
+                        onImportCsvRequested: hudCapsule.importCsvRequested()
+                        onExportCsvRequested: hudCapsule.exportCsvRequested()
+                    }
+                }
+                Component {
+                    id: extraMath
+                    MathView {
+                        project: root
+                        windowBadgesFor: hudCapsule.windowBadgesFor
+                        onDragVariable: (w,pos,release) => stage.variableDrag(w,pos,release)
+                        onCancelVariable: stage.cancelDrop()
+                        onSubplotAssigned: (w,pane) => hudCapsule.subplotAssigned(w,pane)
                     }
                 }
                 MathView {

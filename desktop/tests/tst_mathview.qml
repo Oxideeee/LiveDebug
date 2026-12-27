@@ -17,9 +17,22 @@ Item {
     function numberText(v) { return String(v) }
     function showMath(name, seeds) { action = "edit:" + name }
     MathView { id: manager; project: app }
+    MathView { id: second; project: app; groupNumber: 2 }
     TestCase {
         name: "MathView"
         when: windowShown
+        function test_groups() {
+            app.mathRows = [{name:"M1", math:true, virtual:true, expr:"A", inputs:["raw"]},
+                            {name:"M2", math:true, virtual:true, capsule:2, expr:"A", inputs:["M1"]}]
+            compare(manager.members.map(m => m.name), ["M1"])
+            compare(second.members.map(m => m.name), ["M2"])
+            second.create([])
+            compare(second.draft.name, "M3")
+            verify(!manager.draft)
+            second.draft = null
+            second.shown = false
+            app.mathRows = []
+        }
         function test_withoutWave() {
             manager.restore({})
             verify(!manager.visible)
