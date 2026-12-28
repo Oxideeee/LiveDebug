@@ -13,8 +13,8 @@ def smoke(executable: Path):
            if not k.startswith(("LIVEDEBUG_", "QT_", "QML"))}
     env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
     if sys.platform == "win32":
-        env["PATH"] = os.pathsep.join([os.path.join(env["SystemRoot"], "System32"),
-                                       env["SystemRoot"]])
+        env["PATH"] = os.pathsep.join([os.path.join(env["SYSTEMROOT"], "System32"),
+                                       env["SYSTEMROOT"]])
     with tempfile.TemporaryDirectory(prefix="LiveDebug smoke ") as tmp:
         env.update(HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_DATA_HOME=tmp, XDG_CACHE_HOME=tmp)
         project = Path(tmp) / "mock.livedebug"
