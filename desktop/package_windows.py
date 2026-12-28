@@ -36,7 +36,9 @@ def deploy(stage):
     plugins = Path(subprocess.check_output([qt, "-query", "QT_INSTALL_PLUGINS"], text=True).strip())
     shutil.copy2(plugins / "platforms/qoffscreen.dll", stage / "platforms")
     (stage / "qt.conf").write_text("[Paths]\nPrefix=.\nPlugins=.\nQmlImports=qml\n", "ascii")
-    crt = Path(os.environ["VCToolsRedistDir"]) / "x64/Microsoft.VC143.CRT"
+    redist = Path(os.environ["VCToolsRedistDir"]) / "x64"
+    crt, = redist.glob("Microsoft.VC*.CRT")
+    print(f"Using MSVC runtime {crt}", flush=True)
     for dll in crt.glob("*.dll"):
         shutil.copy2(dll, stage)
     for name in ("Qt6Core.dll", "Qt6Gui.dll", "Qt6Quick.dll", "Qt6Qml.dll",
