@@ -11,7 +11,7 @@ Item {
     property Item dropCanvas: host
     property var paletteDialog: null
     property var poseEditor: editor
-    property var recording: QtObject {}
+    property var recording: QtObject { function retainTrail(s) {} }
     property var watches: []
     property var names: ["att[0]", "att[1]", "att[2]", "att[3]"]
     property var currentMeshes: ({})
@@ -30,6 +30,12 @@ Item {
     TestCase {
         name: "PoseLimit"
         when: windowShown
+        function init() {
+            host.poseEdits = []
+            editor.objects = []
+            editor.slot = 0
+            view.poseSlot = 0
+        }
         function test_thirtiethObject() {
             const dialogAdd = findChild(editor.contentItem, "addPoseObject")
             const drawerAdd = findChild(view.drawer, "addPoseObject")
@@ -50,6 +56,38 @@ Item {
             compare(view.viewport.bindings[29].indices, [0, 1, 2, 3])
             host.updatePose(editor.objects.concat([{}]))
             compare(view.viewport.bindings.length, 30)
+        }
+
+        function test_switchObjectUpdatesSizeAndTrail() {
+            host.updatePose([
+                {mode: "齐次矩阵 (4×4)", model: "正方体", fill: "实心", size: "0.5", trail: "1.0"},
+                {mode: "齐次矩阵 (4×4)", model: "球", fill: "实心", size: "1.2", trail: "3.5"}
+            ])
+            view.poseSlot = 0
+            const sizeSpin = findChild(view.drawer, "poseSizeSpin")
+            const trailSpin = findChild(view.drawer, "poseTrailSpin")
+            verify(!!sizeSpin)
+            verify(!!trailSpin)
+            compare(sizeSpin.value, 0.5)
+            compare(trailSpin.value, 1.0)
+
+            // Edit object 1 via stepBy (must not break binding to poseCurObj)
+            sizeSpin.stepBy(-0.48)
+            trailSpin.stepBy(1.5)
+            fuzzyCompare(sizeSpin.value, 0.02, 1e-6)
+            fuzzyCompare(trailSpin.value, 2.5, 1e-6)
+            fuzzyCompare(Number(host.poseEdits[0].size), 0.02, 1e-6)
+            fuzzyCompare(Number(host.poseEdits[0].trail), 2.5, 1e-6)
+
+            // Switch to object 2 -> spinboxes must reflect object 2's values
+            view.poseSlot = 1
+            fuzzyCompare(sizeSpin.value, 1.2, 1e-6)
+            fuzzyCompare(trailSpin.value, 3.5, 1e-6)
+
+            // Switch back to object 1 -> spinboxes must restore object 1's edited values
+            view.poseSlot = 0
+            fuzzyCompare(sizeSpin.value, 0.02, 1e-6)
+            fuzzyCompare(trailSpin.value, 2.5, 1e-6)
         }
     }
 }

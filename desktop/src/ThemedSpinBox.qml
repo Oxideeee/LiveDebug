@@ -13,6 +13,7 @@ Item {
     property int decimals: 0
     property string suffix: ""
     property bool enabledInput: true
+    property bool controlled: false
 
     signal valueEdited(real newValue)
 
@@ -32,25 +33,23 @@ Item {
         if (isFinite(num)) {
             const next = clampVal(num)
             if (Math.abs(next - value) > 1e-9) {
-                value = next
-                valueEdited(value)
-            } else {
-                field.text = formatted(value)
+                if (!controlled) value = next
+                valueEdited(next)
             }
-        } else {
-            field.text = formatted(value)
         }
+        field.text = formatted(value)
     }
     function stepBy(delta) {
         if (!enabledInput) return
         const next = clampVal(Number((value + delta).toFixed(Math.max(decimals, 4))))
         if (Math.abs(next - value) > 1e-9) {
-            value = next
-            valueEdited(value)
+            if (!controlled) value = next
+            valueEdited(next)
         }
+        field.text = formatted(value)
     }
 
-    onValueChanged: if (!field.activeFocus) field.text = formatted(value)
+    onValueChanged: field.text = formatted(value)
     Component.onCompleted: field.text = formatted(value)
 
     Rectangle {

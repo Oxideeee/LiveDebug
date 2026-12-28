@@ -477,8 +477,10 @@ Item {
                     PillButton { compact: true; text: "浏览…"; onClicked: poseDrawerMeshPicker.open() }
                     Label { Layout.fillWidth: true; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: 11; text: view.poseCurObj.file ? view.poseCurObj.file.split(/[\\/]/).pop() : "未选" }
                     ThemedSpinBox {
+                        objectName: "poseMaxTrisSpin"
                         Layout.preferredWidth: 88
                         from: 500; to: 30000; stepSize: 1000; decimals: 0
+                        controlled: true
                         value: Number(view.poseCurObj.max_tris || 8000)
                         onValueEdited: v => view.editPoseObj("max_tris", String(Math.round(v)))
                     }
@@ -551,13 +553,17 @@ Item {
                     Label { Layout.preferredWidth: 34; text: "比例"; color: Theme.muted; font.pixelSize: 12 }
                     Label { text: "尺寸"; color: Theme.muted; font.pixelSize: 11 }
                     ThemedSpinBox {
+                        objectName: "poseSizeSpin"
                         Layout.fillWidth: true; from: 0.02; to: 100; stepSize: 0.1; decimals: 2
+                        controlled: true
                         value: Number(view.poseCurObj.size ?? 0.5)
                         onValueEdited: v => view.editPoseObj("size", String(v))
                     }
                     Label { text: "轨迹"; color: Theme.muted; font.pixelSize: 11 }
                     ThemedSpinBox {
+                        objectName: "poseTrailSpin"
                         Layout.fillWidth: true; from: 0.1; to: 60; stepSize: 0.5; decimals: 2; suffix: " s"
+                        controlled: true
                         value: Number(view.poseCurObj.trail ?? 1.0)
                         onValueEdited: v => view.editPoseObj("trail", String(v))
                     }

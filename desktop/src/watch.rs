@@ -1,6 +1,9 @@
 //! Build and validate the entire watch list before opening USB.
 use serde_json::Value;
 
+pub const MAX_WATCH_ITEM_CHANNELS: u64 = 64;
+pub const MAX_WATCH_CHANNELS: usize = 1024;
+
 #[derive(Clone)]
 pub struct Region {
     pub address: u32,
@@ -317,12 +320,18 @@ impl Plan {
             return Err(format!("{name}: invalid bitfield layout"));
         }
         if count == 0
-            || count > 64
-            || self.names.len() + count as usize > 64
+            || count > MAX_WATCH_ITEM_CHANNELS
             || count * width != size
             || address.checked_add(size as u32 - 1).is_none()
         {
-            return Err(format!("{name}: invalid layout or more than 64 channels"));
+            return Err(format!(
+                "{name}: invalid layout or more than {MAX_WATCH_ITEM_CHANNELS} elements"
+            ));
+        }
+        if self.names.len() + count as usize > MAX_WATCH_CHANNELS {
+            return Err(format!(
+                "{name}: more than {MAX_WATCH_CHANNELS} total channels"
+            ));
         }
         for i in 0..count {
             let label = if count == 1 {
@@ -751,6 +760,54 @@ mod tests {
             .unwrap();
         assert_eq!(calls, vec![(0x2000_0000, 12), (0x2000_0200, 4)]);
         assert_eq!(vals, [77., 2.25, 1234.]);
+    }
+    #[test]
+    fn allows_30_homogeneous_matrices_and_enforces_total_channel_cap() {
+        let mut watches = Vec::new();
+        for i in 0..30u64 {
+            watches.push(json!({
+                "name": format!("FixedJoint[{i}].m"),
+                "addr": 0x2000_0000u64 + i * 64,
+                "size": 64,
+                "count": 16,
+                "dtype": "f32",
+                "manual": true
+            }));
+        }
+        let snapshot = json!({
+            "profile": {
+                "target": {"device": "STM32H723VG"},
+                "watch": watches
+            },
+            "symbols": []
+        });
+        let plan = Plan::project(&snapshot.to_string()).unwrap();
+        assert_eq!(plan.names.len(), 30 * 16);
+        assert_eq!(plan.names[0], "FixedJoint[0].m[0]");
+        assert_eq!(plan.names[30 * 16 - 1], "FixedJoint[29].m[15]");
+
+        let mut too_many = Vec::new();
+        for i in 0..((MAX_WATCH_CHANNELS / 16) + 1) {
+            too_many.push(json!({
+                "name": format!("M[{i}]"),
+                "addr": 0x2000_0000u64 + (i as u64) * 64,
+                "size": 64,
+                "count": 16,
+                "dtype": "f32",
+                "manual": true
+            }));
+        }
+        let over = json!({
+            "profile": {
+                "target": {"device": "STM32H723VG"},
+                "watch": too_many
+            },
+            "symbols": []
+        });
+        let err = Plan::project(&over.to_string())
+            .err()
+            .expect("expected channel cap error");
+        assert!(err.contains(&MAX_WATCH_CHANNELS.to_string()), "{err}");
     }
     #[cfg(feature = "probe-rs")]
     #[test]
