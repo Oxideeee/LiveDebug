@@ -201,7 +201,7 @@ OpenOCD 0.12 使用 `stlink-dap.cfg` 读取单通道 4 字节时测得 **2,649.6
 
 # 🚀 快速安装
 
-> **平台支持**：正式支持 **Linux x86_64**（发行包自带 Qt，复用宿主系统的 glibc / C++ 运行库与显示栈）。**Windows x86_64** 已加入实验性打包流程，尚待 Windows 验收。**macOS** 仅有实验性源码支持。
+> **平台支持**：正式支持 **Linux x86_64**（发行包自带 Qt，复用宿主系统的 glibc / C++ 运行库与显示栈）。**Windows x86_64** 为实验性支持。[Windows Server 2025 CI](https://github.com/Oxideeee/LiveDebug/actions/runs/52205117326) 已验证便携包、安装、离屏 Mock 启动和卸载。Windows 实体探针与交互式桌面仍待验证。**macOS** 仅有实验性源码支持。
 
 ## 方式 A · Linux x86_64 预编译发行包（推荐）
 
@@ -226,7 +226,7 @@ cd LiveDebug-1.0.0-linux-x86_64
 
 - 安装版运行 `*-setup.exe`，安装到当前用户的开始菜单，可从 Windows 设置卸载。便携版完整解压内层 ZIP 后运行 `LiveDebug.exe`，请保留相邻 DLL、插件子目录和 qml 目录。两种包均未签名，配置和会话保存在用户目录。
 - 包含 Qt 与 probe-rs，探针驱动和外部工具需另装。Linux 专用的隔离编译和 Python 执行不可用。离屏 Mock 不验证真实 USB、GPU 或采样性能。
-- 本地打包需要 VS 2022 C++ x64 工具、Rustup、Python 3.12、Qt 6.9.3 MSVC 2022 x64 和 Inno Setup 6.7.1。在仓库根目录的 **x64 Native Tools Command Prompt** 中执行下列命令，按实际位置修改 Qt 路径。输出位于 `dist/`。
+- 本地打包需要 VS 2026 C++ x64 工具、Rustup、Python 3.12、Qt 6.9.3 MSVC 2022 x64 和 Inno Setup 6.7.1。在仓库根目录的 **x64 Native Tools Command Prompt** 中执行下列命令，按实际位置修改 Qt 路径。输出位于 `dist/`。
 
 ~~~bat
 rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal

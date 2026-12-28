@@ -201,7 +201,7 @@ OpenOCD 0.12 with `stlink-dap.cfg` measured **2,649.6 Hz** for one 4-byte channe
 
 # 🚀 Installation
 
-> **Platform status**: **Linux x86_64** is officially supported (the release bundle includes Qt and uses the host glibc / C++ runtime / display stack). **Windows x86_64** packaging is experimental and awaits Windows validation. **macOS** remains source-only and experimental.
+> **Platform status**: **Linux x86_64** is officially supported (the release bundle includes Qt and uses the host glibc / C++ runtime / display stack). **Windows x86_64** packaging is experimental. [Windows Server 2025 CI](https://github.com/Oxideeee/LiveDebug/actions/runs/52205117326) verified the portable ZIP, installation, offscreen Mock startup and uninstall. Physical probes and interactive desktops remain untested on Windows. **macOS** remains source-only and experimental.
 
 ## Option A · Prebuilt Linux x86_64 Bundle (Recommended)
 
@@ -226,7 +226,7 @@ In [Actions](https://github.com/Oxideeee/LiveDebug/actions), select **Desktop CI
 
 - Run `*-setup.exe` for a per-user Start menu entry and uninstall via Windows Settings. For portable use, extract the entire inner ZIP and run `LiveDebug.exe` alongside its DLLs, plugin directories and qml folder. Both packages are unsigned and store settings and sessions in the user profile.
 - Qt and probe-rs are included. Install vendor drivers and external tools separately. Linux sandbox compilation and Python execution are unavailable. Offscreen Mock checks do not validate USB, GPU rendering or timing on hardware.
-- For local packaging, install VS 2022 C++ x64 tools, Rustup, Python 3.12, Qt 6.9.3 MSVC 2022 x64 and Inno Setup 6.7.1. Run the following in an **x64 Native Tools Command Prompt** at the repository root, adjusting Qt paths. Outputs go to `dist/`.
+- For local packaging, install VS 2026 C++ x64 tools, Rustup, Python 3.12, Qt 6.9.3 MSVC 2022 x64 and Inno Setup 6.7.1. Run the following in an **x64 Native Tools Command Prompt** at the repository root, adjusting Qt paths. Outputs go to `dist/`.
 
 ~~~bat
 rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal
