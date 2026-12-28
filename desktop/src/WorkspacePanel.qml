@@ -80,7 +80,7 @@ Rectangle {
         } else if (kind==="pose") {
             const objs=(poseEdits ?? body.stateData.pose_objects ?? []).slice()
             const j=a.add_object ? objs.length : Number(a.object_idx || 0)
-            if (!Number.isInteger(j) || j<0 || j>=10) throw Error("invalid object_idx")
+            if (!Number.isInteger(j) || j<0 || j>=30) throw Error("invalid object_idx")
             while (objs.length<=j) objs.push({mode:"四元数 (wxyz)",model:"正方体",fill:"实心",size:"0.5",trail:"1.0"})
             const o=Object.assign({},objs[j])
             if (a.mode) o.mode=a.mode

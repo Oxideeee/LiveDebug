@@ -788,27 +788,51 @@ protected:
         build();
         if (window()->rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             return QQuickPaintedItem::updatePaintNode(old,d);
-        int count=int(surfaces.size()*3+edges.size());
-        if (!count) { delete old; return nullptr; }
-        auto *node=static_cast<QSGGeometryNode *>(old);
-        if (!node) {
-            node=new QSGGeometryNode;
-            auto *g=new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(),0);
-            g->setDrawingMode(QSGGeometry::DrawTriangles);
-            g->setVertexDataPattern(QSGGeometry::StreamPattern);
-            node->setGeometry(g);
-            node->setFlag(QSGNode::OwnsGeometry);
-            node->setMaterial(new QSGVertexColorMaterial);
-            node->setFlag(QSGNode::OwnsMaterial);
+        const size_t surfaceVertices=surfaces.size()*3;
+        const size_t totalVertices=surfaceVertices+edges.size();
+        if (!totalVertices) { delete old; return nullptr; }
+
+        // Keep triangles intact and below the batch renderer's 16-bit index limit.
+        constexpr size_t chunkSize=60000;
+        if (old && old->type()!=QSGNode::BasicNodeType) { delete old; old=nullptr; }
+        auto *root=old ? old : new QSGNode;
+        auto *child=root->firstChild();
+        for (size_t start=0;start<totalVertices;start+=chunkSize) {
+            const size_t end=std::min(start+chunkSize,totalVertices);
+            const int count=int(end-start);
+            QSGGeometryNode *node;
+            if (child) {
+                node=static_cast<QSGGeometryNode *>(child);
+                child=child->nextSibling();
+            } else {
+                node=new QSGGeometryNode;
+                auto *g=new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(),count);
+                g->setDrawingMode(QSGGeometry::DrawTriangles);
+                g->setVertexDataPattern(QSGGeometry::StreamPattern);
+                node->setGeometry(g);
+                node->setFlag(QSGNode::OwnsGeometry);
+                node->setMaterial(new QSGVertexColorMaterial);
+                node->setFlag(QSGNode::OwnsMaterial);
+                root->appendChildNode(node);
+            }
+            auto *g=node->geometry();
+            if (g->vertexCount()!=count) g->allocate(count);
+            auto *out=g->vertexDataAsColoredPoint2D();
+            for (size_t i=start/3;i<std::min(end,surfaceVertices)/3;++i)
+                out=std::copy_n(surfaces[i].v,3,out);
+            if (end>surfaceVertices)
+                std::copy(edges.begin()+(std::max(start,surfaceVertices)-surfaceVertices),
+                          edges.begin()+(end-surfaceVertices),out);
+            g->markVertexDataDirty();
+            node->markDirty(QSGNode::DirtyGeometry);
         }
-        auto *g=node->geometry();
-        if (g->vertexCount()!=count) g->allocate(count);
-        auto *out=g->vertexDataAsColoredPoint2D();
-        for (const auto &t : surfaces) out=std::copy_n(t.v,3,out);
-        std::copy(edges.begin(),edges.end(),out);
-        g->markVertexDataDirty();
-        node->markDirty(QSGNode::DirtyGeometry);
-        return node;
+        while (child) {
+            auto *next=child->nextSibling();
+            root->removeChildNode(child);
+            delete child;
+            child=next;
+        }
+        return root;
     }
 };
 

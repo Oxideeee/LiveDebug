@@ -92,6 +92,7 @@ Dialog {
         open()
     }
     function appendObject() {
+        if (objects.length >= 30) return
         objects=objects.concat([{mode:modes[0],model:"正方体",fill:"实心",size:"0.5",trail:"1"}])
         slot=objects.length-1
     }
@@ -110,7 +111,7 @@ Dialog {
                 currentIndex: poseDialog.slot
                 onActivated: i=>poseDialog.slot=i
             }
-            Button { text: "＋ 对象"; enabled: poseDialog.objects.length<10; onClicked: poseDialog.appendObject() }
+            Button { objectName: "addPoseObject"; text: "＋ 对象"; enabled: poseDialog.objects.length < 30; onClicked: poseDialog.appendObject() }
             Button {
                 text: "移除末项"
                 enabled: poseDialog.objects.length>1

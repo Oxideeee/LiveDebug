@@ -282,6 +282,7 @@
 
 ## 5. 修改时容易回归的行为
 
+- **3D 几何渲染**。`PoseGeometry::updatePaintNode` 在硬件渲染路径下必须按绘制顺序将顶点切分到多个 `QSGGeometryNode`（每节点 ≤ 60,000 顶点，避免超过 Qt Quick `QSGBatchRenderer` 16-bit 索引上限 65,535 导致多模型不显示）。3D 物体上限在 `mesh.rs`、`project.rs`、`PoseView.qml`、`PoseDialog.qml`、`WorkspacePanel.qml` 与 `tools.json` 中统一为 30。
 - **树形列表**。变量胶囊、变量索引和 SVD 寄存器共用 TreeListView.qml。固定行高须与委托一致，替换数组前保存相对 originY 的偏移，布局完成后按新高度限位。避免用 currentIndex 绑定选中行，键盘导航显式定位。
 
 - **弹窗叠加**。二级弹窗使用 `GlassPanel { underlay: true }`，两个渐变端点均不透明，防止下层文字穿透。一级配置面板保留主题透明度。
@@ -297,7 +298,7 @@
 
 ## 6. 验证基线与待补项
 
-- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#31–#34、#36、#52、#65、#66、#69 和 #98、#99 首批能力，Rust 默认测试 214 项通过、14 项忽略。[12 月 28 日](开发日志/2026-12-28.md) Qt Quick 79 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
+- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#31–#34、#36、#52、#65、#66、#69 和 #98、#99 首批能力，当前 Rust 默认测试 215 项通过、14 项忽略，Qt Quick 82 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
 - [发布实测](开发日志/2026-12-26.md#release)覆盖 STM32F407IG 与 J-Link、Horco CMSIS-DAP、ST-LINK/V2 的读写、注入、急停、停核、恢复和复位。历史操作记录不授予后续真机写入权限。
 - **待补测**。高性能 J-Link HSS、ST-LINK/V3、probe-rs 直连和 pyOCD 高速长采。既有 Gimbal 固件缺少 RTT 控制块，扫描未找到的处理已验证，真实双向 RTT 数据流仍缺验证。
 - **分发**。Linux x86_64 发行包已验证。Windows、macOS 实体机打包与安装、托管 CI 仍待验证。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。

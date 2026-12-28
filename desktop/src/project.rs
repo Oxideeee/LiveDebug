@@ -1,6 +1,7 @@
 use crate::symbols;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+const MAX_POSE_OBJECTS: usize = 30;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 // A declaration is independent of linker ordering. Never use a saved address
@@ -630,7 +631,7 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     .ok_or("invalid pose objects")?;
                 if window["kind"] != "pose"
                     || !window["state"].is_object()
-                    || objects.len() > 10
+                    || objects.len() > MAX_POSE_OBJECTS
                     || objects.iter().any(|o| !o.is_object())
                 {
                     return Err("invalid pose objects".into());
@@ -646,7 +647,7 @@ fn edited(snapshot: &str, edits: &str) -> Result<(PathBuf, Value)> {
                     || !camera["follow_rot"].is_boolean()
                     || !camera["follow_idx"]
                         .as_i64()
-                        .is_some_and(|i| (-1..10).contains(&i))
+                        .is_some_and(|i| (-1..MAX_POSE_OBJECTS as i64).contains(&i))
                 {
                     return Err("invalid pose camera".into());
                 }
@@ -1087,22 +1088,25 @@ fn copy_preserves_unknown_fields_and_existing_files() {
     assert_eq!(fft["windows"][1]["kind"], "fft");
     assert_eq!(fft["windows"][1]["state"]["window_fn"], "Hamming");
     assert_eq!(fft["windows"][1]["state"]["vars"], json!(["old"]));
-    let pose_copy = |objects: Value| {
+    let pose_copy = |objects: Value, follow_idx: i64| {
         let pose = json!({"newPose":"pose-2","float_rect":[1,2,500,300],"active":true,"minimized":false,
-            "poseObjects":objects});
+            "poseObjects":objects,"camera":{"az":0,"el":0,"follow_rot":false,"follow_idx":follow_idx}});
         edited(
             &snapshot,
             &json!({"watch":[],"layout":[{"closed":true},pose]}).to_string(),
         )
     };
     let object = json!({"mode":"欧拉角 (R·Y·P)","yaw":"q","custom":42});
-    assert!(pose_copy(json!([])).is_ok());
-    assert!(pose_copy(json!([null])).is_err());
-    assert!(pose_copy(json!(vec![object.clone(); 11])).is_err());
-    let (_, pose_profile) = pose_copy(json!(vec![object.clone(); 10])).unwrap();
+    assert!(pose_copy(json!([]), -1).is_ok());
+    assert!(pose_copy(json!([null]), -1).is_err());
+    assert!(pose_copy(json!(vec![object.clone(); 31]), -1).is_err());
+    let objects = json!(vec![object.clone(); 30]);
+    assert!(pose_copy(objects.clone(), 30).is_err());
+    let (_, pose_profile) = pose_copy(objects, 29).unwrap();
+    assert_eq!(pose_profile["windows"][0]["state"]["follow_idx"], 29);
     assert_eq!(pose_profile["windows"][0]["kind"], "pose");
     assert_eq!(
-        pose_profile["windows"][0]["state"]["pose_objects"][9],
+        pose_profile["windows"][0]["state"]["pose_objects"][29],
         object
     );
     let wave = json!({"newWave":"wave-2","float_rect":[1,2,500,300],"active":true,"minimized":false,

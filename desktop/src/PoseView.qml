@@ -59,7 +59,7 @@ Item {
             }
             return {obj, mode, indices, pos:["px","py","pz"].map(k => scalar(obj[k]))}
         }
-        readonly property var bindings: (hostPanel.poseEdits ?? body.stateData.pose_objects ?? []).slice(0,10).map(o => bindObject(o))
+        readonly property var bindings: (hostPanel.poseEdits ?? body.stateData.pose_objects ?? []).slice(0, 30).map(o => bindObject(o))
         onBindingsChanged: {
             requestPaint()
             for (const b of bindings) {
@@ -414,7 +414,8 @@ Item {
                     }
                     PillButton {
                         compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "+"
-                        enabled: view.poseObjectsList.length < 10
+                        objectName: "addPoseObject"
+                        enabled: view.poseObjectsList.length < 30
                         onClicked: {
                             const next = view.poseObjectsList.concat([{mode: "四元数 (wxyz)", model: "正方体", fill: "实心", size: "0.5", trail: "1"}])
                             view.poseSlot = next.length - 1

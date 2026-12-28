@@ -6,6 +6,8 @@ use std::{fs, io::Write, path::PathBuf};
 type Point = [f64; 3];
 type Face = [Point; 3];
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const MAX_POSE_OBJECTS: usize = 30;
+const MAX_TOTAL_TRIANGLES: usize = 600_000;
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_FACES: usize = 15_000_000;
 
@@ -799,11 +801,20 @@ pub fn load_meshes(source: &str, windows: &str) -> MeshBatch {
 }
 
 fn load_batch(source: &str, windows: &str, dir: &Path) -> MeshBatch {
+    load_batch_with_budget(source, windows, dir, MAX_TOTAL_TRIANGLES)
+}
+
+fn load_batch_with_budget(
+    source: &str,
+    windows: &str,
+    dir: &Path,
+    mut remaining: usize,
+) -> MeshBatch {
     let rows = serde_json::from_str::<Vec<Value>>(windows).unwrap_or_default();
     let base = Path::new(source).parent().unwrap_or(Path::new("."));
     let mut buffer = vec![];
     let mut meshes = json!({});
-    let mut remaining = 100_000usize;
+    let mut slices = HashMap::new();
     for (i, w) in rows.iter().enumerate() {
         if w["kind"] != "pose" {
             continue;
@@ -812,30 +823,39 @@ fn load_batch(source: &str, windows: &str, dir: &Path) -> MeshBatch {
             .as_array()
             .into_iter()
             .flatten()
-            .take(10)
+            .take(MAX_POSE_OBJECTS)
             .enumerate()
         {
             if obj["model"] != "文件" {
                 continue;
             }
             let path = crate::project::resolve(base, obj["file"].as_str().unwrap_or_default());
-            let limit = obj["max_tris"]
+            let requested_limit = obj["max_tris"]
                 .as_str()
                 .and_then(|s| s.parse().ok())
                 .or_else(|| obj["max_tris"].as_u64().map(|v| v as usize))
                 .unwrap_or(8000usize)
-                .clamp(1, 50000)
-                .min(remaining);
+                .clamp(1, 50000);
             let key = format!("{i}/{j}");
-            meshes[key] = match load(dir, &path, limit) {
-                Ok(faces) => {
-                    remaining -= faces.len();
-                    let meta = json!({"first":buffer.len(),"count":faces.len()});
-                    buffer.extend(faces);
-                    meta
+            let model = (path, requested_limit);
+            let (first, count) = if let Some(&slice) = slices.get(&model) {
+                slice
+            } else {
+                match load(dir, &model.0, requested_limit.min(remaining)) {
+                    Ok(faces) => {
+                        let slice = (buffer.len(), faces.len());
+                        remaining -= faces.len();
+                        buffer.extend(faces);
+                        slices.insert(model, slice);
+                        slice
+                    }
+                    Err(e) => {
+                        meshes[key] = json!({"error":format!("{} · {e}",model.0.display())});
+                        continue;
+                    }
                 }
-                Err(e) => json!({"error":format!("{} · {e}",path.display())}),
             };
+            meshes[key] = json!({"first":first,"count":count});
         }
     }
     MeshBatch {
@@ -946,6 +966,41 @@ mod tests {
         assert_eq!(result.faces[0].normal, [0., 0., 1.]);
         assert_eq!(result.faces[0].rgba, [0; 4]);
         assert!(meshes["1/2"]["error"].is_string());
+    }
+
+    #[test]
+    fn batch_limits_objects_and_reuses_successful_slices() -> Result<()> {
+        assert_eq!(MAX_TOTAL_TRIANGLES, 600_000);
+        let dir = std::env::temp_dir().join(format!("ld-batch-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        fs::write(
+            dir.join("part.stl"),
+            "vertex 0 0 0\nvertex 4 0 0\nvertex 0 2 0\n",
+        )?;
+        let source = dir.join("test.livedebug");
+        let source = source.to_str().unwrap();
+        let file = json!({"model":"文件","file":"part.stl","max_tris":50000});
+        let mut objects = vec![json!({"model":"球"}); 29];
+        objects.extend([file.clone(), file.clone()]);
+        let windows = json!([{"kind":"pose","state":{"pose_objects":objects}}]);
+        let batch = load_batch(source, &windows.to_string(), &dir);
+        let meshes: Value = serde_json::from_str(&batch.metadata)?;
+        assert_eq!(meshes, json!({"0/29":{"first":0,"count":1}}));
+
+        let mut duplicate = file.clone();
+        duplicate["max_tris"] = json!("50001");
+        let mut other = file.clone();
+        other["max_tris"] = json!(8000);
+        let windows = json!([{"kind":"pose","state":{"pose_objects":[file,duplicate,other,file]}}]);
+        let batch = load_batch_with_budget(source, &windows.to_string(), &dir, 2);
+        fs::remove_dir_all(dir)?;
+        let meshes: Value = serde_json::from_str(&batch.metadata)?;
+        assert_eq!(batch.faces.len(), 2);
+        assert_eq!(meshes["0/0"], json!({"first":0,"count":1}));
+        assert_eq!(meshes["0/1"], meshes["0/0"]);
+        assert_eq!(meshes["0/2"], json!({"first":1,"count":1}));
+        assert_eq!(meshes["0/3"], meshes["0/0"]);
+        Ok(())
     }
 
     #[test]
