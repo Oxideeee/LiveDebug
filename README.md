@@ -201,7 +201,7 @@ OpenOCD 0.12 with `stlink-dap.cfg` measured **2,649.6 Hz** for one 4-byte channe
 
 # 🚀 Installation
 
-> **Platform status**: **Linux x86_64** is officially supported (the release bundle includes Qt and uses the host glibc / C++ runtime / display stack). **Windows & macOS** are currently experimental source-only targets with no prebuilt installers or hardware verification yet.
+> **Platform status**: **Linux x86_64** is officially supported (the release bundle includes Qt and uses the host glibc / C++ runtime / display stack). **Windows x86_64** packaging is experimental and awaits Windows validation. **macOS** remains source-only and experimental.
 
 ## Option A · Prebuilt Linux x86_64 Bundle (Recommended)
 
@@ -220,9 +220,25 @@ Optional menu entry (keep the extracted directory in place; the installer uses P
 ./install.sh
 ```
 
-## Option B · Build From Source
+## Option B · Windows x86_64 (experimental)
 
-Requires stable Rust + Cargo, a C++17 compiler, `make`, `pkg-config`, `libudev` dev headers, and a **Qt 6.9** dev kit (Quick, QML, Quick Controls) — see the [Ubuntu 24.04 dependency list](desktop/ci/ci.yml.example) (copy to `.github/workflows/ci.yml` to enable GitHub Actions). If `qmake6` is missing or selects another Qt version, set `QMAKE` to the Qt 6.9 `qmake` path.
+In [Actions](https://github.com/Oxideeee/LiveDebug/actions), select **Desktop CI** and the desired commit. After the Windows job succeeds, download `LiveDebug-windows-x86_64-<SHA>` within 14 days. Extract the outer archive and compare PowerShell’s `Get-FileHash .\filename -Algorithm SHA256` with the matching `.sha256`.
+
+- Run `*-setup.exe` for a per-user Start menu entry and uninstall via Windows Settings. For portable use, extract the entire inner ZIP and run `LiveDebug.exe` alongside its DLLs, plugin directories and qml folder. Both packages are unsigned and store settings and sessions in the user profile.
+- Qt and probe-rs are included. Install vendor drivers and external tools separately. Linux sandbox compilation and Python execution are unavailable. Offscreen Mock checks do not validate USB, GPU rendering or timing on hardware.
+- For local packaging, install VS 2022 C++ x64 tools, Rustup, Python 3.12, Qt 6.9.3 MSVC 2022 x64 and Inno Setup 6.7.1. Run the following in an **x64 Native Tools Command Prompt** at the repository root, adjusting Qt paths. Outputs go to `dist/`.
+
+~~~bat
+rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal
+set "RUSTUP_TOOLCHAIN=1.100.0-x86_64-pc-windows-msvc"
+set "QMAKE=C:\Qt\6.9.3\msvc2022_64\bin\qmake.exe"
+set "PATH=C:\Qt\6.9.3\msvc2022_64\bin;%PATH%"
+python desktop\package_windows.py
+~~~
+
+## Linux source build
+
+Requires stable Rust + Cargo, a C++17 compiler, `make`, `pkg-config`, `libudev` dev headers, and a **Qt 6.9** dev kit (Quick, QML, Quick Controls) — see the [Ubuntu 24.04 dependency list](.github/workflows/desktop.yml). If `qmake6` is missing or selects another Qt version, set `QMAKE` to the Qt 6.9 `qmake` path.
 
 ```bash
 git clone https://github.com/Oxideeee/LiveDebug.git
@@ -285,7 +301,7 @@ LiveDebug/
 │   ├── run.sh               # Fast launcher (reuses release binary)
 │   ├── install_desktop.py   # Linux .desktop menu installer (source & bundle)
 │   ├── package_linux.sh     # Self-contained Linux x86_64 tarball packager
-│   ├── ci/ci.yml.example    # Ubuntu 24.04 + Qt 6.9 GitHub Actions template
+│   ├── package_windows.py   # Windows x64 portable and installer builds
 │   ├── udev/                # 99-livedebug-probes.rules (non-root uaccess)
 │   └── src/
 │       ├── main.rs          # App entry, CLI / --mcp / --http & cxx bridge

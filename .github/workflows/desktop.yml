@@ -1,0 +1,94 @@
+name: Desktop CI
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: '1.100.0'
+  RUST_TEST_THREADS: '1'
+  QT_VERSION: '6.9.3'
+
+jobs:
+  desktop:
+    # Same-repo branches already build on push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install build tools
+        run: |
+          rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal --component clippy
+          python -m pip install aqtinstall==3.3.0
+      - name: Install Linux dependencies and Qt
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libgl1-mesa-dev libxcb1-dev libxcb-cursor-dev libxcb-xinerama0-dev libxcb-xkb-dev
+          python -m aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$RUNNER_TEMP/Qt"
+          qt="$RUNNER_TEMP/Qt/$QT_VERSION/gcc_64"
+          echo "QMAKE=$qt/bin/qmake" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$qt/lib" >> "$GITHUB_ENV"
+          echo "$qt/bin" >> "$GITHUB_PATH"
+      - name: Linux offline checks
+        if: runner.os == 'Linux'
+        run: |
+          make test
+          make clippy
+          cargo check --locked --features probe-rs --manifest-path desktop/Cargo.toml --all-targets
+          python desktop/install_desktop.py --dry-run
+          bash desktop/tests/run_hud.sh
+          make build-default
+          python desktop/ci/smoke.py desktop/target/release/livedebug-quick
+      - name: Install Windows Qt
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          python -m aqt install-qt windows desktop %QT_VERSION% win64_msvc2022_64 -O "%RUNNER_TEMP%\Qt"
+          if errorlevel 1 exit /b 1
+          echo QMAKE=%RUNNER_TEMP%\Qt\%QT_VERSION%\msvc2022_64\bin\qmake.exe>>"%GITHUB_ENV%"
+          echo %RUNNER_TEMP%\Qt\%QT_VERSION%\msvc2022_64\bin>>"%GITHUB_PATH%"
+      - name: Windows tests, release and portable smoke
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          cargo test --locked --manifest-path desktop/Cargo.toml -- mock project:: jlink_library_search_order config::
+          if errorlevel 1 exit /b 1
+          python desktop/package_windows.py
+      - name: Verify installer and checksums
+        env:
+          LIVEDEBUG_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        if: runner.os == 'Windows'
+        run: python desktop/ci/check_installer.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: runner.os == 'Windows'
+        with:
+          name: LiveDebug-windows-x86_64-${{ github.sha }}
+          path: dist/LiveDebug-*-windows-x86_64*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

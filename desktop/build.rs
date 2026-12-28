@@ -89,6 +89,13 @@ fn main() {
         .unwrap()
         .success());
     let mut build = cxx_build::bridge("src/main.rs");
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        build
+            .flag("/utf-8")
+            .flag("/bigobj")
+            .flag("/permissive-")
+            .flag("/Zc:__cplusplus");
+    }
     build
         .std("c++17")
         .include(out)

@@ -291,6 +291,11 @@ pub fn save_as(snapshot: &str, edits: &str, path: &str) -> Result<String> {
 
 fn rebase(profile: &mut Value, old: &Path, new: &Path) -> Result<()> {
     let base = new.canonicalize()?;
+    // Match the verbatim Windows prefix of the destination even for missing assets.
+    #[cfg(windows)]
+    let old_dir = old.canonicalize().unwrap_or_else(|_| old.to_path_buf());
+    #[cfg(windows)]
+    let old = old_dir.as_path();
     let rewrite = |field: &mut Value| {
         let Some(raw) = field.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             return;
@@ -302,7 +307,10 @@ fn rebase(profile: &mut Value, old: &Path, new: &Path) -> Result<()> {
         let mut prefix = PathBuf::new();
         for _ in 0..=3 {
             if let Ok(rest) = target.strip_prefix(ancestor) {
-                *field = json!(prefix.join(rest));
+                let relative = prefix.join(rest);
+                #[cfg(windows)]
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                *field = json!(relative);
                 return;
             }
             let Some(parent) = ancestor.parent() else {

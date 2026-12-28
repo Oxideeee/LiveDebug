@@ -252,6 +252,14 @@ mod ffi {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Explorer does not normally set HOME. Resolve per-user storage before Qt
+    // or any worker starts, keeping explicit HOME and XDG overrides intact.
+    #[cfg(windows)]
+    if std::env::var_os("HOME").is_none() {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|s| !s.is_empty()) {
+            std::env::set_var("HOME", profile);
+        }
+    }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(http_pos) = args
         .iter()

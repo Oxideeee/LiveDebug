@@ -10,7 +10,7 @@
 
 - 仓库位于 `/home/oxide/live_debug_app`，远端为 [Oxideeee/LiveDebug](https://github.com/Oxideeee/LiveDebug)。当前主线为 `main`。
 - v1.0.0 为独立 Rust + Qt Quick 6.9 + C++17 应用，版本源为 [desktop/Cargo.toml](desktop/Cargo.toml)。入口见 [main.rs](desktop/src/main.rs)、[Main.qml](desktop/src/Main.qml) 与 [view.cpp](desktop/src/view.cpp)。
-- 正式支持 Linux x86_64。Windows 和 macOS 仍处于源码实验阶段，暂无安装包及硬件验证。
+- 正式支持 Linux x86_64。Windows x86_64 打包与 CI 已编写，尚待托管验收。macOS 仍为实验性源码支持。
 - 在仓库根目录执行 `make build`、`./desktop/run.sh`。离线验证从 `make test`、`make clippy` 开始，完整门禁见 [AGENTS.md](AGENTS.md) 第 3.5 节。安装与打包见[中文说明](README_zh.md)。
 - 使用 T3 Code 的独立工作树时，从仅包含本仓库的 LiveDebug 项目发起任务。本机子任务继承当前对话所属的项目，从多仓库项目派发可能触发无关仓库的子模块下载。仅在命令中切换目录无法改变工作树的准备范围。
 - Python/PySide6 v0.2.2 已从当前树移除，完整备份见附注标签 [v0.2.2-python](https://github.com/Oxideeee/LiveDebug/tree/v0.2.2-python)（`a945912`）。[旧版模块和基准](开发日志/python.md)按该标签归档。
@@ -300,7 +300,9 @@
 - [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#31–#34、#36、#52、#65、#66、#69 和 #98、#99 首批能力，Rust 默认测试 214 项通过、14 项忽略。[12 月 28 日](开发日志/2026-12-28.md) Qt Quick 79 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
 - [发布实测](开发日志/2026-12-26.md#release)覆盖 STM32F407IG 与 J-Link、Horco CMSIS-DAP、ST-LINK/V2 的读写、注入、急停、停核、恢复和复位。历史操作记录不授予后续真机写入权限。
 - **待补测**。高性能 J-Link HSS、ST-LINK/V3、probe-rs 直连和 pyOCD 高速长采。既有 Gimbal 固件缺少 RTT 控制块，扫描未找到的处理已验证，真实双向 RTT 数据流仍缺验证。
-- **分发**。Linux x86_64 发行包已验证。Windows、macOS 实体机打包与安装、托管 CI 仍待验证。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。
+- **分发**。Linux x86_64 发行包已验证。Windows 参见 [Desktop CI](.github/workflows/desktop.yml) 与[本地打包](desktop/package_windows.py)。分支推送、外部 PR 和 v* 标签自动运行，手动入口需工作流先进入默认分支。仅上传 14 天的 Actions 产物，不创建 Release。Windows 托管构建、实体机安装与 USB 均未验收。macOS 未打包。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。
+- **Windows 验收**。使用 VS 2022 x64 开发环境与 Qt 6.9.3。构建时启用 probe-rs，用 windeployqt 扫描 desktop/src，再补齐离屏插件和 VC143 CRT。用 [smoke.py](desktop/ci/smoke.py) 在独立目录清除开发套件搜索路径，分别检查波形和 Mock 工程。仅在临时托管机运行 [安装与卸载测试](desktop/ci/check_installer.py)。Windows 从 USERPROFILE 补齐 HOME，另存工程时将相对路径写成正斜线。正式分发前复核 Qt、MSVC 及第三方许可和通知，另测普通用户、干净系统、图形驱动和探针。
+- **工具链**。CI 固定 Rust 1.100.0，1.101.0 的 Clippy 对已有的四处 bool::then 报警。云端定时测试 periodic_write_without_gui_or_sampling 有抖动，保留原阈值。历史 desktop/ci/ci.yml.example 不再作为现行入口。
 
 <a id="next"></a>
 

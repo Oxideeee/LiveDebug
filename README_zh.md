@@ -201,7 +201,7 @@ OpenOCD 0.12 使用 `stlink-dap.cfg` 读取单通道 4 字节时测得 **2,649.6
 
 # 🚀 快速安装
 
-> **平台支持**：正式支持 **Linux x86_64**（发行包自带 Qt，复用宿主系统的 glibc / C++ 运行库与显示栈）。**Windows 与 macOS** 目前仅提供实验性源码级支持，尚无预编译安装包或真机验证。
+> **平台支持**：正式支持 **Linux x86_64**（发行包自带 Qt，复用宿主系统的 glibc / C++ 运行库与显示栈）。**Windows x86_64** 已加入实验性打包流程，尚待 Windows 验收。**macOS** 仅有实验性源码支持。
 
 ## 方式 A · Linux x86_64 预编译发行包（推荐）
 
@@ -220,9 +220,25 @@ cd LiveDebug-1.0.0-linux-x86_64
 ./install.sh
 ```
 
-## 方式 B · 从源码构建
+## 方式 B · Windows x86_64（实验性）
 
-需要稳定版 Rust 与 Cargo、C++17 编译器、`make`、`pkg-config`、`libudev` 开发头文件及含 Quick、QML、Quick Controls 的 **Qt 6.9** 开发套件——可参考 [Ubuntu 24.04 依赖清单](desktop/ci/ci.yml.example)（复制到 `.github/workflows/ci.yml` 即可启用 GitHub Actions）。若找不到 `qmake6` 或默认版本不匹配，请将 `QMAKE` 设为 Qt 6.9 的 `qmake` 绝对路径。
+在 [Actions](https://github.com/Oxideeee/LiveDebug/actions) 中选择 **Desktop CI** 和目标提交。Windows 任务通过后下载 `LiveDebug-windows-x86_64-<SHA>`（保留 14 天）。解开外层归档，在 PowerShell 用 `Get-FileHash .\文件名 -Algorithm SHA256` 与同名 `.sha256` 对照。
+
+- 安装版运行 `*-setup.exe`，安装到当前用户的开始菜单，可从 Windows 设置卸载。便携版完整解压内层 ZIP 后运行 `LiveDebug.exe`，请保留相邻 DLL、插件子目录和 qml 目录。两种包均未签名，配置和会话保存在用户目录。
+- 包含 Qt 与 probe-rs，探针驱动和外部工具需另装。Linux 专用的隔离编译和 Python 执行不可用。离屏 Mock 不验证真实 USB、GPU 或采样性能。
+- 本地打包需要 VS 2022 C++ x64 工具、Rustup、Python 3.12、Qt 6.9.3 MSVC 2022 x64 和 Inno Setup 6.7.1。在仓库根目录的 **x64 Native Tools Command Prompt** 中执行下列命令，按实际位置修改 Qt 路径。输出位于 `dist/`。
+
+~~~bat
+rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal
+set "RUSTUP_TOOLCHAIN=1.100.0-x86_64-pc-windows-msvc"
+set "QMAKE=C:\Qt\6.9.3\msvc2022_64\bin\qmake.exe"
+set "PATH=C:\Qt\6.9.3\msvc2022_64\bin;%PATH%"
+python desktop\package_windows.py
+~~~
+
+## Linux 源码构建
+
+需要稳定版 Rust 与 Cargo、C++17 编译器、`make`、`pkg-config`、`libudev` 开发头文件及含 Quick、QML、Quick Controls 的 **Qt 6.9** 开发套件——可参考 [Ubuntu 24.04 依赖清单](.github/workflows/desktop.yml)。若找不到 `qmake6` 或默认版本不匹配，请将 `QMAKE` 设为 Qt 6.9 的 `qmake` 绝对路径。
 
 ```bash
 git clone https://github.com/Oxideeee/LiveDebug.git
@@ -285,7 +301,7 @@ LiveDebug/
 │   ├── run.sh               # 快速启动脚本（复用最新 release 二进制）
 │   ├── install_desktop.py   # Linux .desktop 菜单安装器（兼容源码与发行包）
 │   ├── package_linux.sh     # Linux x86_64 独立压缩包打包脚本
-│   ├── ci/ci.yml.example    # Ubuntu 24.04 + Qt 6.9 GitHub Actions 模板
+│   ├── package_windows.py   # Windows x64 便携包和安装程序
 │   ├── udev/                # 99-livedebug-probes.rules（普通用户 uaccess 规则）
 │   └── src/
 │       ├── main.rs          # 程序入口、CLI / --mcp / --http 与 cxx 桥
