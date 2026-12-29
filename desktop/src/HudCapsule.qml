@@ -43,8 +43,6 @@ Rectangle {
     signal setTrigger(var watch)
     signal mathRequested(var watch)
     signal hideRequested()
-    property bool writeUnlocked: false
-    signal toggleWriteLock()
     signal writeRequested(var watch, string newValueText)
     signal watchColorPicked(var watch, string hexColor)
     signal visibilityToggled(var watch)
@@ -428,13 +426,7 @@ Rectangle {
             onTriggered: hud.mathRequested(rowMenu.targetW)
         }
         ThemedMenuItem {
-            visible: hud.hardwareConnected && !hud.aiMode
-            text: hud.writeUnlocked ? "锁定变量写入" : "允许变量写入"
-            onTriggered: hud.toggleWriteLock()
-        }
-        ThemedMenuItem {
             visible: hud.hardwareConnected && hud.writableScalar(rowMenu.targetW)
-            enabled: hud.writeUnlocked
             text: "在线修改变量值…"
             onTriggered: {
                 if (hud.menuTargetItem) hud.menuTargetItem.beginInlineEdit()
@@ -800,7 +792,7 @@ Rectangle {
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 6 + Math.min(modelData.depth, 4) * 10
-                        anchors.rightMargin: 6
+                        anchors.rightMargin: 16
                         spacing: 5
 
                         // Left vertical color pill bar (bright on root, subtle guide on child)
@@ -883,6 +875,7 @@ Rectangle {
 
                         // Live value OR inline editor on double-click
                         Label {
+                            objectName: "hudValue"
                             visible: !rowItem.editingInline
                             text: rowItem.valText
                             color: hud.live ? (w.is_struct ? Theme.muted : Theme.fg) : Theme.muted
@@ -896,14 +889,7 @@ Rectangle {
                                 row: rowItem
                                 anchors.fill: parent
                                 cursorShape: hud.hardwareConnected && hud.writableScalar(w) ? Qt.IBeamCursor : Qt.ArrowCursor
-                                onDoubleClicked: {
-                                    if (hud.hardwareConnected && hud.writableScalar(w)) {
-                                        inlineEdit.text = rowItem.valText
-                                        rowItem.editingInline = true
-                                        inlineEdit.forceActiveFocus()
-                                        inlineEdit.selectAll()
-                                    }
-                                }
+                                onDoubleClicked: rowItem.beginInlineEdit()
                             }
                         }
 

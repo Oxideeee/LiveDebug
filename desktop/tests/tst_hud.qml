@@ -21,10 +21,41 @@ Item {
         watches: []
         symbols: []
     }
+    SignalSpy { id: writes; target: hud; signalName: "writeRequested" }
     TestCase {
         name: "HudScroll"
         when: windowShown
         property var list
+        function test_directDoubleClick() {
+            const rows = roots.slice()
+            rows[52] = {name:"gain",dtype:"f32",count:1,size:4,addr:0x20000000}
+            hud.watches = rows
+            hud.hardwareConnected = true
+            writes.clear()
+            try {
+                list.forceLayout()
+                wait(100)
+                const row = list.itemAtIndex(52)
+                const value = findChild(row,"hudValue")
+                verify(!!value)
+                mouseDoubleClickSequence(value, value.width/2, value.height/2, Qt.LeftButton)
+                compare(row.editingInline,true)
+                keyClick(Qt.Key_7)
+                keyClick(Qt.Key_Return)
+                compare(writes.count,1)
+                compare(writes.signalArguments[0][0].addr,0x20000000)
+                compare(writes.signalArguments[0][1],"7")
+                row.beginInlineEdit()
+                hud.hardwareConnected = false
+                compare(row.editingInline,false)
+                row.beginInlineEdit()
+                compare(row.editingInline,false)
+                compare(writes.count,1)
+            } finally {
+                hud.hardwareConnected = false
+                hud.watches = roots
+            }
+        }
         function test_writeTarget() {
             verify(hud.writableScalar({addr:0x20000000,count:1}))
             verify(!hud.writableScalar({addr:0,is_dynamic_ptr:true}))

@@ -65,7 +65,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 
 ## Zero-Instrumentation ELF / DWARF Inspection
 
-- Right-click a variable in a capsule and choose **允许变量写入** to enable double-click editing of fixed-address scalars. Disconnecting locks edits again. Dynamic pointer members are read-only. Memory and SVD editors reject oversized input. Field edits require a valid register value, unambiguous width and no declared access side effects.
+- With hardware connected, double-click a fixed-address scalar value in a variable capsule and press Enter to write. Escape cancels the edit. Dynamic pointer members are read-only. Memory and SVD editors reject oversized input. Field edits require a valid register value, unambiguous width and no declared access side effects.
 
 - 🔍 **Fuzzy Symbol Search & Expansion**: Press `Ctrl+K` to search `.symtab` / DWARF symbols and expand structs, unions, arrays, and **multi-level pointers** (`p->member`, `*p`, `**pp`, `p[i]`) with cycle & null/MMIO guard protection.
 - 🧩 **Bitfields, Enums & Number Formats**: Automatic DWARF2–5 bitfield & enum decoding; switch per-variable display across `Auto / Dec / Hex / Bin / ASCII / Q15 / Q24 / Q31` with lossless scaling.

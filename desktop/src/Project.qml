@@ -3975,8 +3975,6 @@ ApplicationWindow {
                         symbols: root.liveSymbols
                         live: root.live
                         hardwareConnected: hudCapsule.hardwareConnected
-                        writeUnlocked: root.writeUnlocked
-                        onToggleWriteLock: root.writeUnlocked = !root.writeUnlocked
                         tick: root.slowTick
                         formats: root.formats
                         typeFormatter: hudCapsule.typeFormatter
@@ -4052,8 +4050,6 @@ ApplicationWindow {
                     symbols: root.liveSymbols
                     live: root.live
                     hardwareConnected: (root.inPlaceConnected && root.targetProbe !== "mock") || (!root.inPlaceConnected && root.recording.isHardware())
-                    writeUnlocked: root.writeUnlocked
-                    onToggleWriteLock: root.writeUnlocked = !root.writeUnlocked
                     tick: root.slowTick
                     formats: root.formats
                     typeFormatter: w => root.typeLabel(w)
@@ -4085,10 +4081,6 @@ ApplicationWindow {
                     onOpenHistoryRequested: historyDialog.open()
                     onWriteRequested: (w, newText) => {
                         if (!root.isHardware || !hudCapsule.writableScalar(w)) return
-                        if (!root.writeUnlocked) {
-                            root.notify("请右键变量，选择「允许变量写入」", "warn")
-                            return
-                        }
                         const addr = typeof w.addr === "number" ? w.addr : parseInt(String(w.addr || "0"), 16)
                         const err = root.recording.writeVariable(addr, String(w.dtype || "u32"), Number(w.bit_offset || 0), Number(w.bit_size || 0), newText)
                         root.notify(err ? ("写入失败 · " + err) : ("已写入 " + (w.watch_name || w.name) + " = " + newText))
