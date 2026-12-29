@@ -42,11 +42,13 @@ def smoke(executable):
         csv = root / "data.csv"
         rng = random.Random(43)
         x = [rng.random()-0.5+math.sin(2*math.pi*125*i/2000) for i in range(12000)]
-        csv.write_text("Index,Time,x,y\n"+"".join(
-            f"{i},{i/2000},{v},{x[max(0,i-8)]}\n" for i,v in enumerate(x)))
+        csv.write_text("Index,Time,x,y,fixed\n"+"".join(
+            f"{i},{i/2000},{v},{x[max(0,i-8)]},16384\n" for i,v in enumerate(x)))
         path.write_text(json.dumps(dict(name="demo",target=dict(device="STM32F407IG",elf=""),
             watch=[dict(name=n,addr=536873364+4*i,size=4,dtype="f32",count=1,manual=True,
-                        visible=True,color="#62dfce") for i,n in enumerate(["x","y"])],
+                        visible=True,color="#62dfce") for i,n in enumerate(["x","y"])] + [
+                dict(name="fixed",addr=536873372,size=2,dtype="i16",count=1,manual=True,
+                     visible=True,color="#62dfce",fmt="q15")],
             windows=[dict(kind="wave",win_id="wave-1",state=dict(vars=["x","y"]))])))
         env = dict(os.environ,QT_QPA_PLATFORM="offscreen",LIVEDEBUG_SMOKE_AI="1",
                    XDG_CONFIG_HOME=folder,XDG_CACHE_HOME=folder,XDG_DATA_HOME=folder)
@@ -71,6 +73,9 @@ def smoke(executable):
                 return obj
 
             try:
+                fixed = tool("analyze_wave", names=["fixed"], points=2)["channels"][0]
+                assert fixed["mean"] == fixed["latest"] == 0.5, fixed
+                assert all(point[1] == 0.5 for point in fixed["samples"])
                 data=[[[i/100, i, 2*i+1] for i in range(40)]]
                 model=tool("fit_model",inputs=["x"],outputs=["y"],model="linear",
                            datasets=[dict(rows=data[0])])["models"][0]

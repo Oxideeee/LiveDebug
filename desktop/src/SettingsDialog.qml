@@ -595,12 +595,14 @@ Dialog {
                         Label { Layout.preferredWidth: 56; text: "字号 (pt)"; color: Theme.muted; font.pixelSize: 12 }
                         Label { text: "界面"; color: Theme.muted; font.pixelSize: 12 }
                         ThemedSpinBox {
+                            controlled: true
                             Layout.preferredWidth: 84; from: 8; to: 18; stepSize: 1; decimals: 0
                             value: dlg.draftUiFontSize
                             onValueEdited: v => dlg.draftUiFontSize = Math.round(v)
                         }
                         Label { text: "日志"; color: Theme.muted; font.pixelSize: 12 }
                         ThemedSpinBox {
+                            controlled: true
                             Layout.preferredWidth: 84; from: 7; to: 16; stepSize: 1; decimals: 0
                             value: dlg.draftLogFontSize
                             onValueEdited: v => dlg.draftLogFontSize = Math.round(v)
@@ -635,6 +637,7 @@ Dialog {
                         }
                         Label { text: "线宽"; color: Theme.muted; font.pixelSize: 12 }
                         ThemedSpinBox {
+                            controlled: true
                             Layout.preferredWidth: 96; from: 0.5; to: 4.0; stepSize: 0.25; decimals: 2; suffix: " px"
                             value: dlg.draftWaveLineWidth
                             onValueEdited: v => dlg.draftWaveLineWidth = v
@@ -711,25 +714,25 @@ Dialog {
                     Layout.fillWidth: true; spacing: 8
                     Label { Layout.preferredWidth: 68; text: "背景模糊"; color: Theme.muted; font.pixelSize: 12 }
                     ThemedSlider { Layout.fillWidth: true; from: 0; to: 40; stepSize: 1; value: dlg.draftBgBlur; onMoved: dlg.draftBgBlur = Math.round(value) }
-                    ThemedSpinBox { Layout.preferredWidth: 82; from: 0; to: 40; stepSize: 1; decimals: 0; suffix: " px"; value: dlg.draftBgBlur; onValueEdited: v => dlg.draftBgBlur = Math.round(v) }
+                    ThemedSpinBox { controlled: true; Layout.preferredWidth: 82; from: 0; to: 40; stepSize: 1; decimals: 0; suffix: " px"; value: dlg.draftBgBlur; onValueEdited: v => dlg.draftBgBlur = Math.round(v) }
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
                     Label { Layout.preferredWidth: 68; text: "图片透明度"; color: Theme.muted; font.pixelSize: 12 }
                     ThemedSlider { Layout.fillWidth: true; from: 0; to: 100; stepSize: 1; value: Math.round(dlg.draftBgOpacity * 100); onMoved: dlg.draftBgOpacity = value / 100.0 }
-                    ThemedSpinBox { Layout.preferredWidth: 82; from: 0; to: 100; stepSize: 5; decimals: 0; suffix: "%"; value: Math.round(dlg.draftBgOpacity * 100); onValueEdited: v => dlg.draftBgOpacity = v / 100.0 }
+                    ThemedSpinBox { controlled: true; Layout.preferredWidth: 82; from: 0; to: 100; stepSize: 5; decimals: 0; suffix: "%"; value: Math.round(dlg.draftBgOpacity * 100); onValueEdited: v => dlg.draftBgOpacity = v / 100.0 }
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
                     Label { Layout.preferredWidth: 68; text: "遮罩浓度"; color: Theme.muted; font.pixelSize: 12 }
                     ThemedSlider { Layout.fillWidth: true; from: 0; to: 85; stepSize: 1; value: Math.round(dlg.draftBgDim * 100); onMoved: dlg.draftBgDim = value / 100.0 }
-                    ThemedSpinBox { Layout.preferredWidth: 82; from: 0; to: 85; stepSize: 5; decimals: 0; suffix: "%"; value: Math.round(dlg.draftBgDim * 100); onValueEdited: v => dlg.draftBgDim = v / 100.0 }
+                    ThemedSpinBox { controlled: true; Layout.preferredWidth: 82; from: 0; to: 85; stepSize: 5; decimals: 0; suffix: "%"; value: Math.round(dlg.draftBgDim * 100); onValueEdited: v => dlg.draftBgDim = v / 100.0 }
                 }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 8
                     Label { Layout.preferredWidth: 68; text: "窗口不透明度"; color: Theme.muted; font.pixelSize: 12 }
                     ThemedSlider { Layout.fillWidth: true; from: 60; to: 100; stepSize: 1; value: Math.round(dlg.draftWinOpacity * 100); onMoved: dlg.draftWinOpacity = value / 100.0 }
-                    ThemedSpinBox { Layout.preferredWidth: 82; from: 60; to: 100; stepSize: 2; decimals: 0; suffix: "%"; value: Math.round(dlg.draftWinOpacity * 100); onValueEdited: v => dlg.draftWinOpacity = v / 100.0 }
+                    ThemedSpinBox { controlled: true; Layout.preferredWidth: 82; from: 60; to: 100; stepSize: 2; decimals: 0; suffix: "%"; value: Math.round(dlg.draftWinOpacity * 100); onValueEdited: v => dlg.draftWinOpacity = v / 100.0 }
                 }
                 Item { Layout.fillHeight: true }
             }
@@ -746,6 +749,7 @@ Dialog {
                         Layout.fillWidth: true; spacing: 10
                         Label { Layout.preferredWidth: 92; text: "默认 SWD 时钟"; color: Theme.muted; font.pixelSize: 12 }
                         ThemedSpinBox {
+                            controlled: true
                             Layout.fillWidth: true; from: 100; to: 50000; stepSize: 500; decimals: 0; suffix: " kHz"
                             value: dlg.draftSpeedKhz
                             onValueEdited: v => dlg.draftSpeedKhz = Math.round(v)
@@ -755,12 +759,14 @@ Dialog {
                         Layout.fillWidth: true; spacing: 10
                         Label { Layout.preferredWidth: 92; text: "默认采样周期"; color: Theme.muted; font.pixelSize: 12 }
                         ThemedSpinBox {
+                            controlled: true
                             Layout.fillWidth: true; from: 0.10; to: 5000; stepSize: 0.5; decimals: 2; suffix: " ms"
                             value: dlg.draftPollMs
                             onValueEdited: v => dlg.draftPollMs = v
                         }
                         Label { text: "≈"; color: Theme.muted }
                         ThemedSpinBox {
+                            controlled: true
                             Layout.fillWidth: true; from: 0.2; to: 10000; stepSize: 50; decimals: 1; suffix: " Hz"
                             value: 1000.0 / Math.max(0.10, dlg.draftPollMs)
                             onValueEdited: v => dlg.draftPollMs = Math.max(0.10, Math.min(5000.0, 1000.0 / Math.max(0.2, v)))
@@ -779,12 +785,12 @@ Dialog {
                     RowLayout {
                         Layout.fillWidth: true; spacing: 10
                         Label { Layout.preferredWidth: 92; text: "波形刷新上限"; color: Theme.muted; font.pixelSize: 12 }
-                        ThemedSpinBox { Layout.fillWidth: true; from: 10; to: 2000; stepSize: 50; decimals: 0; suffix: " Hz"; value: dlg.draftWaveMaxHz; onValueEdited: v => dlg.draftWaveMaxHz = Math.round(v) }
+                        ThemedSpinBox { controlled: true; Layout.fillWidth: true; from: 10; to: 2000; stepSize: 50; decimals: 0; suffix: " Hz"; value: dlg.draftWaveMaxHz; onValueEdited: v => dlg.draftWaveMaxHz = Math.round(v) }
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 10
                         Label { Layout.preferredWidth: 92; text: "精确缓存时长"; color: Theme.muted; font.pixelSize: 12 }
-                        ThemedSpinBox { Layout.fillWidth: true; from: 10; to: 3600; stepSize: 30; decimals: 0; suffix: " s"; value: dlg.draftExactCacheS; onValueEdited: v => dlg.draftExactCacheS = Math.round(v) }
+                        ThemedSpinBox { controlled: true; Layout.fillWidth: true; from: 10; to: 3600; stepSize: 30; decimals: 0; suffix: " s"; value: dlg.draftExactCacheS; onValueEdited: v => dlg.draftExactCacheS = Math.round(v) }
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 10
@@ -804,7 +810,7 @@ Dialog {
                     RowLayout {
                         Layout.fillWidth: true; spacing: 10
                         Label { Layout.preferredWidth: 92; text: "CSV 小数精度"; color: Theme.muted; font.pixelSize: 12 }
-                        ThemedSpinBox { Layout.fillWidth: true; from: 3; to: 15; stepSize: 1; decimals: 0; suffix: " 位"; value: dlg.draftCsvDecimals; onValueEdited: v => dlg.draftCsvDecimals = Math.round(v) }
+                        ThemedSpinBox { controlled: true; Layout.fillWidth: true; from: 3; to: 15; stepSize: 1; decimals: 0; suffix: " 位"; value: dlg.draftCsvDecimals; onValueEdited: v => dlg.draftCsvDecimals = Math.round(v) }
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 10

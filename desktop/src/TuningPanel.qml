@@ -35,7 +35,8 @@ GlassPanel {
             panel.keepVisible();
         }
     }
-    onFoldedChanged: Qt.callLater(keepVisible)
+    onWidthChanged: keepVisible()
+    onHeightChanged: keepVisible()
     width: Math.min(parent.width, folded ? 205 : preferred)
     height: folded ? 42 : Math.min(parent.height, extent)
     z: 52
@@ -226,7 +227,7 @@ GlassPanel {
             panel.results = out.items || [];
             const old = {}, draft = Object.assign({}, panel.drafts);
             for (const r of panel.results) {
-                if (Number.isFinite(r.previous))
+                if (r.written && Number.isFinite(r.previous))
                     old[r.name] = r.previous;
                 if (r.confirmed && Math.abs(draft[r.name] - r.actual) <= Math.max(1, Math.abs(r.actual)) * 1e-7)
                     delete draft[r.name];
@@ -570,8 +571,8 @@ GlassPanel {
                             const d = settings.draft;
                             if (!["min", "max", "step", "delta", "hz"].every(k => Number.isFinite(d[k])) || !(d.min < d.max && d.step > 0 && d.delta > 0 && d.hz > 0 && d.hz <= 1000))
                                 throw Error("范围或步进无效，频率应在 0（不含）至 1000 Hz 之间");
-                            if (!panel.rows.some(r => r.name === d.name))
-                                project.ensureSampledWatch(settings.source, settings.dtype);
+                            if (!panel.rows.some(r => r.name === d.name) &&
+                                    project.ensureSampledWatch(settings.source, settings.dtype)) return;
                             panel.configure(panel.title, panel.rows.filter(r => r.name !== d.name).concat([d]));
                             settings.close();
                         } catch (err) {

@@ -15,6 +15,8 @@ struct SvdField {
     bit_offset: u32,
     bit_width: u32,
     access: String,
+    read_action: String,
+    modified_write_values: String,
     enums: Map<String, Value>,
 }
 
@@ -29,6 +31,7 @@ struct SvdRegister {
     reset_value: Option<u64>,
     access: String,
     read_action: String,
+    modified_write_values: String,
     fields: Vec<SvdField>,
 }
 
@@ -216,6 +219,8 @@ fn parse_field(node: Node<'_, '_>, parent_access: &str) -> Option<SvdField> {
         bit_offset,
         bit_width,
         access,
+        read_action: child_text(node, "readAction"),
+        modified_write_values: child_text(node, "modifiedWriteValues"),
         enums,
     })
 }
@@ -265,6 +270,12 @@ fn parse_registers_container(
                     tmpl.as_ref()
                         .map_or(default_access, |t| t.access.as_str()),
                 );
+                let mut modified_write_values = child_text(child, "modifiedWriteValues");
+                if modified_write_values.is_empty() {
+                    if let Some(t) = &tmpl {
+                        modified_write_values.clone_from(&t.modified_write_values);
+                    }
+                }
                 let read_action = {
                     let ra = child_text(child, "readAction");
                     if ra.is_empty() {
@@ -320,6 +331,7 @@ fn parse_registers_container(
                             reset_value,
                             access: access.clone(),
                             read_action: read_action.clone(),
+                            modified_write_values: modified_write_values.clone(),
                             fields: fields.clone(),
                         };
                         by_name.insert(r_name, reg.clone());
@@ -342,6 +354,7 @@ fn parse_registers_container(
                         reset_value,
                         access,
                         read_action,
+                        modified_write_values,
                         fields,
                     };
                     by_name.insert(raw_name, reg.clone());
@@ -531,6 +544,8 @@ pub fn parse_xml(xml: &str) -> Result<Value, String> {
                             "bit_offset": f.bit_offset,
                             "bit_width": f.bit_width,
                             "access": f.access,
+                            "read_action": f.read_action,
+                            "modified_write_values": f.modified_write_values,
                         });
                         if !f.enums.is_empty() {
                             item["enums"] = Value::Object(f.enums);
@@ -548,6 +563,7 @@ pub fn parse_xml(xml: &str) -> Result<Value, String> {
                     "reset_value": r.reset_value,
                     "access": r.access,
                     "read_action": r.read_action,
+                    "modified_write_values": r.modified_write_values,
                     "fields": fields_json,
                 })
             })
@@ -996,6 +1012,20 @@ mod tests {
         assert_eq!(dr["read_action"], "clear");
         let vals: Value = serde_json::from_str(&demo_registers(0.25)).unwrap();
         assert_eq!(vals["1073807396"], 250);
+    }
+
+    #[test]
+    fn field_side_effects_are_exposed_to_the_editor() {
+        let dev = parse_xml(r#"<device><peripherals><peripheral><name>P</name>
+            <baseAddress>0x40000000</baseAddress><registers><register><name>R</name>
+            <addressOffset>0</addressOffset><modifiedWriteValues>oneToClear</modifiedWriteValues>
+            <fields><field><name>F</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth>
+            <readAction>clear</readAction><modifiedWriteValues>oneToSet</modifiedWriteValues>
+            </field></fields></register></registers></peripheral></peripherals></device>"#).unwrap();
+        let r = &dev["peripherals"][0]["registers"][0];
+        assert_eq!(r["modified_write_values"], "oneToClear");
+        assert_eq!(r["fields"][0]["read_action"], "clear");
+        assert_eq!(r["fields"][0]["modified_write_values"], "oneToSet");
     }
 
     #[test]

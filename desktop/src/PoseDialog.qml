@@ -225,12 +225,12 @@ Dialog {
                     }
                     Label { text: "轨迹 (秒)" }
                     SpinBox {
-                        from: 1; to: 600
+                        from: 0; to: 600
                         editable: true
                         value: Math.round(Number(poseDialog.obj.trail ?? 1)*10)
                         textFromValue: (v,locale)=>(v/10).toLocaleString(locale,"f",1)
                         valueFromText: (t,locale)=>Math.round(Number.fromLocaleString(locale,t)*10)
-                        validator: DoubleValidator { bottom: 0.1; top: 60; decimals: 1 }
+                        validator: DoubleValidator { bottom: 0; top: 60; decimals: 1 }
                         onValueModified: poseDialog.edit("trail",String(value/10))
                     }
                 }

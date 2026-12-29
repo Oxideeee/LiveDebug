@@ -1219,7 +1219,7 @@ Item {
                     PillButton {
                         compact: true; variant: "primary"; text: "+ 添加变量"
                         onClicked: symbolPalette.openForPick("添加波形观测变量", (row, dtype) => {
-                            root.ensureSampledWatch(row, dtype)
+                            if (root.ensureSampledWatch(row, dtype)) return
                             const wn = row.watch_name || row.name
                             hostPanel.autoIncludeVar(wn)
                         })
@@ -1298,6 +1298,7 @@ Item {
                     Layout.fillWidth: true; spacing: 6
                     Label { Layout.preferredWidth: 48; text: "时间窗"; color: Theme.muted; font.pixelSize: 12 }
                     ThemedSpinBox {
+                        controlled: true
                         Layout.fillWidth: true
                         from: 0.2; to: 600; stepSize: 0.5; decimals: 2; suffix: " s"
                         enabledInput: timeline.seconds > 0
@@ -1400,6 +1401,7 @@ Item {
                     Layout.fillWidth: true; spacing: 6
                     Label { Layout.preferredWidth: 48; text: "刷新率"; color: Theme.muted; font.pixelSize: 12 }
                     ThemedSpinBox {
+                        controlled: true
                         Layout.fillWidth: true
                         from: 10; to: 2000; stepSize: 50; decimals: 0; suffix: " Hz"
                         value: Number(Theme.config.wave_max_hz || 1000)

@@ -21,11 +21,34 @@ Item {
         function watchName(w) { return w.name }
         function markAnalysisDirty() {}
     }
+    ExperimentDiff { id: diff }
     ResponseView { id: view; anchors.fill:parent; project:mock; windowId:"response-1";initial:({}) }
     TuningPanel { id: tune; project:mock; number:1; initial:({}) }
     TestCase {
         name:"Response"
         when:windowShown
+        function test_unequalRates() {
+            function trace(fs, freq) {
+                const points = []
+                for (let i=0;i<fs;i++)
+                    points.push([i/fs, Math.cos(2*Math.PI*8*i/fs), Math.cos(2*Math.PI*freq*i/fs)])
+                return {points}
+            }
+            const report = diff.comparePair(trace(256,56),trace(64,8),{},false)
+            verify(report.waveform.length > 0)
+            compare(report.fft.length, 0)
+            verify(report.missing.spectrum.includes("采样周期"))
+            verify(diff.comparePair(trace(64,8),trace(64,8),{},false).fft.length > 0)
+        }
+        function test_foldAtBottom() {
+            tune.folded = true
+            tryCompare(tune,"height",42)
+            tune.y = tune.parent.height - tune.height
+            tune.folded = false
+            tryCompare(tune,"height",310)
+            verify(tune.y + tune.height <= tune.parent.height)
+            tune.y = 0
+        }
         function test_tuning() {
             const row={name:"kp",min:0,max:10,step:0.1,delta:1,hz:1000}
             tune.configure("PID",[row])

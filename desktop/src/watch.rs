@@ -128,7 +128,7 @@ impl Plan {
                     "f64" => 8,
                     _ => return Err(format!("{name}: unsupported type")),
                 };
-                plan.push_region(name, addr, dtype, count, count * width, 0, 0, None, 0, vec![])?;
+                plan.push_region(name, addr, dtype, count, count.saturating_mul(width), 0, 0, None, 0, vec![])?;
                 continue;
             }
             let mut matches = symbols

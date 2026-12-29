@@ -43,6 +43,8 @@ Rectangle {
     signal setTrigger(var watch)
     signal mathRequested(var watch)
     signal hideRequested()
+    property bool writeUnlocked: false
+    signal toggleWriteLock()
     signal writeRequested(var watch, string newValueText)
     signal watchColorPicked(var watch, string hexColor)
     signal visibilityToggled(var watch)
@@ -173,6 +175,11 @@ Rectangle {
         return isFinite(v) ? (v >>> 0) : 0
     }
 
+    function writableScalar(w) {
+        return !!w && !w.virtual && !w.is_struct && !w.is_dynamic_ptr && !w.ambiguous &&
+               !w.missingDecl && Number(w.count || 1) === 1 && Number(w.addr) > 0 &&
+               Number.isInteger(Number(w.addr)) && Number(w.addr) <= 0xFFFFFFFF
+    }
     function resolveAddr(w) {
         if (w.is_dynamic_ptr) {
             let cur = parseAddr({addr: w.ptr_root})
@@ -421,7 +428,13 @@ Rectangle {
             onTriggered: hud.mathRequested(rowMenu.targetW)
         }
         ThemedMenuItem {
-            visible: !rowMenu.targetW.virtual && hud.hardwareConnected && !rowMenu.targetW.is_struct && Number(rowMenu.targetW.count || 1) <= 1
+            visible: hud.hardwareConnected && !hud.aiMode
+            text: hud.writeUnlocked ? "锁定变量写入" : "允许变量写入"
+            onTriggered: hud.toggleWriteLock()
+        }
+        ThemedMenuItem {
+            visible: hud.hardwareConnected && hud.writableScalar(rowMenu.targetW)
+            enabled: hud.writeUnlocked
             text: "在线修改变量值…"
             onTriggered: {
                 if (hud.menuTargetItem) hud.menuTargetItem.beginInlineEdit()
@@ -743,6 +756,11 @@ Rectangle {
                     readonly property bool watchedSub: !isRoot && (hud.watches || []).some(x => (x.watch_name || x.name) === modelData.key)
                     readonly property var badges: hud.windowBadgesFor ? (hud.windowBadgesFor(modelData.key) || []) : []
                     property bool editingInline: false
+                    onWChanged: editingInline = false
+                    Connections {
+                        target: hud
+                        function onHardwareConnectedChanged() { rowItem.editingInline = false }
+                    }
                     function caretCenter() { return hudCaretBox.mapToItem(null, hudCaretBox.width * 0.5, hudCaretBox.height * 0.5) }
 
                     width: treeList.width
@@ -877,9 +895,9 @@ Rectangle {
                             RowMouseArea {
                                 row: rowItem
                                 anchors.fill: parent
-                                cursorShape: hud.hardwareConnected && !w.virtual && !w.is_struct ? Qt.IBeamCursor : Qt.ArrowCursor
+                                cursorShape: hud.hardwareConnected && hud.writableScalar(w) ? Qt.IBeamCursor : Qt.ArrowCursor
                                 onDoubleClicked: {
-                                    if (hud.hardwareConnected && !w.virtual && !w.is_struct && Number(w.count || 1) <= 1) {
+                                    if (hud.hardwareConnected && hud.writableScalar(w)) {
                                         inlineEdit.text = rowItem.valText
                                         rowItem.editingInline = true
                                         inlineEdit.forceActiveFocus()
@@ -897,6 +915,7 @@ Rectangle {
                             font.family: "monospace"
                             font.pixelSize: 11
                             onAccepted: {
+                                if (!rowItem.editingInline || !hud.hardwareConnected || !hud.writableScalar(rowItem.w)) return
                                 rowItem.editingInline = false
                                 hud.writeRequested(rowItem.w, text.trim())
                             }
@@ -937,6 +956,7 @@ Rectangle {
                         }
                     }
                     function beginInlineEdit() {
+                        if (!hud.hardwareConnected || !hud.writableScalar(rowItem.w)) return
                         inlineEdit.text = rowItem.valText
                         rowItem.editingInline = true
                         inlineEdit.forceActiveFocus()

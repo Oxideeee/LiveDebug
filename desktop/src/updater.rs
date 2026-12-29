@@ -92,41 +92,63 @@ fn run(cmd: &mut Command, seconds: u64) -> Result<String, String> {
     std::os::unix::process::CommandExt::process_group(cmd, 0);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(cmd, 0x08000000);
+    // A socket lets us interrupt a blocked reader even when a detached helper
+    // inherits stdout and outlives the updater's process group.
+    #[cfg(unix)]
+    let (mut stdout, output) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let cancel = stdout.try_clone().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    cmd.stdout(std::os::fd::OwnedFd::from(output));
+    #[cfg(not(unix))]
+    cmd.stdout(Stdio::piped());
     let mut child = cmd
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| format!("无法启动 {name}，请检查安装"))?;
     // Drain stdout concurrently so long release notes cannot fill the pipe.
+    #[cfg(unix)]
+    cmd.stdout(Stdio::null());
+    #[cfg(not(unix))]
     let mut stdout = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
+    let reader = thread::spawn(move || {
         let mut out = String::new();
         let _ = tx.send(stdout.read_to_string(&mut out).map(|_| out));
     });
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    loop {
+    let result = loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {
-                return rx
+                break rx
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .map_err(|_| format!("{name} 输出超时"))?
-                    .map_err(|_| format!("无法读取 {name} 输出"));
+                    .map_err(|_| format!("{name} 输出超时"))
+                    .and_then(|out| out.map_err(|_| format!("无法读取 {name} 输出")));
             }
-            Ok(Some(_)) => return Err(format!("{name} 执行失败，请检查网络或仓库状态")),
+            Ok(Some(_)) => break Err(format!("{name} 执行失败，请检查网络或仓库状态")),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-            _ => {
-                #[cfg(unix)]
-                let _ = Command::new("kill")
-                    .args(["-KILL", "--", &format!("-{}", child.id())])
-                    .status();
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{name} 操作超时"));
-            }
+            _ => break Err(format!("{name} 操作超时")),
+        }
+    };
+    if result.is_err() {
+        // A helper may keep stdout open even after its parent has exited.
+        #[cfg(unix)]
+        let _ = Command::new("kill")
+            .stderr(Stdio::null())
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .status();
+        let _ = child.kill();
+        let _ = child.wait();
+        #[cfg(unix)]
+        let _ = cancel.shutdown(std::net::Shutdown::Read);
+        #[cfg(not(unix))]
+        if rx.recv_timeout(Duration::from_millis(250)).is_err() && !reader.is_finished() {
+            return result;
         }
     }
+    let _ = reader.join();
+    result
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -405,6 +427,18 @@ pub fn poll_update_apply() -> String {
 mod tests {
     use super::*;
     use std::{fs, io::Write, time::SystemTime};
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_stdout_does_not_block_update() {
+        for status in [0, 1] {
+            let start = Instant::now();
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &format!("sleep 5 & exit {status}")]);
+            assert!(run(&mut cmd, 1).is_err());
+            assert!(start.elapsed() < Duration::from_secs(3));
+        }
+    }
 
     struct Temp(PathBuf);
     impl Temp {

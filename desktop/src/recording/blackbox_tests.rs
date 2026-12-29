@@ -2,6 +2,16 @@ use super::*;
 use crate::{recording::streaming_tests::wait_for, stream::Stream};
 
 #[test]
+fn disconnect_clears_fault_and_latch() {
+    let mut rec = Recording::default();
+    rec.blackbox.fault = json!({"target":"previous"});
+    rec.blackbox.last = Some(1.);
+    rec.disconnect_in_place();
+    assert!(rec.blackbox.fault.is_null());
+    assert!(rec.blackbox.last.is_none());
+}
+
+#[test]
 fn latch_is_opt_in_persistent_and_read_only() {
     let dir = std::env::temp_dir().join(format!(
         "ld-bb-{}-{}",

@@ -164,7 +164,7 @@ Item {
                         PillButton {
                             compact: true; variant: "primary"; text: "选择"
                             onClicked: symbolPalette.openForPick("选择 " + xyAxisRow.modelData.l, (row, dtype) => {
-                                root.ensureSampledWatch(row, dtype)
+                                if (root.ensureSampledWatch(row, dtype)) return
                                 const ed = {}; ed[xyAxisRow.modelData.k] = row.watch_name || row.name
                                 view.updateXy(ed)
                             })
@@ -180,6 +180,7 @@ Item {
                     Layout.fillWidth: true; spacing: 6
                     Label { Layout.preferredWidth: 58; text: "轨迹时长"; color: Theme.muted; font.pixelSize: 12 }
                     ThemedSpinBox {
+                        controlled: true
                         Layout.fillWidth: true; from: 0.2; to: 600; stepSize: 1; decimals: 2; suffix: " s"
                         value: Number(view.xyConfig.win_secs || 4)
                         onValueEdited: v => view.updateXy({win_secs: v})

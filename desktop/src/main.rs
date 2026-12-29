@@ -161,7 +161,7 @@ mod ffi {
         fn set_prefer_hss(&mut self, prefer: bool);
         fn swd_blocks(&self) -> u32;
         fn read_raw_hex(&self, addr: u32, len: u32) -> String;
-        fn write_svd_register(&self, addr: u32, value: u32) -> Result<()>;
+        fn write_svd_register(&self, addr: u32, value: u32, size_bits: u32) -> Result<()>;
         fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<()>;
         fn rtt_request(&mut self, client: &str, request: &str) -> String;
         fn editor_trial(request: &str) -> String;

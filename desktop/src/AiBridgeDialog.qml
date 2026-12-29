@@ -244,6 +244,7 @@ Popup {
                                     id: portSpin
                                     Layout.preferredWidth: 86
                                     from: 1024; to: 65535; stepSize: 1; decimals: 0
+                                    controlled: true
                                     value: dlg.bridgePort
                                     enabledInput: !dlg.running
                                     onValueEdited: v => dlg.bridgePort = Math.round(v)

@@ -13,6 +13,8 @@ pub(super) struct Signal {
     invalid_until: f64,
     sum: f64,
     square: f64,
+    mean: f64,
+    m2: f64,
 }
 impl Signal {
     pub fn new(kind: &str, args: &[Expr]) -> Result<Self, String> {
@@ -54,6 +56,8 @@ impl Signal {
             invalid_until: f64::NEG_INFINITY,
             sum: 0.,
             square: 0.,
+            mean: 0.,
+            m2: 0.,
         })
     }
     pub fn step(&mut self, t: f64, dt: f64, x: f64) -> f64 {
@@ -69,6 +73,8 @@ impl Signal {
             self.invalid_until = f64::NEG_INFINITY;
             self.sum = 0.;
             self.square = 0.;
+            self.mean = 0.;
+            self.m2 = 0.;
             if !x.is_finite() {
                 return f64::NAN;
             }
@@ -113,8 +119,27 @@ impl Signal {
             .is_some_and(|&(time, _)| time <= cutoff)
         {
             let (time, v) = self.window.pop_front().unwrap();
-            if !delay && !peaks {
+            if self.kind == "std" {
+                // Reverse Welford on eviction. A singleton has exactly zero variance.
+                match self.window.len() {
+                    0 => (self.mean, self.m2) = (0., 0.),
+                    1 => (self.mean, self.m2) = (self.window[0].1, 0.),
+                    n => {
+                        let delta = v - self.mean;
+                        self.mean -= delta / n as f64;
+                        let prior = self.m2;
+                        self.m2 -= delta * (v - self.mean);
+                        if self.m2 < prior * 1e-10 {
+                            // Removing an outlier can erase all significant digits.
+                            let origin = self.window[0].1;
+                            self.mean = origin + self.window.iter().map(|p| p.1 - origin).sum::<f64>() / n as f64;
+                            self.m2 = self.window.iter().map(|p| (p.1 - self.mean).powi(2)).sum();
+                        }
+                    }
+                }
+            } else if self.kind == "mean" {
                 self.sum -= v;
+            } else if !delay && !peaks {
                 self.square -= v * v;
             }
             for q in [&mut self.lo, &mut self.hi] {
@@ -147,13 +172,19 @@ impl Signal {
             self.hi.push_back((t, x));
             return self.hi[0].1 - self.lo[0].1;
         }
-        self.sum += x;
-        self.square += x * x;
         let n = self.window.len() as f64;
-        match self.kind.as_str() {
-            "mean" => self.sum / n,
-            "rms" => (self.square / n).max(0.).sqrt(),
-            _ => (self.square / n - (self.sum / n).powi(2)).max(0.).sqrt(),
+        if self.kind == "std" {
+            let delta = x - self.mean;
+            self.mean += delta / n;
+            self.m2 += delta * (x - self.mean);
+            return (self.m2 / n).sqrt();
+        }
+        if self.kind == "mean" {
+            self.sum += x;
+            self.sum / n
+        } else {
+            self.square += x * x;
+            (self.square / n).max(0.).sqrt()
         }
     }
 }

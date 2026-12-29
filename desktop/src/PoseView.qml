@@ -57,14 +57,14 @@ Item {
             } else if (keys.some(k => obj[k])) {
                 for (const key of keys) indices.push(obj[key] ? scalar(obj[key]) : -2)
             }
-            return {obj, mode, indices, pos:["px","py","pz"].map(k => scalar(obj[k]))}
+            return {obj, mode, indices, trail: Math.max(0, Math.min(60, Number(obj.trail ?? 1))), pos:["px","py","pz"].map(k => scalar(obj[k]))}
         }
         readonly property var bindings: (hostPanel.poseEdits ?? body.stateData.pose_objects ?? []).slice(0, 30).map(o => bindObject(o))
         onBindingsChanged: {
             requestPaint()
             for (const b of bindings) {
                 if (b.mode==="m4" || b.pos.some(i=>i>=0))
-                    root.recording.retainTrail(Number(b.obj.trail || 1))
+                    root.recording.retainTrail(b.trail)
             }
         }
         function solve(binding) {
@@ -240,8 +240,8 @@ Item {
                 const baseCol = obj.color || palette[j % palette.length]
                 const axes=binding.pos.map((id,k)=>id>=0 ? id :
                     binding.mode==="m4" ? binding.indices[3+4*k] : -1)
-                if (axes.some(id=>id>=0)) {
-                    const seconds=Math.max(0.1,Math.min(60,Number(obj.trail || 1)))
+                if (binding.trail > 0 && axes.some(id=>id>=0)) {
+                    const seconds=binding.trail
                     const tSpan=Math.max(1e-12,root.recording.duration())
                     const start=Math.max(-root.recording.start()/tSpan,root.fraction-seconds/tSpan)
                     const samples=new Set()
@@ -329,7 +329,7 @@ Item {
             const sym = (root.liveSymbols || []).find(s => (s.watch_name || s.name) === val)
             if (sym) {
                 const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(sym.dtype) ? sym.dtype : "f32"
-                root.ensureSampledWatch(sym, dt)
+                if (root.ensureSampledWatch(sym, dt)) return
             }
         }
         hostPanel.updatePose(objs, key === "file")
@@ -424,9 +424,20 @@ Item {
                     }
                     PillButton {
                         compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "−"
+                        objectName: "removePoseObject"
                         enabled: view.poseObjectsList.length > 0
                         onClicked: {
-                            const next = view.poseObjectsList.filter((_, i) => i !== view.poseSlot)
+                            const removed = Math.min(view.poseSlot, view.poseObjectsList.length - 1)
+                            const next = view.poseObjectsList.filter((_, i) => i !== removed)
+                            if (scene.follow >= removed) {
+                                if (scene.follow === removed) {
+                                    scene.follow = -1
+                                    scene.rotateWith = false
+                                } else {
+                                    scene.follow--
+                                }
+                                hostPanel.storeCamera()
+                            }
                             view.poseSlot = Math.max(0, Math.min(view.poseSlot, next.length - 1))
                             hostPanel.updatePose(next)
                         }
@@ -493,7 +504,9 @@ Item {
                         id: drawerPoseMode
                         Layout.fillWidth: true
                         model: poseDialog.modes
-                        currentIndex: Math.max(0, model.indexOf(view.poseCurObj.mode || "四元数 (wxyz)"))
+                        objectName: "poseMode"
+                        currentIndex: Math.max(0, ["q1","q4","e1","e3","r9","m4"].indexOf(
+                            scene.modes[view.poseCurObj.mode] || view.poseCurObj.mode))
                         onActivated: i => view.editPoseObj("mode", model[i])
                     }
                 }
@@ -515,7 +528,7 @@ Item {
                         PillButton {
                             compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "…"
                             onClicked: symbolPalette.openForPick("选择 3D " + (pfRow.modelData === "q" ? "wxyz" : (poseDialog.labels[pfRow.modelData] || pfRow.modelData)), (row, dtype) => {
-                                root.ensureSampledWatch(row, dtype)
+                                if (root.ensureSampledWatch(row, dtype)) return
                                 view.editPoseObj(pfRow.modelData, row.watch_name || row.name)
                             })
                         }
@@ -541,7 +554,7 @@ Item {
                         PillButton {
                             compact: true; variant: "ghost"; implicitWidth: 24; leftPadding: 0; rightPadding: 0; text: "…"
                             onClicked: symbolPalette.openForPick("选择位置 " + xyzRow.modelData.sub, (row, dtype) => {
-                                root.ensureSampledWatch(row, dtype)
+                                if (root.ensureSampledWatch(row, dtype)) return
                                 view.editPoseObj(xyzRow.modelData.k, row.watch_name || row.name)
                             })
                         }
@@ -562,7 +575,7 @@ Item {
                     Label { text: "轨迹"; color: Theme.muted; font.pixelSize: 11 }
                     ThemedSpinBox {
                         objectName: "poseTrailSpin"
-                        Layout.fillWidth: true; from: 0.1; to: 60; stepSize: 0.5; decimals: 2; suffix: " s"
+                        Layout.fillWidth: true; from: 0; to: 60; stepSize: 0.5; decimals: 2; suffix: " s"
                         controlled: true
                         value: Number(view.poseCurObj.trail ?? 1.0)
                         onValueEdited: v => view.editPoseObj("trail", String(v))

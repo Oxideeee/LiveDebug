@@ -859,11 +859,12 @@ impl Runtime {
                 let mut missing = vec![];
                 for n in names(r, a) {
                     if let Some((ts, ys)) = r.ai_samples(&n, window) {
+                        let scale = mcp::live::display::scale(&ctx["formats"][&n]);
                         rows.push((
                             n,
                             ts.iter()
                                 .copied()
-                                .zip(ys.iter().copied())
+                                .zip(ys.iter().map(|v| v * scale))
                                 .filter(|p| p.1.is_finite())
                                 .collect::<Vec<_>>(),
                         ));

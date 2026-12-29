@@ -8,6 +8,10 @@ pub(crate) fn spectrum(
     options: &Value,
     planner: &mut FftPlanner<f64>,
 ) -> Option<Value> {
+    // Preserve the native sample rate. Decimating the entire window without
+    // filtering folds high-frequency components into spurious low peaks.
+    let requested = samples.len();
+    let samples = &samples[requested.saturating_sub(16384)..];
     let count = samples.len();
     let rolling = options["rolling"] == true;
     if count < (if rolling { 16 } else { 8 }) {
@@ -17,8 +21,11 @@ pub(crate) fn spectrum(
     if span <= 1e-6 || !span.is_finite() {
         return None;
     }
-    let n = count.clamp(32, 16384);
-    let pad = if rolling { 1 } else { (2048 / n).clamp(4, 16) };
+    let n = count.max(32);
+    // Zero padding an exact Nyquist tone doubles the adjacent interpolated
+    // bins in a one-sided spectrum. Keep the native grid for this case.
+    let nyquist = count.is_multiple_of(2) && samples.windows(3).all(|w| w[0].1 == w[2].1);
+    let pad = if rolling || nyquist { 1 } else { (2048 / n).clamp(4, 16) };
     let size = (n * pad).min(65536);
     let remove_dc = options["dc"] != false;
     let db = options["db"] == true;
@@ -58,7 +65,7 @@ pub(crate) fn spectrum(
         .iter()
         .enumerate()
         .map(|(i, z)| {
-            let m = z.norm() * if i == 0 { 1. } else { 2. } / weight;
+            let m = z.norm() * if i == 0 || i * 2 == size { 1. } else { 2. } / weight;
             if db {
                 20. * m.max(1e-9).log10()
             } else {
@@ -101,7 +108,7 @@ pub(crate) fn spectrum(
         .map(|&i| [i as f64 * step, mags[i]])
         .collect();
     Some(
-        json!({"count":count,"fs":(count-1) as f64/span,"step":step,"peaks":peaks,"dominant":[peak as f64*step,mags[peak]],"mags":mags}),
+        json!({"count":count,"requested":requested,"from":samples[0].0,"fs":(count-1) as f64/span,"step":step,"peaks":peaks,"dominant":[peak as f64*step,mags[peak]],"mags":mags}),
     )
 }
 
@@ -212,4 +219,23 @@ fn rolling_fft_uses_unpadded_samples() {
     let result = spectrum(&samples, &options, &mut planner).unwrap();
     assert_eq!(result["mags"].as_array().unwrap().len(), 65);
     assert_eq!(result["dominant"][0], 12.);
+}
+
+#[test]
+fn fft_preserves_high_tones_and_nyquist_amplitude() {
+    let mut planner = FftPlanner::new();
+    let options = json!({"rolling":true,"window":"矩形"});
+    let alternating: Vec<_> = (0..32).map(|i| (f64::from(i), if i % 2 == 0 { 1. } else { -1. })).collect();
+    let ny = spectrum(&alternating, &options, &mut planner).unwrap();
+    assert!((ny["mags"][16].as_f64().unwrap() - 1.).abs() < 1e-10);
+    let padded = spectrum(&alternating, &json!({"window":"矩形"}), &mut planner).unwrap();
+    assert_eq!(padded["dominant"], json!([0.5, 1.0]));
+    let tone: Vec<_> = (0..32767).map(|i| {
+        let t = f64::from(i) / 32766.;
+        (t, (TAU * 10000. * t).cos())
+    }).collect();
+    let fft = spectrum(&tone, &options, &mut planner).unwrap();
+    assert!((fft["dominant"][0].as_f64().unwrap() - 10000.).abs() < 2.);
+    assert_eq!(fft["count"], 16384);
+    assert_eq!(fft["requested"], 32767);
 }

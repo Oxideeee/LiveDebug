@@ -25,6 +25,12 @@ Item {
         name: "HudScroll"
         when: windowShown
         property var list
+        function test_writeTarget() {
+            verify(hud.writableScalar({addr:0x20000000,count:1}))
+            verify(!hud.writableScalar({addr:0,is_dynamic_ptr:true}))
+            verify(!hud.writableScalar({addr:0x20000000,is_dynamic_ptr:true}))
+            verify(!hud.writableScalar({addr:0x20000000,count:3}))
+        }
         property var roots
         function initTestCase() {
             const rows=[]

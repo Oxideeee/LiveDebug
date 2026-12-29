@@ -346,6 +346,7 @@ ColumnLayout {
             onActivated: i => { view.streamDtype = model[i]; view.emitEdit() }
         }
         ThemedSpinBox {
+            controlled: true
             Layout.preferredWidth: 88
             visible: view.streamProto !== "firewater"
             from: view.streamProto === "fixed" ? 1 : 0; to: 32; stepSize: 1; decimals: 0; suffix: view.streamChannels ? " ch" : " 自动"

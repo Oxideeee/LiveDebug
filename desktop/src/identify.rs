@@ -76,7 +76,8 @@ fn metrics(points: &[[f64; 4]]) -> Value {
     let mean = points.iter().map(|r| r[1]).sum::<f64>() / n;
     let total = points.iter().map(|r| (r[1] - mean).powi(2)).sum::<f64>();
     let rss = points.iter().map(|r| r[3] * r[3]).sum::<f64>();
-    let ratio = (total > 0.).then(|| rss / total);
+    let varying = points.windows(2).any(|p| p[0][1] != p[1][1]);
+    let ratio = (varying && total > 0.).then(|| rss / total);
     json!({"count":points.len(),"rmse":(rss/n).sqrt(),"mae":points.iter().map(|r|r[3].abs()).sum::<f64>()/n,
         "bias":points.iter().map(|r|r[3]).sum::<f64>()/n,"peak":points.iter().map(|r|r[3].abs()).fold(0.,f64::max),
         "r2":ratio.map(|v|1.-v),"fit":ratio.map(|v|100.*(1.-v.sqrt()))})
@@ -289,6 +290,14 @@ pub fn captures(q: &Value, dir: std::path::PathBuf) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn constant_target_has_no_relative_score() {
+        for residual in [0., 0.1] {
+            let scores = metrics(&[[0., 0.1, 0., residual]; 3]);
+            assert!(scores["r2"].is_null() && scores["fit"].is_null());
+        }
+    }
+
     #[test]
     fn holdout_and_roles() {
         let rows: Vec<_> = (0..100)

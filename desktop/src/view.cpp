@@ -381,9 +381,14 @@ public:
         return res;
     }
     Q_INVOKABLE void clearSamples() { data.clear_samples(); }
-    Q_INVOKABLE QString writeSvdRegister(double addr, double value) const {
+    Q_INVOKABLE QString writeSvdRegister(double addr, double value, double bits) const {
+        const auto valid = [](double n) {
+            return std::isfinite(n) && n >= 0 && n <= 4294967295.0 && std::trunc(n) == n;
+        };
+        if (!valid(addr) || !valid(value) || !valid(bits))
+            return QStringLiteral("寄存器地址、值和位宽必须是无符号 32 位整数");
         try {
-            data.write_svd_register(quint32(addr), quint32(value));
+            data.write_svd_register(quint32(addr), quint32(value), quint32(bits));
             return {};
         } catch (const std::exception &e) {
             return QString::fromUtf8(e.what());
@@ -438,7 +443,9 @@ public:
             try {
                 const auto rows = snapshot->export_history_csv_with_options(
                     path.toStdString(), mode.toStdString(), quint32(qBound(3, decimals, 15)));
-                return QStringLiteral("已导出 %1 行 -> %2").arg(qulonglong(rows)).arg(path);
+                const auto note = snapshot->archive_end() > 0
+                    ? QStringLiteral("（压缩历史使用归档代表值）") : QString();
+                return QStringLiteral("已导出 %1 行%2 -> %3").arg(qulonglong(rows)).arg(note, path);
             } catch (const std::exception &e) {
                 return QStringLiteral("导出失败 · ") + QString::fromUtf8(e.what());
             }

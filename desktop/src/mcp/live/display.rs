@@ -7,7 +7,7 @@ fn mode(w: &Value) -> String {
         .trim()
         .to_ascii_lowercase()
 }
-pub(super) fn scale(w: &Value) -> f64 {
+pub(crate) fn scale(w: &Value) -> f64 {
     if !w["dtype"]
         .as_str()
         .is_some_and(|d| d.starts_with(['i', 'u']))

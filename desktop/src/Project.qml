@@ -439,9 +439,10 @@ ApplicationWindow {
             ++root.channelEpoch
             root.restoreAnalysis()
             root.bumpAllTicks()
-        } else if (res.error) {
-            root.notify("更新监视列表失败 · " + res.error)
-            return res.error
+        } else {
+            const error = res.error || "采样计划被拒绝"
+            root.notify("更新监视列表失败 · " + error, "error")
+            return error
         }
     }
     function targetMode() {
@@ -929,7 +930,7 @@ ApplicationWindow {
     }
     function addWatch(row, type) {
         const wname = row.watch_name || row.name
-        ensureSampledWatch(row,type)
+        if (ensureSampledWatch(row,type)) return
         if (!hudVarNames.includes(wname)) hudVarNames = hudVarNames.concat([wname])
         hudCapsule.collapsed = false
         root.notify("已添加到变量胶囊 " + wname)
@@ -964,11 +965,16 @@ ApplicationWindow {
                 ? [0, "@" + hexAddr + ":" + savedDtype + ":" + cnt]
                 : [symIdx, isStruct ? (row.dtype || "struct") : savedDtype]
         })
+        const previous = watches
         watches = watches.concat([entry])
         if (cnt > 1 && !isStruct)
             watches = watches.filter(w => !arrayOwner(watchName(w)))
         if (sync) {
-            syncLiveWatches()
+            const error = syncLiveWatches()
+            if (error) {
+                watches = previous
+                return error
+            }
             appendLog("已加入采样 " + wname)
         }
     }
@@ -987,6 +993,7 @@ ApplicationWindow {
     }
     property bool showHudCapsule: true
     property bool writeUnlocked: false
+    onIsHardwareChanged: if (!isHardware) writeUnlocked = false
     property bool logDrawerOpen: false
     function toggleLogDrawer() {
         logDrawerOpen = !logDrawerOpen
@@ -1172,7 +1179,7 @@ ApplicationWindow {
         } else throw Error("invalid window action")
         return {ok:true,win_id:allWindows[i].win_id,windows:aiWindows()}
     }
-    function aiAdd(name) {
+    function aiAdd(name, sync=true) {
         if (mathRows.some(m=>m.name===name)) return
         if (virtualName(name) && names.includes(name)) return
         if (!watches.some(w=>watchName(w)===name) && !arrayOwner(name)) {
@@ -1181,11 +1188,12 @@ ApplicationWindow {
                 if (names.includes(name)) return
                 throw Error("unknown or ambiguous symbol " + name)
             }
-            ensureSampledWatch(row,row.dtype)
+            const error = ensureSampledWatch(row,row.dtype,sync)
+            if (error) throw Error(error)
         }
         if (!aiVarNames.includes(name)) {
             aiVarNames = aiVarNames.concat([name])
-            appendLog("[AI] 添加观测 " + name)
+            if (sync) appendLog("[AI] 添加观测 " + name)
         }
     }
     function aiWatch(a) {
@@ -1199,9 +1207,8 @@ ApplicationWindow {
             appendLog("[AI] " + (op==="clear" ? "清空观测" : "移除观测 " + ns.join(", ")))
         } else {
             if (!ns.length) throw Error("missing names")
-            if (op==="add") ns.forEach(n=>aiAdd(n))
-            else if (ns.some(n=>!watches.some(w=>(w.watch_name || w.name)===n))) throw Error("watch not found")
-            else if (!["set_color","set_visible","set_format","color","visible","format","update"].includes(op)) throw Error("invalid watch action")
+            if (op!=="add" && ns.some(n=>!watches.some(w=>(w.watch_name || w.name)===n))) throw Error("watch not found")
+            else if (!["add","set_color","set_visible","set_format","color","visible","format","update"].includes(op)) throw Error("invalid watch action")
             const change={}
             if (a.color!==undefined) change.color=a.color
             if (a.visible!==undefined) change.visible=!!a.visible
@@ -1209,6 +1216,19 @@ ApplicationWindow {
                 change.fmt=a.fmt || a.format
                 if (!formats.includes(change.fmt)) throw Error("invalid format")
                 change.editedDisplayFormat=change.fmt
+            }
+            if (op==="add") {
+                const previous = watches, members = aiVarNames
+                try {
+                    ns.forEach(n=>aiAdd(n,false))
+                    const error = watches !== previous && syncLiveWatches()
+                    if (error) throw Error(error)
+                } catch (e) {
+                    watches = previous
+                    aiVarNames = members
+                    throw e
+                }
+                appendLog("[AI] 添加观测 " + ns.join(", "))
             }
             watches=watches.map(w=>ns.includes(w.watch_name || w.name) ? Object.assign({},w,change) : w)
         }
@@ -1344,6 +1364,13 @@ ApplicationWindow {
             // fall through
         case "ld_get_state":
             return {watch:watches.concat(mathRows),math:mathRows,trigger,trigger_state:triggerState,capsules:analysisTools.list(),algorithms:Object.keys(analysisConfig.algorithms || {}),windows:aiWindows(),device:targetDevice,elf:targetElf,elf_path:targetElf,probe:connected&&!isHardware?"mock":targetProbe,symbol_count:liveSymbols.length}
+        case "ld_analyze_wave": {
+            const formats = Object.create(null)
+            waveOwners.forEach((w,i) => {
+                if (w.fmt) formats[waveNames[i]] = {dtype:w.dtype,fmt:w.fmt}
+            })
+            return {formats}
+        }
         case "ld_search_symbols": case "ld_get_code_location":
             return {symbols:liveSymbols,source:projectSource,profile:{target:{elf:targetElf}}}
         case "ld_diagnose_fault": case "ld_read_svd": {
@@ -1713,7 +1740,7 @@ ApplicationWindow {
             const wave = panels.itemAt(0)
             if (wave.bindingsList().length) return "FAIL:hud_leaked_to_wave"
             hudCapsule.collapsed = true
-            root.ensureSampledWatch(sPitch,"f32")
+            if (root.ensureSampledWatch(sPitch,"f32")) return "FAIL:sample_pitch"
             wave.autoIncludeVar("VQF_INS.Pitch")
             if (!hudCapsule.collapsed || hudVarNames.includes("VQF_INS.Pitch")) return "FAIL:wave_leaked_to_hud"
             root.addWatch(sPitch, "f32")
@@ -2003,7 +2030,7 @@ ApplicationWindow {
         footer: Item { visible: false; height: 0 }
         onAccepted: {
             const w = targetWatch
-            if (!w) return
+            if (!root.isHardware || !root.writeUnlocked || !hudCapsule.writableScalar(w)) return
             const addr = typeof w.addr === "number" ? w.addr : parseInt(String(w.addr || "0"), 16)
             const err = root.recording.writeVariable(
                 addr,
@@ -3793,7 +3820,7 @@ ApplicationWindow {
                 function commitDrop(t,slot) {
                     if (!t?.panel || closed.includes(t.panel.index)) return
                     const n = root.watchName(t.row)
-                    root.ensureSampledWatch(t.row,t.row.dtype || "f32")
+                    if (root.ensureSampledWatch(t.row,t.row.dtype || "f32")) return
                     if (t.panel.labItem) t.panel.labItem.change(slot,n)
                     else if (t.kind==="wave") t.panel.assignVarToPane(n,t.pane)
                     else if (t.kind==="fft") t.panel.autoIncludeVar(n)
@@ -3948,6 +3975,8 @@ ApplicationWindow {
                         symbols: root.liveSymbols
                         live: root.live
                         hardwareConnected: hudCapsule.hardwareConnected
+                        writeUnlocked: root.writeUnlocked
+                        onToggleWriteLock: root.writeUnlocked = !root.writeUnlocked
                         tick: root.slowTick
                         formats: root.formats
                         typeFormatter: hudCapsule.typeFormatter
@@ -3955,7 +3984,7 @@ ApplicationWindow {
                         windowBadgesFor: hudCapsule.windowBadgesFor
                         function add(row, dtype) {
                             const name = root.watchName(row)
-                            root.ensureSampledWatch(row,dtype)
+                            if (root.ensureSampledWatch(row,dtype)) return
                             if (!members.includes(name)) members = members.concat([name])
                             collapsed = false
                         }
@@ -4023,6 +4052,8 @@ ApplicationWindow {
                     symbols: root.liveSymbols
                     live: root.live
                     hardwareConnected: (root.inPlaceConnected && root.targetProbe !== "mock") || (!root.inPlaceConnected && root.recording.isHardware())
+                    writeUnlocked: root.writeUnlocked
+                    onToggleWriteLock: root.writeUnlocked = !root.writeUnlocked
                     tick: root.slowTick
                     formats: root.formats
                     typeFormatter: w => root.typeLabel(w)
@@ -4053,7 +4084,11 @@ ApplicationWindow {
                     onOpenManualWatch: manualWatchDialog.open()
                     onOpenHistoryRequested: historyDialog.open()
                     onWriteRequested: (w, newText) => {
-                        if (w.virtual) return
+                        if (!root.isHardware || !hudCapsule.writableScalar(w)) return
+                        if (!root.writeUnlocked) {
+                            root.notify("请右键变量，选择「允许变量写入」", "warn")
+                            return
+                        }
                         const addr = typeof w.addr === "number" ? w.addr : parseInt(String(w.addr || "0"), 16)
                         const err = root.recording.writeVariable(addr, String(w.dtype || "u32"), Number(w.bit_offset || 0), Number(w.bit_size || 0), newText)
                         root.notify(err ? ("写入失败 · " + err) : ("已写入 " + (w.watch_name || w.name) + " = " + newText))
@@ -4074,7 +4109,7 @@ ApplicationWindow {
                         const wname = w.watch_name || w.name
                         if (!root.watches.some(x => (x.watch_name || x.name) === wname)) {
                             const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(w.dtype) ? w.dtype : "f32"
-                            root.ensureSampledWatch(w, dt)
+                            if (root.ensureSampledWatch(w, dt)) return
                         }
                         let idx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) && root.allWindows[stage.focused]?.kind === "wave")
                             ? stage.focused
@@ -4109,7 +4144,7 @@ ApplicationWindow {
                         const wname = w.watch_name || w.name
                         if (!root.watches.some(x => (x.watch_name || x.name) === wname)) {
                             const dt = ["u8","i8","u16","i16","u32","i32","f32","f64"].includes(w.dtype) ? w.dtype : "f32"
-                            root.ensureSampledWatch(w, dt)
+                            if (root.ensureSampledWatch(w, dt)) return
                         }
                         let idx = (stage.focused >= 0 && !stage.closed.includes(stage.focused) && root.allWindows[stage.focused]?.kind === "pose")
                             ? stage.focused
@@ -4207,7 +4242,7 @@ ApplicationWindow {
                     }
                     PillButton {
                         visible: tabs.currentIndex === 0 && root.isHardware && writeUnlockBox.checked &&
-                                 !modelData.is_struct && Number(modelData.count || 1) === 1
+                                 hudCapsule.writableScalar(modelData)
                         compact: true
                         variant: "danger"
                         text: "写入"

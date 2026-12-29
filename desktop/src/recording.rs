@@ -333,6 +333,20 @@ impl Capture {
     }
 }
 
+fn svd_write_bytes(addr: u32, value: u32, bits: u32) -> Result<Vec<u8>, String> {
+    if !matches!(bits, 8 | 16 | 32) {
+        return Err(format!("不支持 {bits} 位寄存器写入"));
+    }
+    let width = bits / 8;
+    if !addr.is_multiple_of(width) || addr.checked_add(width - 1).is_none() {
+        return Err("寄存器地址未对齐或越界".into());
+    }
+    if u64::from(value) >= 1_u64 << bits {
+        return Err("写入值超过寄存器位宽".into());
+    }
+    Ok(value.to_le_bytes()[..width as usize].to_vec())
+}
+
 impl Recording {
     #[inline]
     fn push_shared_t(&mut self, t: f64) -> usize {
@@ -689,6 +703,7 @@ impl Recording {
         self.demo_stream = false;
         self.reset_shared_t();
         self.scope = Default::default();
+        self.clear_blackbox_context();
         self.cache.set_analysis(&serde_json::Value::Null);
         self.breaks.clear();
         self.channels.clear();
@@ -865,17 +880,18 @@ impl Recording {
         }
         out
     }
-    pub fn write_svd_register(&self, addr: u32, value: u32) -> Result<(), String> {
+    pub fn write_svd_register(&self, addr: u32, value: u32, size_bits: u32) -> Result<(), String> {
         let result = (|| {
+            let bytes = svd_write_bytes(addr, value, size_bits)?;
             let Some(stream) = self.stream.as_ref() else {
                 return Err("未连接探针".into());
             };
             if !stream.hardware {
                 return Err("模拟模式不支持写入硬件外设寄存器".into());
             }
-            stream.write_mem(addr, value.to_le_bytes().to_vec())
+            stream.write_mem(addr, bytes)
         })();
-        crate::audit::manual("write_svd_register", serde_json::json!({"addr":addr,"value":value}), result)
+        crate::audit::manual("write_svd_register", serde_json::json!({"addr":addr,"value":value,"size_bits":size_bits}), result)
     }
     pub fn write_memory_bytes(&self, addr: u32, hex_bytes: &str) -> Result<(), String> {
         let result = (|| {
@@ -1015,6 +1031,19 @@ impl Recording {
             }
         };
         let hz = rate(base);
+        let resample = matches!(mode, "resample" | "等间隔重采样 (Ozone)") && hz.is_finite() && hz > 0.;
+        // Anchor the grid to the exact cache. Archived buckets can supply only
+        // representative values, never reconstruct the original raw stream.
+        let prefix = if resample {
+            let first = archives.iter().filter_map(|a| a.first().map(|b| b.first.0))
+                .min_by(f64::total_cmp).unwrap_or(base[0]);
+            ((base[0] - first) * hz.max(1.)).round().max(0.) as usize
+        } else {
+            0
+        };
+        if prefix > 50_000_000 {
+            return Err("压缩历史重采样超过 5000 万行，请改用原始采样时间戳导出归档代表点".into());
+        }
         let file = std::fs::File::create_new(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 "文件已存在，请另选文件名".to_owned()
@@ -1035,7 +1064,7 @@ impl Recording {
         let mut gaps = self.breaks.iter().peekable();
         let mut skipped = 0u64;
         let mut write = |t: f64, digits: usize, cells: &[String]| -> Result<(), String> {
-            if mode == "raw" {
+            if matches!(mode, "raw" | "原始采样时间戳") {
                 while gaps.peek().is_some_and(|(time, _)| *time <= t) {
                     let gap = gaps.next().unwrap().1;
                     if rows > 0 {
@@ -1053,13 +1082,23 @@ impl Recording {
         };
         let mut cells = vec![String::new(); times.len()];
         let mut cursors = vec![0; times.len()];
-        if matches!(mode, "resample" | "等间隔重采样 (Ozone)") && hz.is_finite() && hz > 0.0 {
+        if resample {
             let f = hz.max(1.0);
             let n = if hz >= 1.0 {
                 base.len()
             } else {
                 (base[base.len() - 1] - base[0]) as usize + 1
             };
+            let digits = if f <= 2000.0 { 6 } else { 7 };
+            for k in (1..=prefix).rev() {
+                let t = base[0] - k as f64 / f;
+                for (i, c) in self.channels.iter().enumerate() {
+                    let j = times[i].partition_point(|&ts| ts <= t);
+                    let value = j.checked_sub(1).map(|idx| c.y[idx]).or_else(|| c.archive.before(t));
+                    cells[i] = value.map(|v| csv_num(v, precision)).unwrap_or_default();
+                }
+                write(t, digits, &cells)?;
+            }
             for k in 0..n {
                 let t = if k + 1 == n && hz >= 1.0 {
                     base[n - 1]
@@ -1079,7 +1118,7 @@ impl Recording {
                         cells[i] = csv_num(self.channels[i].y[*j], precision);
                     }
                 }
-                write(t, if f <= 2000.0 { 6 } else { 7 }, &cells)?;
+                write(t, digits, &cells)?;
             }
         } else {
             // Merge archived bucket tails first, then the union of exact channel timestamps.
@@ -1248,17 +1287,27 @@ impl Recording {
         let Some(stream) = self.stream.as_ref() else {
             return "{}".into();
         };
-        let addrs: Vec<u32> = serde_json::from_str(addrs_json).unwrap_or_default();
+        // Legacy clients send bare addresses for 32-bit registers.
+        let addrs: Vec<serde_json::Value> = serde_json::from_str(addrs_json).unwrap_or_default();
         let mut out = serde_json::Map::new();
         let mut seen = std::collections::HashSet::new();
-        for addr in addrs.into_iter().take(512) {
-            if !seen.insert(addr) {
+        for reg in addrs.into_iter().take(512) {
+            let Ok((addr, bits)) = (if reg.is_array() {
+                serde_json::from_value::<(u32, u32)>(reg)
+            } else {
+                serde_json::from_value::<u32>(reg).map(|addr| (addr, 32))
+            }) else {
+                continue;
+            };
+            if !matches!(bits, 8 | 16 | 32) || !addr.is_multiple_of(bits / 8) || !seen.insert(addr) {
                 continue;
             }
-            if let Ok(bytes) = stream.read_mem(addr, 4) {
-                if bytes.len() == 4 {
-                    let val = u32::from_le_bytes(bytes.try_into().unwrap());
-                    out.insert(addr.to_string(), serde_json::json!(val));
+            let width = (bits / 8) as usize;
+            if let Ok(bytes) = stream.read_mem(addr, width) {
+                if bytes.len() == width {
+                    let mut raw = [0u8; 4];
+                    raw[..width].copy_from_slice(&bytes);
+                    out.insert(addr.to_string(), serde_json::json!(u32::from_le_bytes(raw)));
                 }
             }
         }
@@ -2241,6 +2290,23 @@ impl Recording {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn svd_write_width_and_alignment() {
+        for (addr, bits, value, expected) in [
+            (u32::MAX, 8, 255, vec![255]),
+            (u32::MAX - 1, 16, 0x1234, vec![0x34, 0x12]),
+            (u32::MAX - 3, 32, u32::MAX, vec![255; 4]),
+        ] {
+            assert_eq!(super::svd_write_bytes(addr, value, bits).unwrap(), expected);
+        }
+        for (addr, value, bits) in [
+            (1, 0, 16), (2, 0, 32), (u32::MAX, 0, 32), (0, 256, 8),
+            (0, 65536, 16), (0, 0, 0), (0, 0, 24), (0, 0, 64),
+        ] {
+            assert!(super::svd_write_bytes(addr, value, bits).is_err());
+        }
+    }
+
     use super::*;
 
     fn assert_disconnect_finished(rec: &mut Recording) {
@@ -2490,6 +2556,27 @@ mod tests {
         r.disconnect_in_place();
         assert!(r.names().is_empty());
         assert_eq!(r.rtt_count, 0);
+    }
+
+    #[test]
+    fn csv_gui_raw_keeps_index_gaps_and_resample_includes_archive() {
+        let rec = Recording::read(&b"Index,Time,A\n0,0,1\n4,1,2"[..]).unwrap();
+        let raw = export_csv(&rec, "原始采样时间戳", 9);
+        assert_eq!(raw, export_csv(&rec, "raw", 9));
+        assert!(raw.contains("4,1.000000,2"));
+        let mut rec = Recording::default();
+        let mut channel = Channel {
+            name: "A".into(),
+            t_own: (0..1026).map(f64::from).collect(),
+            y: (0..1026).map(f64::from).collect(),
+            ..Default::default()
+        };
+        channel.trim(&[], 1024., true);
+        rec.channels.push(channel);
+        let csv = export_csv(&rec, "等间隔重采样 (Ozone)", 9);
+        assert_eq!(csv.lines().count(), 1027);
+        assert_eq!(csv.lines().nth(1), Some("0,0.000000,0"));
+        assert_eq!(csv.lines().last(), Some("1025,1025.000000,1025"));
     }
 
     #[test]
@@ -3568,4 +3655,41 @@ fn bench_5m_lossless_l2_performance() {
         "OLD_1S_ZOOM_10CH_RAW_MS={:.3} (bounds={b10_zoom:.3} + pts={p10_zoom:.3}, verts={v10_zoom})",
         b10_zoom + p10_zoom
     );
+}
+
+#[test]
+fn demo_watch_boundaries_and_repeated_reconnects() {
+    use serde_json::json;
+    let plan = |n: usize| {
+        let watch: Vec<_> = (0..n).step_by(64).map(|i| json!({
+            "name":format!("A{i}"), "manual":true, "addr":0x20000000 + 4*i,
+            "dtype":"f32", "count":(n-i).min(64)
+        })).collect();
+        json!({"profile":{"target":{"device":"STM32F407IG"},"watch":watch},"symbols":[]}).to_string()
+    };
+    let mut rec = Recording::default();
+    let small = plan(1);
+    rec.connect_in_place("demo", &small, 2000, 1., true, false).unwrap();
+    for n in [1, 16, 63, 64, 65, 80, 256, 480, 1024] {
+        assert_eq!(rec.update_live_watches(&plan(n)).unwrap().len(), n);
+    }
+    assert!(rec.update_live_watches(&plan(1025)).is_err());
+    assert_eq!(rec.names().len(), 1024);
+    let mut invalid: serde_json::Value = serde_json::from_str(&small).unwrap();
+    for n in [65, u64::MAX] {
+        invalid["profile"]["watch"][0]["count"] = json!(n);
+        assert!(rec.update_live_watches(&invalid.to_string()).is_err());
+    }
+    rec.disconnect_in_place();
+    let plans: Vec<_> = (0..=10).map(plan).collect();
+    for _ in 0..100 {
+        rec.connect_in_place("demo", &small, 2000, 1., true, false).unwrap();
+        rec.run(true);
+        for (i, plan) in plans.iter().enumerate() {
+            assert_eq!(rec.update_live_watches(plan).unwrap().len(), i);
+        }
+        rec.run(false);
+        rec.disconnect_in_place();
+        assert!(rec.names().is_empty() && !rec.live());
+    }
 }

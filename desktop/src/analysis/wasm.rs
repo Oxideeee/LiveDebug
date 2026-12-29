@@ -23,6 +23,7 @@ pub(super) struct Worker {
     pub error: Option<String>,
     pub elapsed_ns: u128,
     pub calls: u64,
+    reset_pending: bool,
 }
 
 impl Worker {
@@ -86,6 +87,7 @@ impl Worker {
             error: None,
             elapsed_ns: 0,
             calls: 0,
+            reset_pending: false,
         })
     }
 
@@ -94,6 +96,8 @@ impl Worker {
     }
 
     pub fn step(&mut self, t: f64, dt: f64, frame: &mut [f64]) {
+        // A derivative can be undefined on the first frame of a new segment.
+        self.reset_pending |= dt <= 0.;
         let inputs: Vec<_> = self.inputs.iter().map(|&i| frame[i]).collect();
         for &(index, _) in &self.outputs {
             frame[index] = f64::NAN
@@ -108,6 +112,11 @@ impl Worker {
         // The live pump defers draining its queue until startup has completed.
         // A replay worker may already be processing its first frame.
         let timeout = if self.starting() { 600 } else { 10 };
+        let dt = if std::mem::take(&mut self.reset_pending) {
+            0.
+        } else {
+            dt
+        };
         let begin = std::time::Instant::now();
         let result = self
             .send

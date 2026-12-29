@@ -113,7 +113,6 @@ fn execute(
             }
             let old = decode(&c.dtype, &read(c.addr, c.bytes.len())?)?;
             let new = decode(&c.dtype, &c.bytes)?;
-            item["previous"] = json!(old);
             item["requested"] = json!(new);
             item["addr"] = json!(c.addr);
             if (new - old).abs() > c.max_delta {
@@ -123,6 +122,9 @@ fn execute(
                 return Err("已取消".into());
             }
             write(c.addr, c.bytes.clone())?;
+            // A rejected request must not replace the last rollback point.
+            item["previous"] = json!(old);
+            item["written"] = json!(true);
             let back = read(c.addr, c.bytes.len())?;
             item["actual"] = json!(decode(&c.dtype, &back)?);
             if back != c.bytes {
@@ -266,7 +268,9 @@ mod tests {
             )
         };
         assert_eq!(run(1.)["items"][0]["error"], "读回不一致");
-        assert_eq!(run(6.)["items"][0]["error"], "超过单次变化限制");
+        let denied = run(6.);
+        assert_eq!(denied["items"][0]["error"], "超过单次变化限制");
+        assert!(denied["items"][0]["previous"].is_null());
         flag.store(true, Ordering::Release);
         assert_eq!(run(1.)["items"][0]["error"], "已取消");
         assert_eq!(writes.get(), 1);

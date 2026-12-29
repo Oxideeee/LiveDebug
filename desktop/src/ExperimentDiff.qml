@@ -84,6 +84,8 @@ QtObject {
         report.period = dt;
         if (gap || e.gaps || b.gaps)
             return fail("记录有断点，未计算频谱与频响");
+        if (Math.abs(periods[0] - periods[1]) > 1e-6 * dt)
+            return fail("采样周期不同，仅显示对齐波形，避免降采样混叠造成错误频谱");
         if (output[0].length < 16)
             return fail("共同样本不足 16 点");
         const n = 2 ** Math.floor(Math.log2(output[0].length));

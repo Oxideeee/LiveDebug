@@ -22,6 +22,7 @@ Item {
     property int index: 0
     property int tick: 0
     property real fraction: 0
+    function storeCamera() {}
     function updatePose(objects) { poseEdits = objects }
 
     PoseDialog { id: editor; projectWindow: host; workspaceStage: host }
@@ -35,6 +36,22 @@ Item {
             editor.objects = []
             editor.slot = 0
             view.poseSlot = 0
+        }
+        function test_removeFollowAndLegacyModes() {
+            host.updatePose([{}, {mode:"旋转矩阵 (9 个 f32)"}, {mode:"4×4 齐次矩阵 HTM (16 个 f32)",trail:"0"}, {}])
+            const remove = findChild(view.drawer,"removePoseObject")
+            const mode = findChild(view.drawer,"poseMode")
+            view.viewport.follow = 2
+            view.viewport.rotateWith = true
+            remove.clicked()
+            compare(view.viewport.follow, 1)
+            compare(mode.currentIndex, 4)
+            view.poseSlot = 1
+            compare(mode.currentIndex, 5)
+            compare(view.viewport.bindings[1].trail, 0)
+            remove.clicked()
+            compare(view.viewport.follow, -1)
+            verify(!view.viewport.rotateWith)
         }
         function test_thirtiethObject() {
             const dialogAdd = findChild(editor.contentItem, "addPoseObject")

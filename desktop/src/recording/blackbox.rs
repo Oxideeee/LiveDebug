@@ -59,7 +59,7 @@ fn save(dir: &Path, job: Job) -> io::Result<()> {
         let samples: Vec<_> = longest.map(|i| (times[i], c.y[i])).collect();
         let fft = spectrum(&samples, &Value::Null, &mut planner);
         columns.push(json!({"name":c.name,"times":times,"values":c.y,"fft":fft,
-            "fft_from":samples.first().map(|p|p.0),"fft_to":samples.last().map(|p|p.0)}));
+            "fft_from":fft.as_ref().map(|v| &v["from"]),"fft_to":samples.last().map(|p|p.0)}));
     }
     fs::create_dir_all(dir)?;
     let stamp = SystemTime::now()
@@ -120,6 +120,11 @@ fn list(dir: &Path) -> io::Result<Vec<Value>> {
 }
 
 impl Recording {
+    pub(super) fn clear_blackbox_context(&mut self) {
+        self.blackbox.last = None;
+        self.blackbox.fault = Value::Null;
+    }
+
     pub(super) fn blackbox_tick(&mut self) {
         let Some(writer) = &self.blackbox.writer else {
             return;

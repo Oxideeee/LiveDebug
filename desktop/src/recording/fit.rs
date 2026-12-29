@@ -748,6 +748,9 @@ pub fn fit_xy(ts: &[f64], ys: &[f64], req: &Value) -> Value {
             let f_nyq = 0.5 / dt_med.max(1e-6);
             let f_lo = (0.05 / span).max(1e-4);
             let f_hi = (f0 * 2.5 + 1.0).max((f_nyq * 1.15).min((f0 * 3.0).max(f0 + 25.0)));
+            if !fix_freq && (!f_hi.is_finite() || f_lo > f_hi) {
+                return json!({"ok":false,"error":"拟合频率与采样区间不匹配，请延长区间或调整初始频率"});
+            }
             for &(_, a_s, b_s, f_s, p_s, c_s) in seeds.iter().take(3) {
                 if fix_freq {
                     let (popt, sse_c) = bounded_lm(
@@ -1434,6 +1437,16 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_damped_fit_rejects_empty_frequency_range() {
+        let result = fit_xy(
+            &[0., 0.00025, 0.0005, 0.00075, 0.001],
+            &[0., 1., 0., -1., 0.],
+            &json!({"method":"damped_sine","freq_hz":1,"fix_freq":false}),
+        );
+        assert_eq!(result["ok"], false);
+    }
 
     #[test]
     fn fits_all_eight_models_accurately() {

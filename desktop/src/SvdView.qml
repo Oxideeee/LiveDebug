@@ -91,6 +91,9 @@ ColumnLayout {
             ? "[" + field.bit_offset + "]"
             : "[" + (field.bit_offset + field.bit_width - 1) + ":" + field.bit_offset + "]"
     }
+    function readHasSideEffects(reg) {
+        return !!reg.read_action || (reg.fields || []).some(f => !!f.read_action)
+    }
     function isWriteOnly(reg) {
         return reg.access === "WO" || reg.access === "WO1"
     }
@@ -101,35 +104,53 @@ ColumnLayout {
         return total
     }
     function parseWriteVal(txt) {
-        const s = String(txt || "").trim().replace(/_/g, "")
-        if (!s) return NaN
-        if (/^0x/i.test(s)) return parseInt(s, 16)
-        if (/^0b/i.test(s)) return parseInt(s.slice(2), 2)
-        return parseInt(s, 10)
+        if (typeof txt !== "string") return NaN
+        const s = txt.trim()
+        if (!/^(?:0x[0-9a-f](?:_?[0-9a-f])*|0b[01](?:_?[01])*|[0-9](?:_?[0-9])*)$/i.test(s))
+            return NaN
+        return Number(s.replace(/_/g, ""))
+    }
+    function fits(v, bits) {
+        return Number.isInteger(v) && v >= 0 && v < Math.pow(2, bits)
+    }
+    function canWriteRegister(reg) {
+        return hardwareConnected && !demoMode && !loading
+            && ["RW", "RW1", "WO", "WO1"].includes(reg.access)
+            && [8, 16, 32].includes(reg.size_bits)
+            && fits(reg.addr, 32) && reg.addr % (reg.size_bits / 8) === 0
+    }
+    function canWriteField(reg, field) {
+        return canWriteRegister(reg) && !isWriteOnly(reg) && !reg.read_action
+            && !reg.modified_write_values && !field.read_action && !field.modified_write_values
+            && !(reg.fields || []).some(f => isWriteOnly(f) || f.read_action || f.modified_write_values)
+            && (field.access === "RW" || field.access === "RW1")
+            && Number.isInteger(field.bit_offset) && field.bit_offset >= 0
+            && Number.isInteger(field.bit_width) && field.bit_width > 0
+            && field.bit_offset + field.bit_width <= reg.size_bits
+            && fits(regValues[String(reg.addr)], reg.size_bits)
+    }
+    function rejectWrite(reason) {
+        statusMsg = reason
+        activity("SVD · " + reason, "error")
     }
     function commitRegisterWrite(reg, text) {
+        if (!canWriteRegister(reg)) return rejectWrite("寄存器不可写，或地址、位宽无效")
         const v = parseWriteVal(text)
-        if (!isFinite(v) || v < 0 || v > 0xFFFFFFFF) {
-            statusMsg = "无效写入值: " + text
-            activity("SVD · " + statusMsg, "error")
-            return
-        }
-        const err = backend.writeSvdRegister(reg.addr, v >>> 0)
+        if (!fits(v, reg.size_bits)) return rejectWrite("无效或超宽的写入值: " + text)
+        const err = backend.writeSvdRegister(reg.addr, v, reg.size_bits)
         statusMsg = err ? ("写入失败 · " + err) : ("已写入 " + reg.name + " = " + formatHex(v >>> 0, reg.size_bits))
         activity("SVD · " + statusMsg, err ? "error" : "ok")
         if (!err) refreshRegisters()
     }
     function commitFieldWrite(reg, field, text) {
+        if (!canWriteField(reg, field))
+            return rejectWrite("无法安全修改位域，请检查访问权限、副作用、位范围和原值")
         const v = parseWriteVal(text)
-        if (!isFinite(v) || v < 0) {
-            statusMsg = "无效位域值: " + text
-            activity("SVD · " + statusMsg, "error")
-            return
-        }
-        const cur = Number(regValues[String(reg.addr)] || 0) >>> 0
-        const mask = field.bit_width >= 32 ? 0xFFFFFFFF : (((1 << field.bit_width) - 1) >>> 0)
-        const nextVal = ((cur & (~((mask << field.bit_offset) >>> 0))) | (((v & mask) << field.bit_offset) >>> 0)) >>> 0
-        const err = backend.writeSvdRegister(reg.addr, nextVal)
+        if (!fits(v, field.bit_width)) return rejectWrite("无效或超宽的位域值: " + text)
+        const cur = regValues[String(reg.addr)]
+        const mask = (Math.pow(2, field.bit_width) - 1) << field.bit_offset
+        const nextVal = ((cur & ~mask) | (v << field.bit_offset)) >>> 0
+        const err = backend.writeSvdRegister(reg.addr, nextVal, reg.size_bits)
         statusMsg = err ? ("写入位域失败 · " + err) : ("已写入 " + reg.name + "." + field.name + " = " + v)
         activity("SVD · " + statusMsg, err ? "error" : "ok")
         if (!err) refreshRegisters()
@@ -166,6 +187,8 @@ ColumnLayout {
         requestLoad(svdPath, useMock)
     }
     readonly property bool liveReadable: demoMode || hardwareConnected
+    onHardwareConnectedChanged: regValues = ({})
+    onDemoModeChanged: regValues = ({})
     onLiveReadableChanged: {
         if (liveReadable && device) refreshRegisters()
         else if (!liveReadable) autoRefresh = false
@@ -175,23 +198,32 @@ ColumnLayout {
         const cur = currentPeripheral
         if (!cur) return
         const addrs = []
+        // Do not read aliases with conflicting widths or bypass a read side effect.
+        const widths = new Map()
+        const blocked = new Set()
         for (const reg of cur.registers) {
+            if ((widths.has(reg.addr) && widths.get(reg.addr) !== reg.size_bits) ||
+                    (readHasSideEffects(reg) && !includeSideEffects)) blocked.add(reg.addr)
+            widths.set(reg.addr, reg.size_bits)
+        }
+        for (const reg of cur.registers) {
+            if (blocked.has(reg.addr)) continue
             if (isWriteOnly(reg)) continue
-            if (reg.read_action && !includeSideEffects) continue
-            addrs.push(reg.addr)
+            if (readHasSideEffects(reg) && !includeSideEffects) continue
+            if ([8,16,32].includes(reg.size_bits) && fits(reg.addr, 32)) addrs.push([reg.addr, reg.size_bits])
         }
         const raw = JSON.parse(backend.readSvdRegisters(JSON.stringify(addrs)))
-        const next = Object.assign({}, regValues)
+        const next = {}
         const prev = Object.assign({}, regValues)
         let readOk = 0
         for (const reg of cur.registers) {
             if (isWriteOnly(reg)) continue
-            if (reg.read_action && !includeSideEffects) {
+            if (readHasSideEffects(reg) && !includeSideEffects) {
                 delete next[String(reg.addr)]
                 continue
             }
             const k = String(reg.addr)
-            if (raw[k] !== undefined) {
+            if (!blocked.has(reg.addr) && raw[k] !== undefined) {
                 next[k] = raw[k]
                 ++readOk
             }
@@ -473,8 +505,8 @@ ColumnLayout {
                         readonly property bool hasVal: view.regValues[addrKey] !== undefined
                         readonly property var regVal: view.regValues[addrKey]
                         readonly property bool changed: isReg && hasVal && view.prevValues[addrKey] !== undefined && view.prevValues[addrKey] !== regVal
-                        readonly property bool skippedSide: isReg && !!reg.read_action && !view.includeSideEffects
-                        readonly property bool writable: view.hardwareConnected && (isReg ? reg.access !== "RO" : field.access !== "RO")
+                        readonly property bool skippedSide: isReg && view.readHasSideEffects(reg) && !view.includeSideEffects
+                        readonly property bool writable: isReg ? view.canWriteRegister(reg) : view.canWriteField(reg, field)
                         property bool editing: false
 
                         width: regList.width

@@ -392,6 +392,73 @@ mod tests {
         assert_eq!(&e.values()[1..3], &[0., 40.]);
     }
     #[test]
+    fn rolling_std_preserves_small_changes_on_large_offsets() {
+        let mut e = engine(&["std(A,2)"]);
+        for (t, offset, expected) in [(0., 0., 0.), (1., 1., 0.5), (2., 4., 1.5), (5., 7., 0.)] {
+            e.step(t, &[1e8 + offset], false);
+            assert_eq!(e.values(), &[expected]);
+        }
+        e.step(6., &[0.], true);
+        assert_eq!(e.values(), &[0.]);
+        let mut e = engine(&["std(A,3)"]);
+        for (i, x) in [1e9, 1., 2., 3.].into_iter().enumerate() {
+            e.step(i as f64, &[x], false);
+        }
+        assert_eq!(e.values(), &[(2_f64 / 3.).sqrt()]);
+        let mut e = engine(&["std(A,3)"]);
+        for i in 0..10 {
+            e.step(i as f64, &[1e8 + i as f64], false);
+            if i >= 2 {
+                assert_eq!(e.values(), &[(2_f64 / 3.).sqrt()]);
+            }
+        }
+    }
+
+    #[test]
+    fn derivative_gap_defers_worker_reset_until_valid_input() {
+        // Minimal WASM counter: ld_step increments the f64 at output address 8.
+        let wasm = concat!(
+            "0061736d01000000010d036000017f60000060027c7c00030504000001020503",
+            "010001074106066d656d6f72790200086c645f696e7075740000096c645f7061",
+            "72616d730000096c645f6f75747075740001076c645f696e69740002076c645f",
+            "7374657000030a2504040041000b040041080b02000b1600410841082b030044",
+            "000000000000f03fa03903000b",
+        );
+        check_derivative_gap(json!({"inputs":["A"],"outputs":["value"],"wasm":wasm}));
+    }
+
+    #[test]
+    #[ignore = "requires system CPython and bubblewrap"]
+    fn derivative_gap_resets_python_worker() {
+        check_derivative_gap(json!({
+            "language":"python","params":{},"inputs":["A"],"outputs":["value"],
+            "code":"def step(x,t,dt):\n    state['n']=state.get('n',0)+1\n    return state['n']"
+        }));
+    }
+
+    fn check_derivative_gap(spec: Value) {
+        let config = json!({
+            "math":[{"name":"d","expr":"diff(A)","inputs":["raw"]},
+                    {"name":"count","algorithm":"counter","inputs":["d"],"output":"value"}],
+            "algorithms":{"counter":spec}
+        });
+        let mut e = Engine::new(&config, &["raw".into()]).unwrap();
+        for t in 0..6 {
+            e.step(t as f64, &[t as f64], t == 3);
+            if t % 3 == 0 {
+                assert!(e.values().iter().all(|v| v.is_nan()));
+            } else {
+                assert_eq!(
+                    e.values(),
+                    &[1., (t % 3) as f64],
+                    "{}",
+                    e.algorithm_errors()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rolling_windows_delay_and_complementary_filters() {
         let mut e = engine(&[
             "mean(A,1)",

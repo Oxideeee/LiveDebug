@@ -216,7 +216,7 @@ Item {
                     required property int index
                     height:26
                     textFormat: Text.PlainText
-                    text: root.waveNames[modelData.id]+"   "+modelData.count+" 点   主峰 "+
+                    text: root.waveNames[modelData.id]+(modelData.requested > modelData.count ? "   最近 " : "   ")+modelData.count+" 点   主峰 "+
                         modelData.dominant[0].toPrecision(6)+" Hz   "+modelData.dominant[1].toPrecision(6)+(useDb.checked?" dB":"")+
                         "   峰值频率 (Hz)  "+modelData.peaks.map(p=>Number(p[0].toPrecision(5))).join(" · ")
                     color: fft.paletteLines[index%5]
@@ -318,7 +318,7 @@ Item {
                     PillButton {
                         compact: true; variant: "primary"; text: "+ 添加变量"
                         onClicked: symbolPalette.openForPick("添加 FFT 分析变量", (row, dtype) => {
-                            root.ensureSampledWatch(row, dtype)
+                            if (root.ensureSampledWatch(row, dtype)) return
                             const wn = row.watch_name || row.name
                             if (!body.selected.includes(wn)) view.updateFft({vars: body.selected.concat([wn])})
                         })
@@ -385,6 +385,7 @@ Item {
                     Layout.fillWidth: true; spacing: 6
                     Label { Layout.preferredWidth: 56; text: "分析窗"; color: Theme.muted; font.pixelSize: 12 }
                     ThemedSpinBox {
+                        controlled: true
                         Layout.fillWidth: true; from: 0.2; to: 60; stepSize: 0.5; decimals: 2; suffix: " s"
                         value: Number(view.fftConfig.win_secs || 2)
                         onValueEdited: v => view.updateFft({win_secs: v})

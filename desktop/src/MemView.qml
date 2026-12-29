@@ -38,7 +38,7 @@ ColumnLayout {
     }
     function parseAddr(txt) {
         const s = String(txt || "").trim().replace(/_/g, "")
-        if (!s) return NaN
+        if (!/^(0x[0-9a-f]+|[0-9]+)$/i.test(s)) return NaN
         const v = /^0x/i.test(s) ? parseInt(s, 16) : parseInt(s, 10)
         return isFinite(v) && v >= 0 && v <= 0xFFFFFFFF ? (v >>> 0) : NaN
     }
@@ -78,15 +78,32 @@ ColumnLayout {
         if (liveReadable) refreshMemory()
         else { autoRefresh = false; refreshMemory() }
     }
+    function clearPage() {
+        editingCell = false
+        selRow = -1
+        selCol = -1
+        rows = []
+        lastRawHex = ""
+        changedCount = 0
+    }
+    onBaseAddrChanged: clearPage()
+    onPageSizeChanged: clearPage()
+    onUnitBytesChanged: clearPage()
     function refreshMemory() {
         if (!liveReadable) {
-            rows = []
-            changedCount = 0
+            clearPage()
             statusText = "离线浏览模式（连接模拟或真机探针后可读取内存页）"
             return
         }
+        if (!Number.isInteger(baseAddr) || baseAddr < 0 || baseAddr + pageSize > 0x100000000) {
+            clearPage()
+            statusText = "内存页超出 32 位地址范围"
+            return
+        }
         const res = JSON.parse(backend.readMemoryPage(baseAddr, pageSize, unitBytes, lastRawHex))
-        if (!res.ok) {
+        if (!res.ok || res.base_addr !== baseAddr || res.unit_bytes !== unitBytes ||
+                res.page_size !== pageSize) {
+            clearPage()
             statusText = res.error || "读取失败"
             return
         }
@@ -109,15 +126,20 @@ ColumnLayout {
         return !msg.startsWith("导出失败")
     }
     function writeCellValue(rowIdx, colIdx, text) {
+        if (!liveReadable || !rows[rowIdx]?.cells?.[colIdx] ||
+                baseAddr + rowIdx * 16 + (colIdx + 1) * unitBytes > 0x100000000) {
+            statusText = "请先重新读取当前内存页"
+            return
+        }
         const clean = text.trim().replace(/^0x/i, "").replace(/\s+/g, "")
-        if (!/^[0-9a-fA-F]+$/.test(clean)) {
+        if (clean.length > unitBytes * 2 || !/^[0-9a-fA-F]+$/.test(clean)) {
             statusText = "无效十六进制: " + text
             activity("内存 · " + statusText, "error")
             return
         }
         const cellAddr = (baseAddr + rowIdx * 16 + colIdx * unitBytes) >>> 0
         // Convert little-endian word hex (e.g. 1234 -> 34 12 for 16-bit) or direct byte for 8-bit
-        const padded = clean.padStart(unitBytes * 2, "0").slice(-unitBytes * 2)
+        const padded = clean.padStart(unitBytes * 2, "0")
         const bytes = []
         for (let i = padded.length - 2; i >= 0; i -= 2) bytes.push(padded.slice(i, i + 2))
         const err = backend.writeMemoryBytes(cellAddr, bytes.join(" "))
@@ -211,7 +233,8 @@ ColumnLayout {
         PillButton {
             compact: true
             text: "下页 ▶"
-            onClicked: view.jumpTo((view.baseAddr + view.pageSize) >>> 0, "")
+            enabled: view.baseAddr + view.pageSize <= 0xFFFFFFFF
+            onClicked: view.jumpTo(view.baseAddr + view.pageSize, "")
         }
         Item { Layout.fillWidth: true }
         ThemedCheckBox {
