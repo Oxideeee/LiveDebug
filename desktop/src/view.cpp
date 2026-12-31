@@ -590,9 +590,12 @@ public:
             result.append(x);
         return result;
     }
-    Q_INVOKABLE QVariantList trailSamples(int channel, double from, double to) const {
+    Q_INVOKABLE QVariantList trailPath(int x, int y, int z, double from, double to, double scale, int objects) const {
+        const std::int32_t axes[] = {x, y, z};
+        const auto path = data.trail_path(rust::Slice<const std::int32_t>(axes, 3), from, to, scale, objects);
         QVariantList result;
-        for (double f : data.trail_samples(channel,from,to)) result.append(f);
+        result.reserve(path.size());
+        for (double value : path) result.append(value);
         return result;
     }
     Q_INVOKABLE void retainTrail(double seconds) { data.retain_trail(seconds); }

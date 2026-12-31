@@ -18,6 +18,7 @@ Item {
 
     Canvas {
         id: scene
+        antialiasing: true
         visible: body.pose
         anchors.fill: parent
         property int drawn: 0
@@ -231,6 +232,7 @@ Item {
             }
             models3d.beginFrame(root.recording,root.meshRevision)
             const pathPoints=[]
+            const trailCount=bindings.filter(b=>b.trail>0 && (b.mode==="m4" || b.pos.some(id=>id>=0))).length
             let count=0
             for (let j=0;j<bindings.length;j++) {
                 const binding=bindings[j]
@@ -244,17 +246,16 @@ Item {
                     const seconds=binding.trail
                     const tSpan=Math.max(1e-12,root.recording.duration())
                     const start=Math.max(-root.recording.start()/tSpan,root.fraction-seconds/tSpan)
-                    const samples=new Set()
-                    for (const id of axes) if (id>=0)
-                        for (const f of root.recording.trailSamples(id,start,root.fraction)) samples.add(f)
-                    const times=Array.from(samples).sort((a,b)=>a-b)
+                    const path=root.recording.trailPath(axes[0],axes[1],axes[2],start,root.fraction,scale,trailCount)
                     let started=false
                     ctx.beginPath()
                     ctx.strokeStyle=obj.trail_color || baseCol
                     ctx.lineWidth=1.5
-                    for (const f of times) {
-                        const v=axes.map(id=>id>=0 ? root.recording.at(id,f) : 0)
-                        if (!v.every(isFinite)) continue
+                    ctx.lineJoin="round"
+                    for (let i=0;i<path.length;i+=4) {
+                        const f=path[i]
+                        if (!isFinite(f)) { started=false; continue }
+                        const v=[path[i+1],path[i+2],path[i+3]]
                         const pt=projectWorld(v[0],v[1],v[2])
                         if (f>=0) pathPoints.push({x:pt[0],y:pt[1],f,t:root.recording.start()+tSpan*f,v,index:j})
                         if (!started) { ctx.moveTo(pt[0],pt[1]); started=true }

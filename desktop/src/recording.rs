@@ -20,6 +20,7 @@ impl Recording {
 mod tuning;
 pub(crate) mod spectrum;
 mod xy;
+mod trail;
 use crate::ffi::Point;
 
 #[derive(Default)]
@@ -1162,46 +1163,6 @@ impl Recording {
         if seconds.is_finite() {
             self.trail_history = self.trail_history.max(seconds.clamp(0., 60.));
         }
-    }
-    // Preserve actual timestamps for picking, bounding work even on long recordings.
-    pub fn trail_samples(&self, index: usize, from: f64, to: f64) -> Vec<f64> {
-        let Some(c) = self.channel(index) else {
-            return vec![];
-        };
-        let span = self.duration();
-        if span <= 0. || !from.is_finite() || !to.is_finite() || from > to {
-            return vec![];
-        }
-        let left = self.start + span * from;
-        let right = self.start + span * to.min(1.);
-        let ts = c.times(&self.shared_t);
-        let a = ts.partition_point(|&t| t < left);
-        let b = ts.partition_point(|&t| t <= right);
-        // Archived bins retain original first/last and extrema timestamps.
-        let archived = if left <= c.archive.end() {
-            c.archive.vertices(left, right).0
-        } else {
-            Vec::new()
-        };
-        let len = archived.len() + b.saturating_sub(a);
-        let count = len.min(241);
-        (0..count)
-            .map(|i| {
-                let j = i * (len - 1) / (count - 1).max(1);
-                let t = if j < archived.len() {
-                    archived[j]
-                } else {
-                    ts[a + j - archived.len()]
-                };
-                let f = (t - self.start) / span;
-                // A round trip through the cursor must not select the preceding sample.
-                if self.start + span * f < t {
-                    f.next_up()
-                } else {
-                    f
-                }
-            })
-            .collect()
     }
     pub fn at(&self, index: usize, fraction: f64) -> f64 {
         let Some(c) = self.channel(index) else {
@@ -2810,17 +2771,17 @@ fn trail_samples_use_original_times_and_keep_endpoints() {
     r.start = 10.;
     r.end = 20.;
     r.channels[0].set_owned_samples(vec![10., 10.1, 11.4, 13., 20.], vec![0., 1., 2., 3., 4.]);
-    let samples = r.trail_samples(0, 0.005, 0.3);
+    let samples = r.trail_samples(0, 12288, 0.005, 0.3);
     assert_eq!(
         samples.iter().map(|&f| r.at(0, f)).collect::<Vec<_>>(),
         vec![1., 2., 3.]
     );
-    assert!(r.trail_samples(0, 0.4, 0.5).is_empty());
+    assert!(r.trail_samples(0, 12288, 0.4, 0.5).is_empty());
     let t: Vec<f64> = (0..=1000).map(|i| 10. + i as f64 / 100.).collect();
     r.channels[0].set_owned_samples(t.clone(), t);
-    let points = r.trail_samples(0, 0., 1.);
-    assert_eq!(points.len(), 241);
-    assert_eq!((points[0], points[240]), (0., 1.));
+    let points = r.trail_samples(0, 12288, 0., 1.);
+    assert_eq!(points.len(), 1001);
+    assert_eq!((points[0], points[1000]), (0., 1.));
 }
 
 #[test]
@@ -2830,14 +2791,14 @@ fn trail_crosses_archive_boundary_without_future_values() {
     let t: Vec<f64> = (0..=2000).map(|i| i as f64 / 1000.).collect();
     r.channels[0].set_owned_samples(t.clone(), t);
     r.channels[0].trim(&r.shared_t, 1.2, true);
-    let points = r.trail_samples(0, 0.58, 0.62);
+    let points = r.trail_samples(0, 12288, 0.58, 0.62);
     assert!(points.len() > 40);
     assert!(points[0] < 0.6 && points.last().unwrap() > &0.6);
     for f in points {
         assert!((0.58..=0.62).contains(&f));
         assert!((r.at(0, f) - 2. * f).abs() < 1e-10);
     }
-    assert!(r.trail_samples(0, 0.7, 0.7).len() <= 1);
+    assert!(r.trail_samples(0, 12288, 0.7, 0.7).len() <= 1);
 }
 
 #[test]

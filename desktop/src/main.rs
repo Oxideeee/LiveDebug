@@ -138,7 +138,7 @@ mod ffi {
         fn spectra(&self, a: f64, b: f64, request: &str) -> String;
         fn fit_interval(&self, channel: usize, a: f64, b: f64, request: &str) -> String;
         fn interval(&self, channel: usize, a: f64, b: f64, style: &str) -> Vec<f64>;
-        fn trail_samples(&self, index: usize, from: f64, to: f64) -> Vec<f64>;
+        fn trail_path(&self, axes: &[i32], from: f64, to: f64, scale: f64, objects: usize) -> Vec<f64>;
         fn at(&self, index: usize, fraction: f64) -> f64;
         fn rate(&self) -> f64;
         fn live(&self) -> bool;
