@@ -37,13 +37,13 @@ def replay(executable, root, count, shape):
     print(shape, count, "OK", flush=True)
 
 
-def fast_trail(executable, root):
+def fast_trail(executable, root, seconds=1):
     # A stride of 20 collapses all 240 turns onto a single ray.
     project = root / "spiral.livedebug"
     csv = root / "spiral.csv"
     watches = [dict(name=n, addr=0x20000000+i*4, size=4, dtype="f32",
                     count=1, manual=True, visible=True) for i, n in enumerate(["x", "z"])]
-    obj = dict(model="球", px="x", pz="z", size="0.1", trail="1")
+    obj = dict(model="球", px="x", pz="z", size="0.1", trail=str(seconds))
     project.write_text(json.dumps(dict(
         name="spiral", target=dict(device="STM32F407IG", elf=""), watch=watches,
         windows=[dict(kind="pose", win_id="pose-1", snap_zone="full", active=True,
@@ -53,7 +53,7 @@ def fast_trail(executable, root):
         for i in range(4801):
             angle = (i % 20) * math.tau / 20
             radius = 0.5 + i / 4800
-            print(i, i / 4800, radius * math.cos(angle), radius * math.sin(angle),
+            print(i, i * seconds / 4800, radius * math.cos(angle), radius * math.sin(angle),
                   sep=",", file=out)
     env = dict(os.environ, HOME=str(root), XDG_DATA_HOME=str(root), XDG_CACHE_HOME=str(root),
                XDG_CONFIG_HOME=str(root), LIVEDEBUG_SMOKE_TRAIL="1")
@@ -62,12 +62,13 @@ def fast_trail(executable, root):
                           env=env, capture_output=True, text=True, timeout=30)
     log = proc.stdout + proc.stderr
     assert proc.returncode == 0 and "Trail samples 4801" in log, log
-    print("240 turns, 4801 vertices, picking and panning OK", flush=True)
+    print(f"{seconds} s, 240 turns, 4801 vertices, picking and panning OK", flush=True)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         fast_trail(sys.argv[1], Path(temp))
+        fast_trail(sys.argv[1], Path(temp), 120)
         for n in [1, 4, 5, 10, 11, 29, 30]:
             replay(sys.argv[1], Path(temp), n, "正方体")
         replay(sys.argv[1], Path(temp), 30, "球")

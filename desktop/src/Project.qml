@@ -125,6 +125,39 @@ ApplicationWindow {
         ++root.slowTick
         ++root.statusTick
     }
+    component ComponentMenu: ThemedMenu {
+        id: componentPopup
+        property bool canArrange: false
+        property bool canReload: false
+        readonly property alias arrangeMenu: layoutMenu
+        readonly property var keys: Theme.componentKeys(Theme.config)
+        signal selected(string key)
+        signal arrange(string mode)
+
+        Instantiator {
+            model: Theme.componentItems.filter(item => item.key !== "arrange" && componentPopup.keys.includes(item.key))
+            delegate: ThemedMenuItem {
+                required property var modelData
+                text: (modelData.icon ? modelData.icon + " " : "") + modelData.label
+                enabled: modelData.key !== "reload" || componentPopup.canReload
+                onTriggered: componentPopup.selected(modelData.key)
+            }
+            onObjectAdded: (index, object) => componentPopup.insertItem(index, object)
+            onObjectRemoved: (index, object) => componentPopup.removeItem(object)
+        }
+        // Qt creates one delegate for the shared submenu. Keep it outside the item factory.
+        delegate: ThemedMenuItem { visible: componentPopup.keys.includes("arrange") }
+        ThemedMenu {
+            id: layoutMenu
+            title: "📐 窗口分屏整理"
+            enabled: componentPopup.canArrange && componentPopup.keys.includes("arrange")
+            ThemedMenuItem { text: "左右并排"; onTriggered: componentPopup.arrange("h") }
+            ThemedMenuItem { text: "四分网格"; onTriggered: componentPopup.arrange("grid") }
+            ThemedMenuItem { text: "层叠浮动"; onTriggered: componentPopup.arrange("cascade") }
+            ThemedMenuSeparator {}
+            ThemedMenuItem { text: "还原工程布局"; onTriggered: componentPopup.arrange("restore") }
+        }
+    }
     component LiveRefresh: Item {
         id: clock
         required property QtObject project
@@ -2117,14 +2150,6 @@ ApplicationWindow {
             root.recording.launchSession(root.buildLiveProjectJson(), root.currentEdits(), "replay:" + p)
         }
     }
-    ThemedFileDialog {
-        id: openProjFileDialog
-        rememberKey: "project"
-        backend: root.recording
-        title: "打开 LiveDebug 工程"
-        filterItems: [{label: "LiveDebug 工程 (*.livedebug)", exts: "livedebug"}, {label: "ELF/AXF (*.elf *.axf *.out)", exts: "elf,axf,out"}, {label: "所有文件 (*)", exts: ""}]
-        onFileAccepted: p => root.loadFileInPlace(p)
-    }
     Shortcut { sequence: StandardKey.SaveAs; onActivated: saveDialog.open() }
     ThemedFileDialog {
         id: saveDialog
@@ -2260,8 +2285,11 @@ ApplicationWindow {
     function exerciseArrange(mode) {
         tabs.currentIndex=2
         if (!panels.count) return false
-        arrangeMenu.popup()
-        arrangeMenu.close()
+        // Qt 6.9 requires the parent popup before opening a cascading submenu.
+        newWinMenu.popup(arrangeButton, 0, arrangeButton.height)
+        if (newWinMenu.keys.includes("arrange"))
+            newWinMenu.itemAt(newWinMenu.count - 1).click()
+        newWinMenu.dismiss()
         const first=root.allWindows.findIndex((_,i)=>!stage.closed.includes(i))
         if (first<0) return false
         const chip=chips.itemAt(first)
@@ -2271,7 +2299,7 @@ ApplicationWindow {
         chip.clicked()
         if (chip.panel.hidden!==hasOther) return false
         stage.minimize(first)
-        arrangeMenu.itemAt(["h","grid","cascade"].indexOf(mode)).triggered()
+        newWinMenu.arrangeMenu.itemAt(["h","grid","cascade"].indexOf(mode)).triggered()
         return stage.snapshot().every(w=>w.closed || !w.minimized)
     }
     function exerciseCloseWindow(i) {
@@ -3047,7 +3075,6 @@ ApplicationWindow {
                     }
                 }
 
-                // Circular "+" FAB button (1:1 Python _open_add_component_menu — dark ThemedMenu, instant spawn!)
                 PillButton {
                     id: arrangeButton
                     compact: true
@@ -3057,52 +3084,45 @@ ApplicationWindow {
                     leftPadding: 0; rightPadding: 0
                     cornerRadius: 15
                     text: "+"
-                    onClicked: newWinMenu.popup()
-                    ThemedMenu {
-                        id: newWinMenu
-                        ThemedMenuItem { text: "📈 波形图"; onTriggered: { tabs.currentIndex = 2; stage.addWave([], 1) } }
-                        ThemedMenuItem { text: "🧊 3D 姿态"; onTriggered: { tabs.currentIndex = 2; stage.addPose([]) } }
-                        ThemedMenuItem { text: "＋ 变量胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(false) } }
-                        ThemedMenuItem { text: "系统辨识"; onTriggered: { tabs.currentIndex = 2; stage.addLab("identify") } }
-                        ThemedMenuItem { text: "频率响应"; onTriggered: { tabs.currentIndex = 2; stage.addLab("frequency") } }
-                        ThemedMenuItem { text: "延迟分析"; onTriggered: { tabs.currentIndex = 2; stage.addLab("delay") } }
-                        ThemedMenuItem { text: "滤波器设计"; onTriggered: { tabs.currentIndex = 2; stage.addLab("filter") } }
-                        ThemedMenuItem { text: "时频瀑布图"; onTriggered: { tabs.currentIndex = 2; stage.addLab("waterfall") } }
-                        ThemedMenuItem { text: "响应分析"; onTriggered: { tabs.currentIndex = 2; stage.addResponse() } }
-                        ThemedMenuItem { text: "参数版本…"; onTriggered: desk.show(0) }
-                        ThemedMenuItem { text: "影子验证…"; onTriggered: desk.show(1) }
-                        ThemedMenuItem { text: "操作记录…"; onTriggered: desk.show(2) }
-                        ThemedMenuItem { text: "触发黑匣子…"; onTriggered: boxPanel.open() }
-                        ThemedMenuItem { text: "＋ 调参胶囊"; onTriggered: { tabs.currentIndex = 2; root.addTuning(); root.markAnalysisDirty() } }
-                        ThemedMenuItem { text: "＋ F(x) 胶囊"; onTriggered: { tabs.currentIndex = 2; root.addCapsule(true) } }
-                        ThemedMenuItem { text: "🎯 XY 相图"; onTriggered: { tabs.currentIndex = 2; stage.addXY() } }
-                        ThemedMenuItem { text: "📊 FFT 频谱"; onTriggered: { tabs.currentIndex = 2; stage.addSpectrum() } }
-                        ThemedMenuSeparator {}
-                        ThemedMenuItem { text: "🔧 外设寄存器 (SVD)"; onTriggered: { tabs.currentIndex = 2; stage.addSvd() } }
-                        ThemedMenuItem { text: "🧱 内存监视 (Hex)"; onTriggered: { tabs.currentIndex = 2; stage.addMem() } }
-                        ThemedMenuItem { text: "📡 RTT 终端"; onTriggered: { tabs.currentIndex = 2; stage.addRtt() } }
-                        ThemedMenuItem { text: "🩺 HardFault 一键诊断…"; onTriggered: faultDialog.open() }
-                        ThemedMenuItem { text: "🤖 AI 调试接口…"; onTriggered: aiBridgeDialog.open() }
-                        ThemedMenuSeparator {}
-                        ThemedMenuItem { text: "📂 导入 CSV 数据回放…"; onTriggered: csvImportDialog.open() }
-                        ThemedMenuSeparator {}
-                        ThemedMenuItem { text: "📁 打开工程 (.livedebug)…"; onTriggered: openProjFileDialog.open() }
-                        ThemedMenuItem { text: "💾 保存工程 (.livedebug)…"; onTriggered: saveDialog.open() }
-                        ThemedMenuItem {
-                            text: "🔄 立即热重载 ELF"
-                            enabled: root.targetProbe !== "mock" && (root.targetElf || "").trim().length > 0
-                            onTriggered: root.reloadElfNow()
+                    Accessible.name: "添加组件"
+                    onClicked: {
+                        if (newWinMenu.keys.length) newWinMenu.popup()
+                        else {
+                            settingsDialog.currentTabIndex = 3
+                            settingsDialog.open()
                         }
-                        ThemedMenuSeparator {}
-                        ThemedMenu {
-                            id: arrangeMenu
-                            title: "📐 窗口分屏整理"
-                            enabled: panels.count > stage.closed.length
-                            ThemedMenuItem { text: "左右并排"; onTriggered: stage.arrange("h") }
-                            ThemedMenuItem { text: "四分网格"; onTriggered: stage.arrange("grid") }
-                            ThemedMenuItem { text: "层叠浮动"; onTriggered: stage.arrange("cascade") }
-                            ThemedMenuSeparator {}
-                            ThemedMenuItem { text: "还原工程布局"; onTriggered: stage.restore() }
+                    }
+                    ComponentMenu {
+                        id: newWinMenu
+                        canArrange: panels.count > stage.closed.length
+                        canReload: root.targetProbe !== "mock" && (root.targetElf || "").trim().length > 0
+                        onArrange: mode => mode === "restore" ? stage.restore() : stage.arrange(mode)
+                        onSelected: key => {
+                            switch (key) {
+                            case "versions": desk.show(0); return
+                            case "shadow": desk.show(1); return
+                            case "operations": desk.show(2); return
+                            case "blackbox": boxPanel.open(); return
+                            case "fault": faultDialog.open(); return
+                            case "ai": aiBridgeDialog.open(); return
+                            case "csv": csvImportDialog.open(); return
+                            case "reload": root.reloadElfNow(); return
+                            }
+                            tabs.currentIndex = 2
+                            switch (key) {
+                            case "wave": stage.addWave([], 1); break
+                            case "pose": stage.addPose([]); break
+                            case "hud": root.addCapsule(false); break
+                            case "tuning": root.addTuning(); root.markAnalysisDirty(); break
+                            case "math": root.addCapsule(true); break
+                            case "xy": stage.addXY(); break
+                            case "fft": stage.addSpectrum(); break
+                            case "response": stage.addResponse(); break
+                            case "svd": stage.addSvd(); break
+                            case "mem": stage.addMem(); break
+                            case "rtt": stage.addRtt(); break
+                            default: stage.addLab(key)
+                            }
                         }
                     }
                 }
@@ -3411,6 +3431,17 @@ ApplicationWindow {
                 }
                 // Keep slot indices stable for pose meshes and unsaved panel edits.
                 property var closed: []
+                // Recompute across open windows so reducing or disabling a long trail
+                // releases its extra history without truncating another object's trail.
+                readonly property real trailSeconds: {
+                    let longest = 0
+                    for (let i=0; i<panels.count; ++i) {
+                        if (!closed.includes(i))
+                            longest = Math.max(longest, panels.itemAt(i)?.scene.trailSeconds ?? 0)
+                    }
+                    return longest
+                }
+                onTrailSecondsChanged: root.recording.retainTrail(trailSeconds)
                 function closeWindow(i) {
                     if (closed.includes(i)) return
                     closed = closed.concat([i])

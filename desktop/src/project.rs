@@ -1096,7 +1096,7 @@ fn copy_preserves_unknown_fields_and_existing_files() {
             &json!({"watch":[],"layout":[{"closed":true},pose]}).to_string(),
         )
     };
-    let object = json!({"mode":"欧拉角 (R·Y·P)","yaw":"q","custom":42});
+    let object = json!({"mode":"欧拉角 (R·Y·P)","yaw":"q","trail":"3600.25","custom":42});
     assert!(pose_copy(json!([]), -1).is_ok());
     assert!(pose_copy(json!([null]), -1).is_err());
     assert!(pose_copy(json!(vec![object.clone(); 31]), -1).is_err());

@@ -58,16 +58,13 @@ Item {
             } else if (keys.some(k => obj[k])) {
                 for (const key of keys) indices.push(obj[key] ? scalar(obj[key]) : -2)
             }
-            return {obj, mode, indices, trail: Math.max(0, Math.min(60, Number(obj.trail ?? 1))), pos:["px","py","pz"].map(k => scalar(obj[k]))}
+            const seconds = Number(obj.trail ?? 1)
+            return {obj, mode, indices, trail: isFinite(seconds) ? Math.max(0, seconds) : 0, pos:["px","py","pz"].map(k => scalar(obj[k]))}
         }
         readonly property var bindings: (hostPanel.poseEdits ?? body.stateData.pose_objects ?? []).slice(0, 30).map(o => bindObject(o))
-        onBindingsChanged: {
-            requestPaint()
-            for (const b of bindings) {
-                if (b.mode==="m4" || b.pos.some(i=>i>=0))
-                    root.recording.retainTrail(b.trail)
-            }
-        }
+        readonly property real trailSeconds: bindings.reduce((longest, b) =>
+            b.mode==="m4" || b.pos.some(i=>i>=0) ? Math.max(longest,b.trail) : longest, 0)
+        onBindingsChanged: requestPaint()
         function solve(binding) {
             const v = binding.indices.map(i => i === -2 ? 0 : i < 0 ? NaN : root.recording.at(i,root.fraction))
             let m = root.recording.rotation(binding.mode,v)
@@ -576,7 +573,7 @@ Item {
                     Label { text: "轨迹"; color: Theme.muted; font.pixelSize: 11 }
                     ThemedSpinBox {
                         objectName: "poseTrailSpin"
-                        Layout.fillWidth: true; from: 0; to: 60; stepSize: 0.5; decimals: 2; suffix: " s"
+                        Layout.fillWidth: true; from: 0; to: Number.MAX_VALUE; stepSize: 0.5; decimals: 2; suffix: " s"
                         controlled: true
                         value: Number(view.poseCurObj.trail ?? 1.0)
                         onValueEdited: v => view.editPoseObj("trail", String(v))

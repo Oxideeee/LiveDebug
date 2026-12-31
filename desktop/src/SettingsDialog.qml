@@ -24,6 +24,7 @@ Dialog {
     property alias currentTabIndex: tabStack.currentIndex
 
     // Draft state — NOT applied live until user clicks 应用 (HANDOVER §2.2 & exerciseTheme)
+    property var draftComponents: Theme.componentKeys(Theme.config)
     property string draftThemeId: Theme.themeId
     property string draftUiFont: String(Theme.config.ui_font || "Noto Sans CJK SC")
     property int draftUiFontSize: Number(Theme.config.ui_font_size || 10)
@@ -94,6 +95,7 @@ Dialog {
 
     function loadDraft(c = Theme.config) {
         themeError = ""
+        draftComponents = Theme.componentKeys(c)
         draftCustom = (c.custom_themes || []).slice()
         draftContrast = c.ui_contrast ?? 100
         draftGlass = c.glass_opacity ?? 92
@@ -129,6 +131,7 @@ Dialog {
 
     function commitDraft() {
         const patch = {
+            add_components: draftComponents,
             theme_id: draftThemeId,
             custom_themes: draftCustom,
             ui_contrast: draftContrast,
@@ -428,7 +431,7 @@ Dialog {
             Layout.fillWidth: true
             spacing: 8
             Label { text: "设置"; color: Theme.fg; font.pixelSize: 16; font.bold: true }
-            Label { text: "主题 · 外观 · 背景 · 采集"; color: Theme.muted; font.pixelSize: 12 }
+            Label { text: "外观 · 采集 · 组件"; color: Theme.muted; font.pixelSize: 12 }
             Item { Layout.fillWidth: true }
             PillButton {
                 compact: true; variant: "ghost"
@@ -438,12 +441,12 @@ Dialog {
             }
         }
 
-        // 3 pill tabs
+        // Settings tabs
         RowLayout {
             Layout.fillWidth: true
             spacing: 6
             Repeater {
-                model: ["主题与外观", "桌面背景", "采集与存储"]
+                model: ["主题与外观", "桌面背景", "采集与存储", "添加组件"]
                 delegate: PillButton {
                     required property string modelData
                     required property int index
@@ -831,6 +834,64 @@ Dialog {
                         text: dlg.updateHint
                         color: Theme.accent
                         font.pixelSize: 11
+                    }
+                }
+            }
+            ScrollView {
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 12
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            Layout.fillWidth: true
+                            text: "勾选要在顶栏「＋」中显示的组件"
+                            color: Theme.muted; font.pixelSize: 12
+                        }
+                        PillButton {
+                            compact: true; variant: "ghost"; text: "全选"
+                            onClicked: dlg.draftComponents = Theme.componentItems.map(item => item.key)
+                        }
+                        PillButton {
+                            compact: true; variant: "ghost"; text: "仅默认项"
+                            onClicked: dlg.draftComponents = Theme.componentKeys({})
+                        }
+                    }
+                    Repeater {
+                        model: Theme.componentGroups
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            id: group
+                            Layout.fillWidth: true
+                            spacing: 5
+                            Label {
+                                text: group.modelData.title
+                                color: Theme.primary; font.pixelSize: 12; font.bold: true
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: width >= 560 ? 3 : 2
+                                uniformCellWidths: true
+                                columnSpacing: 8; rowSpacing: 3
+                                Repeater {
+                                    model: group.modelData.items
+                                    delegate: ThemedCheckBox {
+                                        required property var modelData
+                                        objectName: "component_" + modelData.key
+                                        Layout.fillWidth: true
+                                        text: modelData.label
+                                        checked: dlg.draftComponents.includes(modelData.key)
+                                        onToggled: {
+                                            const key = modelData.key
+                                            dlg.draftComponents = checked ? dlg.draftComponents.concat([key])
+                                                : dlg.draftComponents.filter(k => k !== key)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

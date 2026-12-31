@@ -224,14 +224,13 @@ Dialog {
                         onActivated: i=>poseDialog.edit("fill",model[i])
                     }
                     Label { text: "轨迹 (秒)" }
-                    SpinBox {
-                        from: 0; to: 600
-                        editable: true
-                        value: Math.round(Number(poseDialog.obj.trail ?? 1)*10)
-                        textFromValue: (v,locale)=>(v/10).toLocaleString(locale,"f",1)
-                        valueFromText: (t,locale)=>Math.round(Number.fromLocaleString(locale,t)*10)
-                        validator: DoubleValidator { bottom: 0; top: 60; decimals: 1 }
-                        onValueModified: poseDialog.edit("trail",String(value/10))
+                    ThemedSpinBox {
+                        objectName: "dialogTrailSpin"
+                        Layout.fillWidth: true
+                        from: 0; to: Number.MAX_VALUE; stepSize: 0.1; decimals: 2
+                        controlled: true
+                        value: Number(poseDialog.obj.trail ?? 1)
+                        onValueEdited: v => poseDialog.edit("trail",String(v))
                     }
                 }
             }

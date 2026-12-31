@@ -4,6 +4,42 @@ import QtQuick
 QtObject {
     id: theme
 
+    // Stable keys are saved globally. Changing shortcuts never changes a project's windows.
+    readonly property var componentGroups: [
+        {title:"视图与胶囊", items:[
+            {key:"wave", label:"波形图", icon:"📈"},
+            {key:"hud", label:"变量胶囊", icon:"＋"},
+            {key:"pose", label:"3D 姿态", icon:"🧊"},
+            {key:"xy", label:"XY 相图", icon:"🎯"},
+            {key:"fft", label:"FFT 频谱", icon:"📊"},
+            {key:"tuning", label:"调参胶囊", icon:"＋"},
+            {key:"math", label:"F(x) 胶囊", icon:"＋"}
+        ]},
+        {title:"分析与实验", items:[
+            {key:"identify", label:"系统辨识"}, {key:"frequency", label:"频率响应"},
+            {key:"delay", label:"延迟分析"}, {key:"filter", label:"滤波器设计"},
+            {key:"waterfall", label:"时频瀑布图"}, {key:"response", label:"响应分析"},
+            {key:"versions", label:"参数版本"}, {key:"shadow", label:"影子验证"},
+            {key:"operations", label:"操作记录"}, {key:"blackbox", label:"触发黑匣子"}
+        ]},
+        {title:"调试与工具", items:[
+            {key:"svd", label:"外设寄存器 (SVD)", icon:"🔧"},
+            {key:"mem", label:"内存监视 (Hex)", icon:"🧱"},
+            {key:"rtt", label:"RTT 终端", icon:"📡"},
+            {key:"fault", label:"HardFault 一键诊断", icon:"🩺"},
+            {key:"ai", label:"AI 调试接口", icon:"🤖"},
+            {key:"csv", label:"导入 CSV 数据回放", icon:"📂"},
+            {key:"reload", label:"立即热重载 ELF", icon:"🔄"},
+            {key:"arrange", label:"窗口分屏整理", icon:"📐"}
+        ]}
+    ]
+    readonly property var componentItems: componentGroups.reduce((all, group) => all.concat(group.items), [])
+    function componentKeys(cfg) {
+        const keys = cfg.add_components
+        return Array.isArray(keys) ? componentItems.filter(item => keys.includes(item.key)).map(item => item.key)
+                                   : ["wave", "hud"]
+    }
+
     property var presets: []
     property var config: ({
         theme_id: "dark",

@@ -63,6 +63,8 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 
 # 🌟 Key Features
 
+The **+** menu starts with Waveform and Variable Capsule. Under **Settings → Add components (添加组件)**, select shortcuts such as 3D Attitude and click **Apply**. This preference persists across projects. Hiding an entry leaves open windows intact. If all entries are hidden, **+** opens the selection page. Open and save projects under **Target and Project Configuration**.
+
 ## Zero-Instrumentation ELF / DWARF Inspection
 
 - With hardware connected, double-click a fixed-address scalar value in a variable capsule and press Enter to write. Escape cancels the edit. Dynamic pointer members are read-only. Memory and SVD editors reject oversized input. Field edits require a valid register value, unambiguous width and no declared access side effects.
@@ -104,7 +106,7 @@ Python runs in an isolated Linux process with Bubblewrap, util-linux, user names
 
 - 🧊 **GPU Scene Graph 3D Twin**: Native C++ `QSGGeometryNode` renderer supporting built-in geometry and streaming **multi-color `.3mf` / `.stl` models** (binary disk cache + flat subsampling for 600+ MiB XML 3MF assemblies).
 - ⏱️ **Waveform ↔ 3D Replay**: Press `Space` or click Pause for true MCU core halt and open the global **Replay** bar; scrub time across waveforms, 3D pose, XY plots, and HUD capsules bidirectionally.
-- **High-speed trails** use recorded XYZ timestamps. Dense trails retain axis extrema in each time interval and break at known acquisition gaps. Shorten the trail to see more detail during fast motion.
+- **High-speed trails** use recorded XYZ timestamps. Dense trails retain axis extrema in each time interval and break at known acquisition gaps. Shorten the trail to see more detail during fast motion. Enter any positive trail duration in seconds, or 0 to hide the trail. The available recording history and memory safeguards still apply.
 
 ## Multi-Probe Backends & Hardware Tools
 

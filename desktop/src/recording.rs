@@ -1161,7 +1161,7 @@ impl Recording {
     }
     pub fn retain_trail(&mut self, seconds: f64) {
         if seconds.is_finite() {
-            self.trail_history = self.trail_history.max(seconds.clamp(0., 60.));
+            self.trail_history = seconds.max(0.);
         }
     }
     pub fn at(&self, index: usize, fraction: f64) -> f64 {
@@ -1718,8 +1718,8 @@ impl Recording {
         // keep 100% lossless raw samples (accelerated by L1/L2 mipmap pyramids) up to the 1.5 GiB
         // safety ceiling instead of compressing samples older than 10s into lossy archive buckets.
         let keep = self.keep_history;
-        let mem_overflow = keep
-            && (!self.archive_compress || self.scope.span > 0.)
+        let mem_overflow = (self.trail_history > 0.
+            || (keep && (!self.archive_compress || self.scope.span > 0.)))
             && self.raw_sample_bytes() > MAX_LOSSLESS_RAW_BYTES;
         let should_trim = !keep || self.archive_compress || mem_overflow;
         if should_trim {
@@ -2799,6 +2799,21 @@ fn trail_crosses_archive_boundary_without_future_values() {
         assert!((r.at(0, f) - 2. * f).abs() < 1e-10);
     }
     assert!(r.trail_samples(0, 12288, 0.7, 0.7).len() <= 1);
+}
+
+#[test]
+fn long_trail_can_be_shortened_and_disabled() {
+    let mut r = Recording::demo();
+    r.start = 180.;
+    r.end = 190.;
+    r.channels[0].set_owned_samples(vec![0., 10., 120., 180., 190.], vec![1., 2., 3., 4., 5.]);
+    r.retain_trail(180.);
+    let path = r.trail_path(&[0, -1, -1], -17., 1., 100., 1);
+    assert_eq!(&path[..4], &[-17., 2., 0., 0.]);
+    r.retain_trail(60.);
+    assert_eq!(r.at(0, -17.), 3.);
+    r.retain_trail(0.);
+    assert_eq!(r.at(0, -17.), 4.);
 }
 
 #[test]

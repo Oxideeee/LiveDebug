@@ -111,7 +111,7 @@
 | #15 | 调试 | 停核、恢复、复位与故障解码 | 已实现 | 区分停止采集和暂停 MCU，支持故障寄存器解码与源码定位。断开时异步释放驱动。 |
 | #16 | 调试 | CMSIS-SVD 与内存视图 | 已实现 | 按外设、寄存器和位域浏览，支持内存分页、十六进制查看与导出。 |
 | #17 | 工程 | ELF 热重载与工程回放 | 已实现 | 工程保存布局和变量，重载时按符号校验地址，CSV 可离线回放。 |
-| #18 | 回放 | 波形与 3D 双向联动 | 已实现 | 在采集期间回看历史，拖动游标或拾取轨迹点时同步定位。[高速轨迹](开发日志/2026-12-31.md)由 recording/trail.rs 合并三轴时间戳，密集区间按轴保留极值，采集断点不连线。 |
+| #18 | 回放 | 波形与 3D 双向联动 | 已实现 | 在采集期间回看历史，拖动游标或拾取轨迹点时同步定位。[高速轨迹](开发日志/2026-12-31.md)由 recording/trail.rs 合并三轴时间戳，密集区间按轴保留极值，采集断点不连线。轨迹时长已解除 60 秒限制，按所有打开窗口的最长需求保留历史。 |
 
 <a id="core"></a>
 
@@ -300,7 +300,8 @@
 
 - [12 月 29 日专项排查](开发日志/2026-12-29.md)覆盖写入校验、采集、回放、3D、分析和进程清理。在 desktop 下运行 `python3 tests/pose_replay.py target/release/livedebug-quick` 检查 1 至 30 个独立矩阵的实际绘制数量。QML 单测使用替身，不能代替该检查。SVD 读取兼容旧的地址数组，新界面传入地址和位宽对。
 
-- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#31–#34、#36、#52、#65、#66、#69 和 #98、#99 首批能力，当前 Rust 默认测试 230 项通过、15 项忽略，Qt Quick 101 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
+- 顶栏「＋」读取全局配置 `add_components`，旧配置缺少此项时默认显示波形图和变量胶囊。可选入口在 Theme.qml 的 componentGroups 维护，SettingsDialog.qml 提交草稿，Project.qml 的 ComponentMenu 负责分发。打开与保存工程保留在目标与工程配置。
+- [12 月 27 日基线](开发日志/2026-12-27.md)含 #8、#9、#14、#21、#31–#34、#36、#52、#65、#66、#69 和 #98、#99 首批能力，当前 Rust 默认测试 231 项通过、15 项忽略，Qt Quick 107 项通过，另跑 `desktop/tests/run_hud.sh`，模拟探针阻塞另跑 `cargo test --locked --manifest-path desktop/Cargo.toml ui_disconnect_`。
 - [发布实测](开发日志/2026-12-26.md#release)覆盖 STM32F407IG 与 J-Link、Horco CMSIS-DAP、ST-LINK/V2 的读写、注入、急停、停核、恢复和复位。历史操作记录不授予后续真机写入权限。
 - **待补测**。高性能 J-Link HSS、ST-LINK/V3、probe-rs 直连和 pyOCD 高速长采。既有 Gimbal 固件缺少 RTT 控制块，扫描未找到的处理已验证，真实双向 RTT 数据流仍缺验证。
 - **分发**。Linux x86_64 发行包已验证。Windows、macOS 实体机打包与安装、托管 CI 仍待验证。旧 PyO3 和 Python 性能数据见[历史基准](开发日志/python.md#rust-bench)。

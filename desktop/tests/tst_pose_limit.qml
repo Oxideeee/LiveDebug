@@ -75,6 +75,21 @@ Item {
             compare(view.viewport.bindings.length, 30)
         }
 
+        function test_longTrailInBothEditors() {
+            editor.objects = [{mode:"齐次矩阵 (4×4)", trail:"60"}]
+            const dialogSpin = findChild(editor.contentItem, "dialogTrailSpin")
+            dialogSpin.stepBy(3540.25)
+            compare(editor.objects[0].trail, "3600.25")
+            host.updatePose(editor.objects)
+            const drawerSpin = findChild(view.drawer, "poseTrailSpin")
+            compare(drawerSpin.value, 3600.25)
+            compare(view.viewport.trailSeconds, 3600.25)
+            drawerSpin.stepBy(123)
+            compare(view.viewport.trailSeconds, 3723.25)
+            drawerSpin.stepBy(-5000)
+            compare(view.viewport.trailSeconds, 0)
+        }
+
         function test_switchObjectUpdatesSizeAndTrail() {
             host.updatePose([
                 {mode: "齐次矩阵 (4×4)", model: "正方体", fill: "实心", size: "0.5", trail: "1.0"},
